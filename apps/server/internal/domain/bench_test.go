@@ -6,8 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,19 +28,12 @@ import (
 // 配套 runbook 见 docs/CONTRIBUTING.md「性能基准（bench）」。
 
 // benchDB 为基准复制一份「刚迁移完的空库」。
-// 既有夹具 migratedTestDB / newTestDB 绑定 *testing.T，基准侧需要 *testing.B 版本，
-// 故这里复用同一份迁移模板（见 testdb_template_test.go）组装一次，不重复执行建库 DDL。
+// 直接复用本包（domain_test）侧的夹具助手 migratedTestDBPath：它只依赖 testing.TB，
+// 故 *testing.B 也能用，「模板优先、无模板则现场迁移」的口径与用例侧是同一份实现，
+// 基准不再自己重复一遍 SnapshotFile / migrateFreshDB 的分支（见 testdb_template_ext_test.go）。
 func benchDB(b *testing.B) *persistence.DB {
 	b.Helper()
-	path := filepath.Join(b.TempDir(), "bench.db")
-	if template := os.Getenv(testDBTemplateEnv); template != "" {
-		if err := persistence.SnapshotFile(template, path); err != nil {
-			b.Fatalf("从迁移模板复制基准库：%v", err)
-		}
-	} else if err := migrateFreshDB(path); err != nil {
-		b.Fatalf("现场迁移基准库：%v", err)
-	}
-	db, err := persistence.Open(path)
+	db, err := persistence.Open(migratedTestDBPath(b, b.TempDir(), "bench.db"))
 	if err != nil {
 		b.Fatalf("打开基准库：%v", err)
 	}
@@ -132,7 +124,9 @@ func BenchmarkResolveProxyCacheHit(b *testing.B) {
 // 代价是每轮都会新增一条 asset 行与一份 blob，磁盘与表都会随轮次增长——这正是冷回源的真实形态。
 func BenchmarkResolveProxyColdFetch(b *testing.B) {
 	payload := benchPayload(16 << 10)
+	var hits int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt64(&hits, 1)
 		w.Header().Set("Content-Type", "application/octet-stream")
 		_, _ = w.Write(payload)
 	}))
@@ -144,6 +138,7 @@ func BenchmarkResolveProxyColdFetch(b *testing.B) {
 	}
 
 	seq := 0
+	before := atomic.LoadInt64(&hits)
 	b.SetBytes(int64(len(payload)))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -157,6 +152,14 @@ func BenchmarkResolveProxyColdFetch(b *testing.B) {
 		if asset.Size != int64(len(payload)) {
 			b.Fatalf("回源内容大小不符：got %d want %d", asset.Size, len(payload))
 		}
+	}
+	b.StopTimer()
+
+	// 有效性守卫（计时外、用桩上游的原子计数）：每轮都必须是真冷、必须回源一次。
+	// 若将来某次改动让「每轮换新路径」失效（例如路径复用或缓存命中），本基准会静默退化成一个
+	// 快得多的缓存命中基准，数字看着变好而口径已错——这条断言就是为此设的红线。
+	if got, want := atomic.LoadInt64(&hits)-before, int64(b.N); got != want {
+		b.Fatalf("每轮都应回源一次（真冷）：got %d want %d", got, want)
 	}
 }
 
@@ -196,11 +199,29 @@ func (g *roundGate) release() {
 	g.mu.Unlock()
 }
 
+// benchUpstreamWaitTimeout 是「等待 leader 占用 single-flight 名额」的有界自旋上限。
+// 正常路径只需个位数次原子读；超时意味着 single-flight 合并失效或上游根本没被触发，
+// 此时直接终止基准，比让后续守卫给出误导性的回源计数更清楚。
+const benchUpstreamWaitTimeout = 5 * time.Second
+
+// waitUpstreamHits 有界自旋等待上游回源计数从 base 至少增长 want：
+// 每次只做一次原子读 + 一次 runtime.Gosched()，命中即刻返回，不引入固定休眠。
+func waitUpstreamHits(b *testing.B, hits *int64, base, want int64) {
+	b.Helper()
+	deadline := time.Now().Add(benchUpstreamWaitTimeout)
+	for atomic.LoadInt64(hits)-base < want {
+		if time.Now().After(deadline) {
+			b.Fatalf("等待上游回源 %d 次超时（当前 %d）", want, atomic.LoadInt64(hits)-base)
+		}
+		runtime.Gosched() // 让出 CPU：leader 阻塞在闸门上，让上游 handler 有机会把计数加上去
+	}
+}
+
 // BenchmarkResolveProxySingleFlight 测同键并发首拉：N 个并发请求指向同一未缓存路径时，
 // single-flight 只向上游回源一次，其余等待者复用同一次回源结果。
 //
 // 口径说明：每轮用一个新路径（首拉语义），计时单位是「N 个并发首拉全部完成」的墙钟时间，
-// 含 goroutine 启动与合并等待；闸门保证上游在本轮 N 个请求都就位后才返回。
+// 含 goroutine 启动与合并等待；闸门保证上游在本轮并发请求都就位后才返回。
 func BenchmarkResolveProxySingleFlight(b *testing.B) {
 	for _, concurrency := range []int{8, 16} {
 		b.Run(fmt.Sprintf("并发%d", concurrency), func(b *testing.B) {
@@ -229,30 +250,51 @@ func benchmarkResolveProxySingleFlight(b *testing.B, concurrency int) {
 	ready := make(chan struct{}, concurrency)
 	errs := make([]error, concurrency)
 	var failures int64
+	// fetch 是一路并发首拉的完整动作：解析、完整消费内容、关闭；失败记入本路错误槽位。
+	fetch := func(idx int, path string) {
+		asset, rc, err := svc.Resolve(context.Background(), "raw-proxy", path)
+		if err != nil {
+			errs[idx] = err
+			atomic.AddInt64(&failures, 1)
+			return
+		}
+		_, copyErr := io.Copy(io.Discard, rc)
+		closeErr := rc.Close()
+		if copyErr != nil || closeErr != nil || asset.Size != int64(len(payload)) {
+			errs[idx] = fmt.Errorf("读取并发首拉内容失败：copy=%v close=%v size=%d", copyErr, closeErr, asset.Size)
+			atomic.AddInt64(&failures, 1)
+		}
+	}
 	round := func(path string) {
 		gate.reset()
 		var wg sync.WaitGroup
-		wg.Add(concurrency)
-		for i := 0; i < concurrency; i++ {
+
+		// leader-first：先只起 1 路，轮询到本轮上游回源计数为 1（= 该路已进入 Resolve、
+		// 抢到 single-flight 名额并停在闸门前）之后，再起其余路。
+		// 为什么必须这样定序：若像早先那样让所有路先报「已就绪（将要进入 Resolve）」再统一放行，
+		// 被调度器推迟的那一路可能在本轮回源已经结束后才真正进入 Resolve——它要么退化成缓存命中、
+		// 要么另起一次回源，于是「每轮回源恰好 1 次」的收口断言会随调度假失败（低概率、-count 放大暴露）。
+		// 先占住名额再放其余路，则等待者只可能合并到这一次在飞回源上，断言才与调度无关。
+		base := atomic.LoadInt64(&hits)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fetch(0, path)
+		}()
+		// 每轮多出的代价：这段有界自旋（正常情况下几次原子读 + 让出即返回）计入本轮耗时，
+		// 但成本每轮同阶且远小于一次真实回源，不会改变单飞合并的测量口径。
+		waitUpstreamHits(b, &hits, base, 1)
+
+		for i := 1; i < concurrency; i++ {
+			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
-				ready <- struct{}{} // 就位：即将进入 Resolve。
-				asset, rc, err := svc.Resolve(context.Background(), "raw-proxy", path)
-				if err != nil {
-					errs[idx] = err
-					atomic.AddInt64(&failures, 1)
-					return
-				}
-				_, copyErr := io.Copy(io.Discard, rc)
-				closeErr := rc.Close()
-				if copyErr != nil || closeErr != nil || asset.Size != int64(len(payload)) {
-					errs[idx] = fmt.Errorf("读取并发首拉内容失败：copy=%v close=%v size=%d", copyErr, closeErr, asset.Size)
-					atomic.AddInt64(&failures, 1)
-				}
+				ready <- struct{}{} // 就位：即将进入 Resolve，加入 leader 的在飞请求。
+				fetch(idx, path)
 			}(i)
 		}
-		// 本轮全部请求就位后再放行上游：让 N 个请求落在同一并发窗口内。
-		for i := 0; i < concurrency; i++ {
+		// 其余路全部就位后再放行上游：让它们都落在 leader 打开的同一个并发窗口内。
+		for i := 1; i < concurrency; i++ {
 			<-ready
 		}
 		gate.release()
@@ -269,6 +311,8 @@ func benchmarkResolveProxySingleFlight(b *testing.B, concurrency int) {
 	b.StopTimer()
 
 	// 收敛性检查放在计时区间之外：单飞失效会让回源次数随并发倍增至 b.N*concurrency。
+	// 因每轮已 leader-first 定序（先占住名额、后放其余路），这里「b.N 轮 = b.N 次回源」是确定值，
+	// 不再依赖调度顺序。
 	if n := atomic.LoadInt64(&failures); n > 0 {
 		for i, err := range errs {
 			if err != nil {

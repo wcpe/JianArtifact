@@ -17,6 +17,10 @@ import (
 // 配套 runbook 见 docs/CONTRIBUTING.md「性能基准（bench）」。
 
 // benchDB 为基准打开一个临时 SQLite 并执行迁移（与既有 newRepoRepo 夹具同口径，只把 *testing.T 换成 *testing.B）。
+//
+// 为何保留这份等价副本（而不是复用 newRepoRepo）：两者同在 package repository_test，但
+// newRepoRepo 绑定 *testing.T 且只返回 *repository.RepoRepo，而基准里既需要 *testing.B 的错误出口，
+// 也需要裸的 *persistence.DB 句柄（部分基准直接驱动 DB）。改动其中一份的建库口径时请同步另一份。
 func benchDB(b *testing.B) *persistence.DB {
 	b.Helper()
 	db, err := persistence.Open(filepath.Join(b.TempDir(), "bench.db"))

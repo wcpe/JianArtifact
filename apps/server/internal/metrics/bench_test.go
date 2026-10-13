@@ -71,6 +71,11 @@ func BenchmarkExpositionWritePrometheus(b *testing.B) {
 		exp.WritePrometheus(&buf)
 	}
 	b.StopTimer()
+	// 有效性守卫（计时外）：渲染必须真的写出文本。若登记表/作业源被接错或渲染被短路，
+	// 本基准会静默变成「测量什么都不做」，数字看起来极快却毫无意义——这里把该情形顶出来。
+	if buf.Len() == 0 {
+		b.Fatalf("渲染输出为空：期望写出 Prometheus 文本，实际 0 字节")
+	}
 	// 暴露产物体积：渲染开销必须与返回文本大小一起看（抓取端按文本行数付费）。
 	b.ReportMetric(float64(buf.Len()), "exposition_bytes/op")
 }
