@@ -714,6 +714,8 @@ func writeRawDeleteError(c *gin.Context, err error, operationID string) {
 	case errors.Is(err, domain.ErrUpstream):
 		writeRawDeleteErrorResponse(c, http.StatusBadGateway, "upstream_error", "上游回源失败", operationID)
 	default:
+		// 同 writeAssetErr 的 500 兜底：删路径的未映射错误同样要留下错误值。
+		logInternalError(c, "删除错误兜底", err)
 		writeRawDeleteErrorResponse(c, http.StatusInternalServerError, "internal", "内部错误", operationID)
 	}
 }
@@ -779,6 +781,7 @@ func (h *RawHandler) authorize(c *gin.Context, repo, action string) bool {
 	// 而协议层的十来个 authorize 调用点都只持有用户 ID。
 	subject, err := h.repoSvc.SubjectFor(principalUserID(c))
 	if err != nil {
+		logInternalError(c, "鉴权主体展开", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 		return false
 	}
@@ -788,6 +791,7 @@ func (h *RawHandler) authorize(c *gin.Context, repo, action string) bool {
 			auth.WriteError(c, http.StatusNotFound, "not_found", "仓库不存在")
 			return false
 		}
+		logInternalError(c, "仓库访问判定", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 		return false
 	}
@@ -824,6 +828,16 @@ func quotaRejectionMessage(err error) string {
 	return "发布额度已用尽"
 }
 
+// logInternalError 记录协议层把「未映射错误」折叠成 5xx 的那一次：场景、错误值、
+// HTTP 方法与请求路径。
+//
+// 为什么要有它：这些出口原先只写响应、不留任何痕迹，线上/压测偶发的 500 事后无法
+// 诊断（错误值被丢弃，只剩一个 "internal"）。日志只含方法与路径这类常规运维数据，
+// 不含请求头与请求体，避免 Authorization / 令牌 / 口令进入日志。
+func logInternalError(c *gin.Context, scene string, err error) {
+	log.Printf("警告：协议层内部错误（%s）：%s %s：%v", scene, c.Request.Method, c.Request.URL.Path, err)
+}
+
 // writeAssetErr 把领域错误映射为协议层 HTTP 状态：不存在 404、非 raw-hosted / 写只读仓库 409、
 // 回源上游失败 502、回源超时 504、其余 500。
 func writeAssetErr(c *gin.Context, err error) {
@@ -842,6 +856,9 @@ func writeAssetErr(c *gin.Context, err error) {
 	case errors.Is(err, domain.ErrUpstream):
 		auth.WriteError(c, http.StatusBadGateway, "upstream_error", "上游回源失败")
 	default:
+		// 未映射的领域错误：这是各协议共用的 500 出口，必须留下错误值，
+		// 否则线上/压测出现 500 时无从定位（历史压测中这里就丢掉过一次 500 的错误）。
+		logInternalError(c, "资产错误兜底", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 	}
 }

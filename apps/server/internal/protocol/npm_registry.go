@@ -134,6 +134,8 @@ func (h *NpmHandler) registryLogin(c *gin.Context) {
 	p.Protocol = true
 	plaintext, _, err := h.tokens.CreateForPrincipal(c.Request.Context(), p, "npm login "+req.Name+"@"+time.Now().Format("2006-01-02 15:04"))
 	if err != nil {
+		// 只记错误值，令牌明文绝不出现在日志里（明文仅经响应体回给客户端一次）。
+		logInternalError(c, "签发 npm 登录令牌", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 		return
 	}
@@ -572,11 +574,13 @@ func (h *NpmHandler) loadPackument(c *gin.Context, repoName, pkg string) (map[st
 	data, rerr := io.ReadAll(rc)
 	_ = rc.Close()
 	if rerr != nil {
+		logInternalError(c, "读取 packument 数据", rerr)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 		return nil, false
 	}
 	var doc map[string]any
-	if json.Unmarshal(data, &doc) != nil {
+	if err := json.Unmarshal(data, &doc); err != nil {
+		logInternalError(c, "解析 packument 文档", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "packument 文档非法")
 		return nil, false
 	}
@@ -587,6 +591,7 @@ func (h *NpmHandler) loadPackument(c *gin.Context, repoName, pkg string) (map[st
 func (h *NpmHandler) savePackument(c *gin.Context, repoName, pkg string, doc map[string]any) bool {
 	out, err := json.Marshal(doc)
 	if err != nil {
+		logInternalError(c, "packument 序列化", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 		return false
 	}

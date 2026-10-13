@@ -223,6 +223,7 @@ func (h *NuGetHandler) Push(c *gin.Context) {
 		return
 	}
 	if _, err := packageFile.Seek(0, io.SeekStart); err != nil {
+		logInternalError(c, "读取 nupkg 失败", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "读取 nupkg 失败")
 		return
 	}

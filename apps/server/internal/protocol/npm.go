@@ -195,6 +195,7 @@ func (h *NpmHandler) servePackument(c *gin.Context, repoName, pkg string) {
 	data, rerr := io.ReadAll(rc)
 	_ = rc.Close()
 	if rerr != nil {
+		logInternalError(c, "读取 packument 数据", rerr)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 		return
 	}
@@ -218,6 +219,7 @@ func (h *NpmHandler) writePackumentDoc(c *gin.Context, doc map[string]any) {
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
+		logInternalError(c, "packument 序列化", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 		return
 	}
@@ -350,6 +352,7 @@ func (h *NpmHandler) publish(c *gin.Context, repoName, pkg string) {
 	}
 	out, err := json.Marshal(merged)
 	if err != nil {
+		logInternalError(c, "packument 序列化", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 		return
 	}
