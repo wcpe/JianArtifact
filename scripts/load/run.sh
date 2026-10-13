@@ -435,6 +435,16 @@ json_number() {
   esac
 }
 
+# json_literal <值>：空值与字面量 null 渲染成 JSON null，其余按字符串渲染并转义引号
+# （用于 git commit / 分支这类可能缺席、也可能含引号的自由文本）。
+json_literal() {
+  local value="${1:-}"
+  case "$value" in
+  "" | "null") printf 'null' ;;
+  *) printf '"%s"' "$(printf '%s' "$value" | sed 's/"/\\"/g')" ;;
+  esac
+}
+
 # scrub_paths：去掉文本里的主机绝对路径。报告会带上 harness 的 stderr 尾部，
 # 其中含本次运行的数据目录绝对路径；先替换本次运行已知目录，再兜底抹掉盘符 / 家目录路径。
 # Windows 路径在 harness 日志里可能是反斜杠或正斜杠两种形式（Go 侧原样回显），两种都要覆盖；
@@ -559,12 +569,99 @@ metric_sample() {
   return 0
 }
 
+# scrub_paths_stream：对 stdin 的每一行套用 scrub_paths（与 harness 日志尾部同一套规则）。
+# 失败取证行要按行脱敏：它们可能带着服务端返回的本机路径。
+scrub_paths_stream() {
+  local line
+  while IFS= read -r line || [ -n "$line" ]; do
+    scrub_paths "$line"
+    printf '\n'
+  done
+}
+
+# collect_git_provenance：采集构建工作区的来源标识（git 短 commit / 分支 / 是否 dirty）。
+# dirty 的统计范围是整个仓库工作区**并含未跟踪文件**：报告里的数字要能对上源码，
+# 而「工作区与 commit 不完全一致」正是最需要看到的信号。只记条数、不记文件名，
+# 避免把本机路径或私有文件名带进报告。git 不可用或命令失败时字段留 null，不编造。
+git_commit=""
+git_branch=""
+git_dirty_json=null
+git_dirty_entries_json=null
+collect_git_provenance() {
+  command -v git >/dev/null 2>&1 || return 0
+  local commit branch status entries
+  if commit="$(git -C "$server_root" rev-parse --short HEAD 2>/dev/null)"; then
+    git_commit="$commit"
+  fi
+  if branch="$(git -C "$server_root" rev-parse --abbrev-ref HEAD 2>/dev/null)"; then
+    git_branch="$branch"
+  fi
+  if status="$(git -C "$server_root" status --porcelain 2>/dev/null)"; then
+    entries="$(printf '%s\n' "$status" | grep -c '[^[:space:]]' || true)"
+    git_dirty_entries_json="$entries"
+    if [ "$entries" -gt 0 ]; then
+      git_dirty_json=true
+    else
+      git_dirty_json=false
+    fi
+  fi
+}
+
+# build_field <握手行文件> <字段名>：从握手行的 "build":{...} 段里取一个标量。
+# 只在 build 段内匹配，避免与 seed / 其它同名字段串味；未注入时为 "unknown"。
+build_field() {
+  [ -s "$1" ] || return 0
+  awk -v key="\"$2\":" '
+    {
+      if (match($0, /"build":\{[^}]*\}/)) {
+        seg = substr($0, RSTART, RLENGTH)
+        if (match(seg, key)) {
+          rest = substr(seg, RSTART + RLENGTH)
+          sub(/^"/, "", rest)
+          sub(/".*$/, "", rest)
+          print rest
+          exit
+        }
+      }
+    }
+  ' "$1"
+}
+
+# k6_log_lines <k6 stdout> <k6 stderr>：把 k6 的两个日志文件拼成行流（缺文件时留空而不是报错）。
+# 失败取证行的解析在下游 awk 里完成；行格式见 scripts/load/lib.js：
+#   LOADHARNESS_FAILURE|<status>|<path>|<bodySnippet>
+# k6 的 console.log 走 stderr，并被日志层包了一层 time=… level=… msg="…" source=console，
+# 因此按标记截取、再去掉日志层收尾。
+k6_log_lines() {
+  cat "$1" 2>/dev/null || true
+  cat "$2" 2>/dev/null || true
+}
+
 # ---------------------------------------------------------------------------
 # 1. 构建 harness（dev-only 命令；用临时输出路径，不污染 apps/server/bin）
+#    先采集构建工作区的来源标识，再用 -ldflags 注入二进制：握手行与 /stats 因此带上
+#    「这份二进制由哪个 commit / 分支编译」，报告可与包装脚本的采集值互相核对。
+#    采集在构建命令之前完成：报告描述的是「被编译进去的那份源码状态」，
+#    而注入必须发生在编译之前；go build 不修改工作区，故与构建后采集等价。
 # ---------------------------------------------------------------------------
+collect_git_provenance
+build_ldflags=""
+if [ -n "$git_commit" ]; then build_ldflags="$build_ldflags -X main.buildCommit=$git_commit"; fi
+if [ -n "$git_branch" ]; then build_ldflags="$build_ldflags -X main.buildBranch=$git_branch"; fi
+case "$git_dirty_json" in
+true) build_ldflags="$build_ldflags -X main.buildDirty=true" ;;
+false) build_ldflags="$build_ldflags -X main.buildDirty=false" ;;
+*) : ;;
+esac
+
 echo "==> 构建压测 harness（dev-only，不进发布产物）"
-(cd "$server_root" && go build -o "$harness_bin" ./cmd/loadharness) ||
-  fail "构建 cmd/loadharness 失败。" 3
+if [ -n "$build_ldflags" ]; then
+  (cd "$server_root" && go build -ldflags "${build_ldflags# }" -o "$harness_bin" ./cmd/loadharness) ||
+    fail "构建 cmd/loadharness 失败。" 3
+else
+  (cd "$server_root" && go build -o "$harness_bin" ./cmd/loadharness) ||
+    fail "构建 cmd/loadharness 失败。" 3
+fi
 
 # ---------------------------------------------------------------------------
 # 2. 启动 harness：监听内核分配的端口，数据目录用本次临时目录
@@ -673,6 +770,7 @@ if [ -s "$k6_err" ]; then cat "$k6_err" >&2; fi
 # 关停 harness 并记录结果（是否走到强杀）：等待预算 30s > harness 自身的 20s 优雅关停预算。
 # 放在写报告之前，报告才带得上本次收尾的真实结果。
 stop_harness
+harness_stopped_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 # ---------------------------------------------------------------------------
 # 4. 汇总报告
@@ -704,6 +802,61 @@ upstream_fetches=null
 if [ "$upstream_before" != "null" ] && [ "$upstream_after" != "null" ]; then
   upstream_fetches=$((upstream_after - upstream_before))
 fi
+
+# 失败取证：k6 侧的非 2xx 结构化行 → 按 (status, path, bodySnippet) 三元组聚合。
+# 字段值已由 k6 侧脱敏（见 lib.js 的 sanitizeSnippet），这里再过一遍本脚本的路径脱敏
+# （报告不得含本机绝对路径），并中和 JSON 分隔符。
+k6_log_lines "$k6_out" "$k6_err" | awk '
+    {
+      pos = index($0, "LOADHARNESS_FAILURE|")
+      if (pos == 0) next
+      rest = substr($0, pos + length("LOADHARNESS_FAILURE|"))
+      sub(/" source=console[ \t]*$/, "", rest)
+      sub(/"$/, "", rest)
+      # 标记之后是三个字段：状态码 / 路径 / 响应体片段。第三段整段保留
+      # （正常不含竖线；异常时把多出来的竖线并回片段，而不是让字段错位）。
+      n = split(rest, fields, "|")
+      if (n < 3) next
+      status = fields[1]
+      if (status !~ /^[0-9]+$/) next
+      body = fields[3]
+      for (i = 4; i <= n; i++) body = body "|" fields[i]
+      # 中和 JSON / 分隔符：单引号用 %c 生成，避免在 shell 单引号串里出现撇号。
+      gsub(/"/, sprintf("%c", 39), body)
+      gsub(/"/, sprintf("%c", 39), fields[2])
+      gsub(/\\/, "/", body)
+      gsub(/\\/, "/", fields[2])
+      gsub(/[\r\n\t]/, " ", body)
+      printf "%s\t%s\t%s\n", status, fields[2], body
+    }
+  ' | scrub_paths_stream >"$temp_dir/failures.tsv" || true
+
+failure_lines="$(awk -F'\t' -v summary="$temp_dir/failures.summary" '
+    {
+      key = $1 "|" $2 "|" $3
+      if (!(key in seen)) {
+        seen[key] = ++n
+        order[n] = key
+        status[key] = $1
+        path[key] = $2
+        body[key] = $3
+        count[key] = 0
+      }
+      count[key]++
+    }
+    END {
+      for (i = 1; i <= n; i++) {
+        k = order[i]
+        printf "        {\"status\": %s, \"path\": \"%s\", \"bodySnippet\": \"%s\", \"count\": %d},\n", status[k], path[k], body[k], count[k]
+        printf "      %s %s ×%d\n", status[k], path[k], count[k] > summary
+        if (body[k] != "") printf "        片段：%s\n", body[k] > summary
+      }
+    }
+  ' "$temp_dir/failures.tsv")"
+failure_count="$(grep -c . "$temp_dir/failures.tsv" 2>/dev/null || true)"
+case "$failure_count" in "" | *[!0-9]*) failure_count=0 ;; esac
+# JSON 数组的收尾逗号：逐行拼装时每行都带逗号，最后一行去掉。
+failure_lines="$(printf '%s\n' "$failure_lines" | sed '$s/,$//')"
 
 # 判定：单飞场景同键 N 并发只应回源一次；冷热 / 聚合场景回源次数应等于键池大小。
 # 逐行写进 JSONL 文件再拼装：每条判定一行真换行，避免用 printf 拼字面 "\n" 拼出非法 JSON。
@@ -819,11 +972,13 @@ if [ -z "$decisions_lines" ]; then decisions_lines="[]"; fi
 if [ -z "$reference_lines" ]; then reference_lines="[]"; fi
 # harness stderr 尾部进报告前先脱敏（去掉本机绝对路径）。
 harness_err_tail="$(scrub_paths "$(tail -3 "$harness_err" 2>/dev/null || true)")"
+# 报告生成时刻只取一次：顶层 generatedAt 与 timeline.reportGeneratedAt 同源同值。
+generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 {
   printf '{\n'
   printf '  "scenario": "%s",\n' "$scenario"
-  printf '  "generatedAt": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '  "generatedAt": "%s",\n' "$generated_at"
   printf '  "startedAt": "%s",\n' "$(iso_from_epoch "$k6_started_epoch")"
   printf '  "finishedAt": "%s",\n' "$(iso_from_epoch "$k6_finished_epoch")"
   printf '  "wrapperStartedAt": "%s",\n' "$wrapper_started_at"
@@ -850,6 +1005,30 @@ harness_err_tail="$(scrub_paths "$(tail -3 "$harness_err" 2>/dev/null || true)")
     "$(uname -srm | sed 's/"/\\"/g')" \
     "$(printf '%s' "$k6_version" | sed 's/"/\\"/g')" \
     "$run_id"
+  # 构建溯源：这份报告的数字由哪份源码编译出来的 harness 产出。
+  # harnessBuild* 是包装脚本在构建工作区采集的真值；harnessSelfReported* 是 harness 经
+  # -ldflags 注入后自己回报的同一组值（握手行 build 字段），两者不一致即说明注入未生效。
+  printf '  "provenance": {"harnessBuildCommit": %s, "harnessBuildBranch": %s, "harnessBuildDirty": %s, "harnessBuildDirtyEntries": %s, "harnessSelfReportedCommit": %s, "harnessSelfReportedBranch": %s, "harnessSelfReportedDirty": %s, "note": "来源标识在构建 harness 前从构建工作区（apps/server 所属仓库）采集；dirty 含未跟踪文件，只记条数不记文件名。git 不可用或非工作区时字段为 null。harnessSelfReported* 取自握手行，是 -ldflags 注入的同一组值，用于核对注入是否生效"},\n' \
+    "$(json_literal "$git_commit")" \
+    "$(json_literal "$git_branch")" \
+    "$git_dirty_json" \
+    "$git_dirty_entries_json" \
+    "$(json_literal "$(build_field "$handshake_file" commit)")" \
+    "$(json_literal "$(build_field "$handshake_file" branch)")" \
+    "$(json_literal "$(build_field "$handshake_file" dirty)")"
+  # 运行时间线：按发生顺序汇总本次运行的时间点（UTC）与两种时长口径。
+  # wrapperStartedAt / k6StartedAt / k6FinishedAt / reportGeneratedAt / wallClockSeconds 与顶层
+  # 同名字段同源同值（别名，便于一次性读取）；harnessStartedAt 取自 harness 自检快照，
+  # harnessStoppedAt 由包装脚本在关停后记录。
+  printf '  "timeline": {"wrapperStartedAt": "%s", "harnessStartedAt": "%s", "k6StartedAt": "%s", "k6FinishedAt": "%s", "harnessStoppedAt": "%s", "reportGeneratedAt": "%s", "wallClockSeconds": %s, "measurementWindowSeconds": %s, "note": "时间线为 UTC；wallClockSeconds 是 k6 进程运行区间（含启动与 setup 预热），measurementWindowSeconds 是吞吐分母口径（sum(iteration_duration)/VUS），两者不可混用"},\n' \
+    "$wrapper_started_at" \
+    "$(stat_string "$stats_after" startedAt)" \
+    "$(iso_from_epoch "$k6_started_epoch")" \
+    "$(iso_from_epoch "$k6_finished_epoch")" \
+    "$harness_stopped_at" \
+    "$generated_at" \
+    "$wall_clock_seconds" \
+    "$window_seconds"
   printf '  "throughput": {"operations": %s, "operationsPerSec": %s, "transferredBytes": %s, "megabytesPerSec": %s, "windowSeconds": %s, "windowSource": "%s", "windowDefinition": "%s", "wallClockSeconds": %s, "wallClockOperationsPerSec": %s, "wallClockDefinition": "k6 进程运行区间，含进程启动与 setup 预热段，故吞吐偏低；两脚本同一定义"},\n' \
     "$operations" "$ops_per_sec" "$transferred_bytes" "$mb_per_sec" \
     "$window_seconds" "$window_source" "$window_definition" \
@@ -870,6 +1049,11 @@ harness_err_tail="$(scrub_paths "$(tail -3 "$harness_err" 2>/dev/null || true)")
     "$(json_number "$k6_report_path" metrics.error_status_code.count)" \
     "$(json_number "$k6_report_path" metrics.error_status_code.min)" \
     "$(json_number "$k6_report_path" metrics.error_status_code.max)"
+  # 非 2xx 的响应体取证：下次再出现 500 / 404 时，报告直接给出服务端错误文案。
+  printf '  "failures": [\n'
+  printf '%s\n' "$failure_lines"
+  printf '  ],\n'
+  printf '  "failuresNote": "非 2xx 时由 k6 侧输出 LOADHARNESS_FAILURE 行（见 scripts/load/lib.js），包装脚本聚合成该数组：count 是三元组被记录的条数（k6 侧按 VU 去重，每 VU 每种组合最多一条，故并发下可能小于真实次数——真实失败总数以 failureStatus.count 与 errorRate 为准）；bodySnippet 是响应体头部（截断到 500 字符，已去掉本机路径与凭据痕迹，二进制正文按 UTF-8 解码，无正文时为空串）；全部成功时该数组为空",\n'
   printf '  "memory": {"baseHeapAllocBytes": %s, "peakHeapAllocBytes": %s, "growthBytes": %s, "sysBytes": %s, "gcCount": %s, "goroutines": %s, "note": "堆峰值由 harness 进程自采（200ms 一次）；增长 = 峰值 - 采样基线（基线取自播种后一次 GC）"},\n' \
     "$base_heap" "$peak_heap" "$heap_growth" \
     "$(stat_number "$stats_after" sysBytes)" \
@@ -954,6 +1138,11 @@ while IFS= read -r line; do
   if [ -n "$line" ]; then echo "    判定：$line"; fi
 done <"$verdict_file"
 echo "    收尾：优雅关停请求=$shutdown_requested，等待 ${shutdown_waited_millis}ms，强杀=$shutdown_forced"
+if [ "$failure_count" -gt 0 ]; then
+  # 失败取证：k6 的原文已在上方 stderr 里，这里给一条汇总，避免被压测输出淹没。
+  echo "    失败取证：$failure_count 条（status / path / 次数 / 响应体片段）"
+  cat "$temp_dir/failures.summary" 2>/dev/null || true
+fi
 if [ "$json_self_check_ok" -eq 1 ]; then
   echo "    JSON 自检通过（$json_validator）：$(basename "$final_report_path")"
 fi

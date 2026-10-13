@@ -20,6 +20,8 @@ type statsResponse struct {
 	UptimeSeconds float64 `json:"uptimeSeconds"`
 	// GoVersion 是构建本进程的 Go 版本。
 	GoVersion string `json:"goVersion"`
+	// Build 是构建来源标识（-ldflags 注入的 git commit / 分支 / dirty）。
+	Build buildInfo `json:"build"`
 	// GOMAXPROCS 是 Go 调度器可用的逻辑处理器数（并发度的环境维度）。
 	GOMAXPROCS int `json:"gomaxprocs"`
 	// NumCPU 是机器报告的 CPU 核数。
@@ -81,6 +83,7 @@ func (h *harnessStats) snapshot(now time.Time) statsResponse {
 		StartedAt:     h.startedAt.Format(time.RFC3339),
 		UptimeSeconds: now.UTC().Sub(h.startedAt).Seconds(),
 		GoVersion:     h.goVersion,
+		Build:         currentBuildInfo(),
 		GOMAXPROCS:    runtime.GOMAXPROCS(0),
 		NumCPU:        runtime.NumCPU(),
 		Upstream:      h.stub.snapshot(),

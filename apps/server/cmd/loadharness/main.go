@@ -72,6 +72,32 @@ import (
 // 不冒充任何发布版本号。
 const harnessVersion = "loadharness"
 
+// 构建来源标识：由包装脚本在构建时经 -ldflags 注入（scripts/load/run.ps1 / run.sh 传
+// -X main.buildCommit=... -X main.buildBranch=... -X main.buildDirty=...）。
+// 缺省值是 "unknown" 而不是空串：手工 go build 时不注入也照常工作，
+// 同时报告与自检端点上一眼能看出「这份二进制没有来源标识」，而不是被读成「没有脏改动」。
+var (
+	buildCommit = "unknown"
+	buildBranch = "unknown"
+	buildDirty  = "unknown"
+)
+
+// buildInfo 是注入的构建来源标识，随握手行与自检端点暴露给报告；
+// 它只回答「这份二进制是怎么来的」，不参与任何业务逻辑。
+type buildInfo struct {
+	// Commit 是构建工作区的 git 短 hash（未注入时为 unknown）。
+	Commit string `json:"commit"`
+	// Branch 是构建工作区的分支名（分离头指针时为 HEAD；未注入时为 unknown）。
+	Branch string `json:"branch"`
+	// Dirty 标记构建工作区是否有未提交改动（含未跟踪文件）：true / false / unknown（未注入）。
+	Dirty string `json:"dirty"`
+}
+
+// currentBuildInfo 返回本次构建的来源标识。
+func currentBuildInfo() buildInfo {
+	return buildInfo{Commit: buildCommit, Branch: buildBranch, Dirty: buildDirty}
+}
+
 // devJWTSecret 是 harness 的**固定开发签名密钥**：仅本地压测使用。
 // 进程与数据目录都是临时的、令牌不出本机，且此值显然不是生产密钥；
 // 真实部署必须经 JIAN_JWT_SECRET 指定密钥，绝不使用本值。
@@ -283,6 +309,7 @@ func run() error {
 		Token:       token,
 		DataDir:     dataDir,
 		Seed:        seed,
+		Build:       currentBuildInfo(),
 		PID:         os.Getpid(),
 	})
 	log.Printf("压测 harness 已就绪：协议地址 %s，桩上游 %s，数据目录 %s", baseURL, stub.url(), dataDir)
@@ -371,7 +398,10 @@ type handshake struct {
 	Token       string   `json:"token"`
 	DataDir     string   `json:"dataDir"`
 	Seed        seedInfo `json:"seed"`
-	PID         int      `json:"pid"`
+	// Build 是构建来源标识（-ldflags 注入的 git commit / 分支 / dirty），
+	// 供包装脚本核对「报告的数字对应哪份源码」。
+	Build buildInfo `json:"build"`
+	PID   int       `json:"pid"`
 }
 
 // printHandshake 把握手信息以单行 JSON 写到 stdout。

@@ -4,6 +4,7 @@
 //   - hosted 成员路径（预置小文件池）：成员本地命中，代表聚合读的「直通」分支；
 //   - proxy 成员路径（pool 键池）：首次需回源，之后走缓存 —— 前池大小个迭代是冷的。
 // 报告按三个分支各记一个 Trend，避免把 hosted 直通与 proxy 回源混成一条分布。
+// hosted 成员键按 hosted 分支自己的序号轮转，覆盖**全部**播种键（见 default 内注释）。
 //
 // 口径说明：group 读的缓存结果恒为 unknown（既有语义：首个命中成员在解析层无法可靠判定，
 // 见 domain 的 sealCacheOutcome），因此本场景在 /metrics 里只会看到 cache_result=unknown，
@@ -59,7 +60,12 @@ export default function () {
   const index = exec.scenario.iterationInTest;
   // 交替读 hosted 成员与 proxy 成员：两类路径各占一半迭代。
   if (index % 2 === 0) {
-    const response = getAsset(GROUP_REPO, smallPath(index % SMALL_OBJECTS));
+    // hosted 成员路径按「hosted 分支自己的序号」轮转取键。
+    // 这里不能用场景迭代序号取模：hosted 分支只在偶数迭代执行，index % SMALL_OBJECTS
+    // 只会命中池内偶数下标 —— 64 件制品里只读到 32 件，键池取样偏差一半
+    // （与其它场景「轮转读遍整个池」的口径不一致）。按分支序号取模对任意池大小都覆盖全部键。
+    const hostedIndex = Math.floor(index / 2) % SMALL_OBJECTS;
+    const response = getAsset(GROUP_REPO, smallPath(hostedIndex));
     const ok = checkOK(response, "GET group（hosted 成员）", 200);
     trackResult(errors, errorStatus, response, ok);
     if (ok) {
@@ -109,5 +115,8 @@ export const handleSummary = handleSummaryFactory({
     "group 读的 cache_result 恒为 unknown（既有语义），不影响延迟分布口径",
     "冷分支 = proxy 成员池内每个键的首次聚合读，预期回源次数等于池大小",
     "预热只覆盖 hosted 成员路径，proxy 成员路径保持冷态以保留冷分支样本",
+    "hosted 成员键按本分支自己的序号轮转：覆盖全部播种键（改前用场景迭代序号取模，" +
+      "只命中偶数下标 = 半个池）；hosted 分支样本总数不变，但单键重复次数减半、" +
+      "覆盖面由半池变为整池，其延迟分布与字节量因此代表整个池而不是其中一半",
   ],
 });

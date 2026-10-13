@@ -128,13 +128,124 @@ export function checkOK(response, name, expected) {
   return check(response, { [`${name} 返回 ${want}`]: (r) => r.status === want });
 }
 
+// ---------------------------------------------------------------------------
+// 非 2xx 失败取证：把响应体头部记进报告，必要时能直接看到服务端的错误文案
+//
+// 背景：一次基线里出现过 1×500 与 1×404，报告只留下状态码区间，服务端错误文案没进任何日志，
+// 事后无法归因。本模块让「下一次出现」自带证据。
+//
+// 为什么走一行结构化日志、而不是直接写进 k6 报告字段：handleSummary 只能看到聚合指标，
+// 自由文本没有跨 VU 通道——带标签的文本既不会出现在 data.metrics（实测：无 thresholds 时
+// 标签子指标为空；声明 thresholds 也只生成一条按阈值标签集命名的子指标），Counter / Trend
+// 又只能聚合数字。于是每个 VU 在首次遇到某类失败时打印一行固定格式，由
+// scripts/load/run.ps1 与 run.sh 收集、聚合后写进报告的 failures 数组（两脚本同名同语义）。
+//
+// 行格式（各字段已脱敏、单行、不含引号与竖线，最朴素的解析器也能切开）：
+//   LOADHARNESS_FAILURE|<status>|<path>|<bodySnippet>
+export const FAILURE_LINE_PREFIX = "LOADHARNESS_FAILURE";
+// 正文片段上限（字符）：够看出服务端错误文案，又不把报告撑大。
+export const FAILURE_SNIPPET_LIMIT = 500;
+// 每个 VU 最多记录多少类失败：失败极罕见，真出问题时也不该让日志淹没压测输出。
+const FAILURE_KINDS_PER_VU = 8;
+
+// 已记录过的失败（模块级变量 = 每个 VU 各一份）：键为 status|path|bodySnippet。
+const reportedFailures = {};
+
+// sanitizeSnippet 把响应体整理成可安全落进报告的单行片段：
+//   - 换行 / 制表符折叠成空格，其它控制字符去掉，避免把结构化行拆开；
+//   - 反斜杠归一成斜杠，再抹掉绝对路径（报告与脚本都不得出现本机路径；
+//     k6 的日志层本身也会吞掉反斜杠，先归一更稳）；
+//   - 凭据痕迹（Bearer 令牌、JWT、token=/password: 之类赋值）统一替换为占位符；
+//   - 引号与竖线是传输分隔符，替换成视觉等价的安全字符；
+//   - 截断到 FAILURE_SNIPPET_LIMIT 个字符。
+export function sanitizeSnippet(text) {
+  let out = typeof text === "string" ? text : "";
+  out = out.replace(/[\r\n\t]/g, " ");
+  // eslint-disable-next-line no-control-regex
+  out = out.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+  out = out.replace(/\\/g, "/");
+  // 盘符规则要求前面不是字母数字（用捕获组代替 lookbehind：goja 的正则不支持后者），
+  // 否则会把 URL 里的 "http:/" 误判成盘符路径。
+  out = out.replace(/(^|[^A-Za-z0-9])([A-Za-z]:\/[^\s"']*)/g, "$1<本机路径>");
+  out = out.replace(/\/(?:home|Users|tmp|private\/var|var\/folders)\/[^\s"']*/g, "<本机路径>");
+  out = out.replace(/\bBearer\s+\S+/gi, "Bearer <已脱敏>");
+  out = out.replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, "<已脱敏>");
+  out = out.replace(/(token|secret|password|authorization)\s*[=:]\s*\S+/gi, "$1=<已脱敏>");
+  out = out.replace(/\|/g, "｜").replace(/"/g, "'");
+  out = out.replace(/\s+/g, " ").trim();
+  if (out.length > FAILURE_SNIPPET_LIMIT) {
+    out = `${out.slice(0, FAILURE_SNIPPET_LIMIT - 1)}…`;
+  }
+  return out;
+}
+
+// snippetOf 取响应体的头部文本：k6 里 body 默认是字符串，
+// responseType: "binary" 时是 ArrayBuffer（取头部字节按 UTF-8 解码）。
+function snippetOf(response) {
+  const body = response ? response.body : null;
+  if (typeof body === "string") {
+    return body;
+  }
+  if (body && typeof body.byteLength === "number") {
+    let bytes = new Uint8Array(body);
+    if (bytes.length > FAILURE_SNIPPET_LIMIT * 2) {
+      bytes = bytes.subarray(0, FAILURE_SNIPPET_LIMIT * 2);
+    }
+    try {
+      return new TextDecoder().decode(bytes);
+    } catch (err) {
+      // 解码器不可用时退回逐字节转换：只影响非 ASCII 文案的可读性。
+      let text = "";
+      for (let i = 0; i < bytes.length; i += 1) {
+        text += String.fromCharCode(bytes[i]);
+      }
+      return text;
+    }
+  }
+  return "";
+}
+
+// failurePathOf 从响应 URL 里取出请求路径（去掉协议与主机）：
+// 报告只需要「哪个接口/哪件制品」，主机名与端口不入报告。
+function failurePathOf(response) {
+  const url = response && response.url ? String(response.url) : "";
+  const match = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/]*(\/.*)$/.exec(url);
+  return sanitizeSnippet(match ? match[1] : url);
+}
+
+// recordFailure 记录一次非 2xx 失败：每个 VU 对同一 (status, path, bodySnippet) 只打一行
+// （模块级状态即 VU 级状态），因此报告的 failures[].count 是「被记录的行数」，
+// 并发下可能小于真实失败次数——真实失败总数以 errorStatus / errorRate 为准。
+export function recordFailure(response) {
+  const status = response && response.status ? response.status : 0;
+  if (status >= 200 && status < 300) {
+    return;
+  }
+  const path = failurePathOf(response);
+  const bodySnippet = sanitizeSnippet(snippetOf(response));
+  const key = `${status}|${path}|${bodySnippet}`;
+  if (reportedFailures[key]) {
+    return;
+  }
+  if (Object.keys(reportedFailures).length >= FAILURE_KINDS_PER_VU) {
+    return;
+  }
+  reportedFailures[key] = true;
+  // 失败原样进压测日志（stderr）：包装脚本按前缀收集，操作者也能当场看到。
+  console.log(`${FAILURE_LINE_PREFIX}|${status}|${path}|${bodySnippet}`);
+}
+
 // trackResult 记录一次请求结果：错误率进 errors（Rate），失败请求的状态码进 errorStatus（Trend）。
 // 只报错误率无法区分「上游 502」与「鉴权 401」，失败状态码是报告里唯一的排障入口。
 // errorStatus 只统计失败样本，全部成功时它的 count 为 0、min / max 为空。
+// 非 2xx 的失败顺带交给 recordFailure 取证（响应体头部进报告），因此各场景不必各自接线。
 export function trackResult(errors, errorStatus, response, ok) {
   errors.add(!ok);
   if (!ok && errorStatus) {
     errorStatus.add(response && response.status ? response.status : 0);
+  }
+  if (!ok) {
+    recordFailure(response);
   }
 }
 

@@ -425,6 +425,81 @@ function Get-GoToolchainVersion {
   }
 }
 
+# Invoke-GitCapture 执行一条 git 命令并返回 stdout（失败返回 $null）：报告字段允许缺失，
+# 但不允许编造；git 不在、不是工作区、命令失败都落到 null 上。
+function Invoke-GitCapture {
+  param([string]$GitExe, [string[]]$Arguments)
+  try {
+    $LASTEXITCODE = 0
+    $output = & $GitExe @Arguments 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return (($output | ForEach-Object { "$_" }) -join "`n").Trim()
+  }
+  catch {
+    return $null
+  }
+}
+
+# Get-GitProvenance 采集构建工作区的来源标识：git 短 commit、分支、是否 dirty（含脏条目数）。
+# dirty 的统计范围是整个仓库工作区**并含未跟踪文件**：报告里的数字要能对上源码，
+# 而「工作区与 commit 不完全一致」正是最需要看到的信号。只记条数、不记文件名，
+# 避免把本机路径或私有文件名带进报告。git 不可用时四个字段全为 null。
+function Get-GitProvenance {
+  param([string]$Root)
+  $result = [ordered]@{ commit = $null; branch = $null; dirty = $null; dirtyEntries = $null }
+  $git = Get-Command git -ErrorAction SilentlyContinue
+  if (-not $git) { return $result }
+  $commit = Invoke-GitCapture -GitExe $git.Source -Arguments @("-C", $Root, "rev-parse", "--short", "HEAD")
+  $branch = Invoke-GitCapture -GitExe $git.Source -Arguments @("-C", $Root, "rev-parse", "--abbrev-ref", "HEAD")
+  $status = Invoke-GitCapture -GitExe $git.Source -Arguments @("-C", $Root, "status", "--porcelain")
+  if (-not [string]::IsNullOrWhiteSpace($commit)) { $result.commit = $commit }
+  if (-not [string]::IsNullOrWhiteSpace($branch)) { $result.branch = $branch }
+  if ($null -ne $status) {
+    $entries = @($status -split "`r?`n" | Where-Object { $_.Trim() -ne "" })
+    $result.dirtyEntries = $entries.Count
+    $result.dirty = ($entries.Count -gt 0)
+  }
+  return $result
+}
+
+# Get-FailureRecords 从 k6 的 stdout / stderr 里收集失败取证行（格式见 scripts/load/lib.js）：
+#   LOADHARNESS_FAILURE|<status>|<path>|<bodySnippet>
+# 标记之后是三个字段；k6 的 console.log 走 stderr，并被日志层包了一层
+# time=… level=… msg="…" source=console，因此按标记截取、再去掉日志层的收尾。
+# 同三元组按出现条数聚合（count）。
+function Get-FailureRecords {
+  param([string[]]$Texts)
+  $records = [ordered]@{}
+  foreach ($text in $Texts) {
+    if ([string]::IsNullOrWhiteSpace($text)) { continue }
+    foreach ($line in ($text -split "`r?`n")) {
+      $marker = $line.IndexOf("LOADHARNESS_FAILURE|", [System.StringComparison]::Ordinal)
+      if ($marker -lt 0) { continue }
+      $rest = $line.Substring($marker + "LOADHARNESS_FAILURE|".Length)
+      # 日志层收尾：可能带一个收尾引号与 source=console。
+      $rest = $rest -replace '"?\s*source=console\s*$', ""
+      $rest = $rest.TrimEnd('"')
+      # 只切三份：第三份是响应体片段整段保留（正常不含竖线，异常时也不至于把字段错位）。
+      $parts = $rest -split '\|', 3
+      if ($parts.Count -lt 3) { continue }
+      # 状态码必须是数字：异常行宁可跳过，也不把半截文本塞进报告的结构化字段。
+      $status = 0
+      if (-not [int]::TryParse($parts[0], [ref]$status)) { continue }
+      # 路径与正文再过一遍本脚本的脱敏（报告不得含本机绝对路径），并中和 JSON 分隔符。
+      $path = (Remove-EnvironmentPaths -Text $parts[1] -Roots @($tempDir, $dataDir)) -replace '\\', '/' -replace '"', "'"
+      $snippet = (Remove-EnvironmentPaths -Text $parts[2] -Roots @($tempDir, $dataDir)) -replace '\\', '/' -replace '"', "'"
+      $key = "$status|$path|$snippet"
+      if ($records.Contains($key)) {
+        $records[$key].count += 1
+      }
+      else {
+        $records[$key] = [ordered]@{ status = $status; path = $path; bodySnippet = $snippet; count = 1 }
+      }
+    }
+  }
+  return @($records.Values)
+}
+
 # ---------------------------------------------------------------------------
 # 1. 前置：解析工具路径、准备临时目录
 # ---------------------------------------------------------------------------
@@ -457,11 +532,24 @@ $exitCode = 0
 try {
   # -------------------------------------------------------------------------
   # 2. 构建 harness（dev-only 命令；用显式输出路径，不污染 apps/server/bin）
+  #    先采集构建工作区的来源标识，再用 -ldflags 注入二进制：握手行与 /stats 因此带上
+  #    「这份二进制由哪个 commit / 分支编译」，报告可与包装脚本的采集值互相核对。
+  #    采集在构建命令之前完成：报告描述的是「被编译进去的那份源码状态」，
+  #    而注入必须发生在编译之前；go build 不修改工作区，故与构建后采集等价。
   # -------------------------------------------------------------------------
+  $provenance = Get-GitProvenance -Root $serverRoot
+  $ldflags = @()
+  if ($null -ne $provenance.commit) { $ldflags += "-X main.buildCommit=$($provenance.commit)" }
+  if ($null -ne $provenance.branch) { $ldflags += "-X main.buildBranch=$($provenance.branch)" }
+  if ($null -ne $provenance.dirty) { $ldflags += "-X main.buildDirty=$($provenance.dirty.ToString().ToLowerInvariant())" }
+  $buildArgs = @("build")
+  if ($ldflags.Count -gt 0) { $buildArgs += @("-ldflags", ($ldflags -join " ")) }
+  $buildArgs += @("-o", $harnessExe, "./cmd/loadharness")
+
   Write-Host "==> 构建压测 harness（dev-only，不进发布产物）" -ForegroundColor Cyan
   Push-Location $serverRoot
   try {
-    & $goExe build -o $harnessExe ./cmd/loadharness
+    & $goExe @buildArgs
     if ($LASTEXITCODE -ne 0) { Fail "构建 cmd/loadharness 失败（退出码 $LASTEXITCODE）。" 3 }
   }
   finally {
@@ -557,6 +645,9 @@ try {
 
   $k6Stdout = Read-TextShared -Path $k6Out
   $k6Stderr = Read-TextShared -Path $k6Err
+  # 非 2xx 的响应体取证行由 k6 打到 stderr（console.log 走 stderr），这里聚合成报告字段。
+  # 外层 @() 保证「零失败」时得到空数组而不是 $null：报告里 failures 恒为数组。
+  $failures = @(Get-FailureRecords -Texts @($k6Stdout, $k6Stderr))
   Write-Host $k6Stdout
   if (-not [string]::IsNullOrWhiteSpace($k6Stderr)) {
     Write-Host $k6Stderr -ForegroundColor DarkYellow
@@ -567,6 +658,7 @@ try {
   # 否则会把正在正常收尾的进程误判成需要强杀。放在写报告之前，
   # 报告因此带得上本次收尾的真实结果（finally 只做异常路径兜底）。
   $shutdown = Invoke-GracefulStop -Process $harnessProcess -ShutdownUrl $shutdownUrl
+  $harnessStoppedAt = (Get-Date).ToUniversalTime().ToString("o")
 
   # -------------------------------------------------------------------------
   # 5. 汇总报告
@@ -682,9 +774,12 @@ try {
   $errorRatePositive = ($null -ne $errorRateValue) -and ([double]$errorRateValue -gt 0)
   if ($exitCode -eq 0 -and ($verdictFailed -or $errorRatePositive)) { $exitCode = 4 }
 
+  # 报告生成时刻只取一次：顶层 generatedAt 与 timeline.reportGeneratedAt 是同源同值的别名。
+  $generatedAt = (Get-Date).ToUniversalTime().ToString("o")
+
   $report = [ordered]@{
     scenario         = $Scenario
-    generatedAt      = (Get-Date).ToUniversalTime().ToString("o")
+    generatedAt      = $generatedAt
     startedAt        = $k6StartedAt.ToUniversalTime().ToString("o")
     finishedAt       = $runFinishedAt.ToUniversalTime().ToString("o")
     wrapperStartedAt = $runStartedAt.ToUniversalTime().ToString("o")
@@ -719,6 +814,34 @@ try {
       harnessVersion = Get-Property $handshake "harness"
       harnessRunId   = Get-Property $handshake "runId"
     }
+    # 构建溯源：这份报告的数字由哪份源码编译出来的 harness 产出。
+    # harnessBuild* 是包装脚本在构建工作区采集的真值；harnessSelfReported* 是 harness
+    # 自己经 -ldflags 注入后回报的同一组值（握手行 build 字段），两者不一致即说明注入未生效。
+    provenance       = [ordered]@{
+      harnessBuildCommit       = $provenance.commit
+      harnessBuildBranch       = $provenance.branch
+      harnessBuildDirty        = $provenance.dirty
+      harnessBuildDirtyEntries = $provenance.dirtyEntries
+      harnessSelfReportedCommit = Get-Property (Get-Property $handshake "build") "commit"
+      harnessSelfReportedBranch = Get-Property (Get-Property $handshake "build") "branch"
+      harnessSelfReportedDirty  = Get-Property (Get-Property $handshake "build") "dirty"
+      note                     = "来源标识在构建 harness 前从构建工作区（apps/server 所属仓库）采集；dirty 含未跟踪文件，只记条数不记文件名。git 不可用或非工作区时字段为 null。harnessSelfReported* 取自握手行，是 -ldflags 注入的同一组值，用于核对注入是否生效"
+    }
+    # 运行时间线：按发生顺序汇总本次运行的所有时间点（UTC）与两种时长口径。
+    # 其中 wrapperStartedAt / k6StartedAt / k6FinishedAt / reportGeneratedAt / wallClockSeconds
+    # 与顶层同名字段同源同值（这里是别名，便于一次性读取）；harnessStartedAt 来自 harness 自检
+    # 快照、harnessStoppedAt 由包装脚本在关停后记录。
+    timeline         = [ordered]@{
+      wrapperStartedAt         = $runStartedAt.ToUniversalTime().ToString("o")
+      harnessStartedAt         = Get-Property $statsAfter "startedAt"
+      k6StartedAt              = $k6StartedAt.ToUniversalTime().ToString("o")
+      k6FinishedAt             = $runFinishedAt.ToUniversalTime().ToString("o")
+      harnessStoppedAt         = $harnessStoppedAt
+      reportGeneratedAt        = $generatedAt
+      wallClockSeconds         = $wallClockSeconds
+      measurementWindowSeconds = $windowSeconds
+      note                     = "时间线为 UTC；wallClockSeconds 是 k6 进程运行区间（含启动与 setup 预热），measurementWindowSeconds 是吞吐分母口径（sum(iteration_duration)/VUS），两者不可混用"
+    }
     throughput       = [ordered]@{
       operations        = $operations
       # 主口径 = 测量窗口（见下）；ops/s 与 MB/s 都按它算。
@@ -752,6 +875,9 @@ try {
       max    = Get-Property (Get-Property (Get-Property $k6Report "metrics") "error_status_code") "max"
       note   = "失败请求的状态码：count 为失败次数（0 即全部成功），min / max 为失败状态码区间；无失败样本时 count 为 0 而 min / max 为 null"
     }
+    # 非 2xx 的响应体取证（本次新增）：下次再出现 500 / 404 时，报告直接给出服务端错误文案。
+    failures         = $failures
+    failuresNote     = "非 2xx 时由 k6 侧输出 LOADHARNESS_FAILURE 行（见 scripts/load/lib.js），包装脚本聚合成该数组：count 是三元组被记录的条数（k6 侧按 VU 去重，每 VU 每种组合最多一条，故并发下可能小于真实次数——真实失败总数以 failureStatus.count 与 errorRate 为准）；bodySnippet 是响应体头部（截断到 500 字符，已去掉本机路径与凭据痕迹，二进制正文按 UTF-8 解码，无正文时为空串）；全部成功时该数组为空"
     memory           = [ordered]@{
       baseHeapAllocBytes = Get-Property $memory "baseHeapAllocBytes"
       peakHeapAllocBytes = Get-Property $memory "peakHeapAllocBytes"
@@ -820,6 +946,16 @@ try {
   Write-Host ("    吞吐：{0} ops/s，{1} MB/s（测量窗口 {2}s，来源 {3}）" -f `
       $report.throughput.operationsPerSec, $report.throughput.megabytesPerSec, $windowSeconds, $windowSource)
   Write-Host ("    参考口径（k6 全程 {0}s）：{1} ops/s" -f $wallClockSeconds, $wallClockOpsPerSec)
+  if ($failures.Count -gt 0) {
+    # 失败取证：k6 已把原文打到 stderr，这里再给一条汇总，避免被 k6 输出淹没。
+    Write-Host ("    失败取证：{0} 条（status / path / 次数 / 响应体片段）" -f $failures.Count) -ForegroundColor Red
+    foreach ($failure in $failures) {
+      Write-Host ("      {0} {1} ×{2}" -f $failure.status, $failure.path, $failure.count) -ForegroundColor Red
+      if (-not [string]::IsNullOrWhiteSpace($failure.bodySnippet)) {
+        Write-Host ("        片段：{0}" -f $failure.bodySnippet) -ForegroundColor DarkRed
+      }
+    }
+  }
   Write-Host ("    错误率：{0}" -f $report.errorRate)
   Write-Host ("    /metrics 在途并发峰值：{0}（采样 {1} 次）" -f $inFlightPeak, $sampleCount)
   Write-Host ("    堆峰值 {0} 字节，采样基线 {1} 字节，增长 {2} 字节" -f `
