@@ -1,0 +1,490 @@
+// Package main 实现 JianArtifact 的本地 HTTP 压测 harness（FR-150，dev-only）。
+//
+// 用途：在**单个进程内**装配完整协议栈（真实 SQLite + blob 存储 + 领域服务 + 鉴权 +
+// Raw 协议路由），注入测试专用的放行回环上游客户端与进程内桩上游，供 k6 对真实 HTTP
+// 接口施加负载，并由 scripts/load/run.* 采集成基线报告。
+//
+// 为什么不用发布二进制：生产回源客户端（upstream.NewClient）按 SSRF 策略拒绝回环 /
+// 私网地址，因此「发布二进制 + 本地桩上游」的 proxy 场景在发布产物上不可能成立；
+// 本工具改用 upstream.NewTestClient 在进程内装配，**不为一个压测场景放宽生产安全策略**。
+//
+// 警告：本命令仅供本地压测，**不得用于生产部署**——它使用固定开发密钥、放行回环上游、
+// 并在进程内直接播种仓库 / ACL / 令牌，绕过了正常的管理流程与安全校验。
+// 装配方式与 cmd/jianartifact 保持一致（同一批导出构造器与 httpserver 选项），
+// 差别只在上述三处 dev-only 旁路；改动协议接线时两者必须同步。
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/wcpe/jianartifact/apps/server/internal/api"
+	"github.com/wcpe/jianartifact/apps/server/internal/auth"
+	"github.com/wcpe/jianartifact/apps/server/internal/blobstore"
+	"github.com/wcpe/jianartifact/apps/server/internal/domain"
+	"github.com/wcpe/jianartifact/apps/server/internal/formats"
+	"github.com/wcpe/jianartifact/apps/server/internal/httpserver"
+	"github.com/wcpe/jianartifact/apps/server/internal/metrics"
+	"github.com/wcpe/jianartifact/apps/server/internal/persistence"
+	"github.com/wcpe/jianartifact/apps/server/internal/protocol"
+	"github.com/wcpe/jianartifact/apps/server/internal/repository"
+	"github.com/wcpe/jianartifact/apps/server/internal/upstream"
+)
+
+// harnessVersion 是 harness 自身的版本标识：只出现在握手行与 /readyz 的已认证响应里，
+// 不冒充任何发布版本号。
+const harnessVersion = "loadharness"
+
+// devJWTSecret 是 harness 的**固定开发签名密钥**：仅本地压测使用。
+// 进程与数据目录都是临时的、令牌不出本机，且此值显然不是生产密钥；
+// 真实部署必须经 JIAN_JWT_SECRET 指定密钥，绝不使用本值。
+const devJWTSecret = "loadharness-dev-only-key-not-for-production"
+
+// 播种的仓库名与账号名：既有的三种 Raw 仓库类型各一个，供各场景按名访问。
+const (
+	hostedRepoName = "load-hosted"
+	proxyRepoName  = "load-proxy"
+	groupRepoName  = "load-group"
+	loadUsername   = "load-operator"
+)
+
+// 自检观测端点路径（均匿名；只服务本地压测，不参与生产装配）。
+const (
+	statsPath    = "/__loadharness/stats"
+	shutdownPath = "/__loadharness/shutdown"
+)
+
+// options 汇集 harness 的启动参数。
+type options struct {
+	// addr 是协议服务的监听地址；端口为 0 时由内核分配，实际地址见握手行。
+	addr string
+	// dataDir 是数据目录；为空时在系统临时目录下新建并在退出时清理。
+	dataDir string
+	// bigBytes 是大文件场景的制品大小。
+	bigBytes int64
+	// upstreamBytes 是桩上游回源正文大小。
+	upstreamBytes int64
+	// upstreamDelay 是桩上游的人为延迟，用于把冷回源窗口拉宽到可稳定观测的长度。
+	upstreamDelay time.Duration
+	// smallObjects 是小文件场景预置的制品数量。
+	smallObjects int
+	// smallBytes 是每件小文件的字节数。
+	smallBytes int64
+	// keepData 为真时保留自动创建的临时数据目录（排查用）。
+	keepData bool
+}
+
+func main() {
+	if err := run(); err != nil {
+		log.Printf("压测 harness 异常退出：%v", err)
+		os.Exit(1)
+	}
+}
+
+// run 完成装配、播种、监听与优雅关停。
+func run() error {
+	opts := parseOptions()
+
+	dataDir, cleanupDataDir, err := prepareDataDir(opts)
+	if err != nil {
+		return err
+	}
+	defer cleanupDataDir()
+
+	db, err := persistence.Open(filepath.Join(dataDir, "jianart.db"))
+	if err != nil {
+		return fmt.Errorf("打开临时 SQLite：%w", err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.Migrate(); err != nil {
+		return fmt.Errorf("执行数据库迁移：%w", err)
+	}
+
+	userRepo := repository.NewUserRepo(db)
+	tokenRepo := repository.NewTokenRepo(db)
+	revokedRepo := repository.NewRevokedRepo(db)
+	repoRepo := repository.NewRepoRepo(db)
+	aclRepo := repository.NewAclRepo(db)
+	assetRepo := repository.NewAssetRepo(db)
+	settingSvc := domain.NewSettingService(repository.NewSettingRepo(db))
+
+	// 回源客户端走测试专用旁路：允许访问回环桩上游。
+	// **仅本地压测，不得用于生产部署**（生产必须用 upstream.NewClient 执行 SSRF 校验）。
+	permissiveUpstream := upstream.NewTestClient(30 * time.Second)
+	assetSvc := domain.NewAssetService(repoRepo, assetRepo, blobstore.NewStore(filepath.Join(dataDir, "blobs")), permissiveUpstream)
+	repoSvc := domain.NewRepositoryService(repoRepo, aclRepo, assetRepo, settingSvc, userRepo)
+
+	jwtMgr := auth.NewJWTManager([]byte(devJWTSecret))
+	authenticator := auth.NewAuthenticator(jwtMgr, domain.NewAuthStore(userRepo, tokenRepo, revokedRepo))
+
+	// 桩上游先起监听：proxy 仓库的 remoteUrl 要用它的实际地址。
+	stub := newStubUpstream(opts.upstreamBytes, opts.upstreamDelay)
+	if err := stub.start(); err != nil {
+		return fmt.Errorf("启动进程内桩上游：%w", err)
+	}
+	defer stub.stop()
+
+	runID := randomHex(8)
+	seed, token, err := seedLoadData(seedDeps{
+		users:  domain.NewUserService(userRepo),
+		tokens: domain.NewTokenService(tokenRepo, userRepo),
+		repos:  repoSvc,
+		acls:   aclRepo,
+		assets: assetSvc,
+		stub:   stub,
+		opts:   opts,
+	})
+	if err != nil {
+		return err
+	}
+
+	// 关停入口：SIGINT/SIGTERM 与自检端点共用同一条取消路径。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// 播种结束先做一次 GC 再开始采样：口令哈希（argon2id）按 64 MiB 内存硬化，
+	// 这一次性分配会把堆抬到 ~64MiB 并在下次 GC 前一直计入；不清一次的话，
+	// 压测期的「峰值内存」读数会被它支配，无法作为「内存与文件大小解耦」的证据。
+	// 采样基线（baseHeapAllocBytes）就取在这次 GC 之后，报告可据此区分进程基线与压测期增长。
+	runtime.GC()
+	metricsReg := metrics.New()
+	sampler := startMemorySampler()
+	defer sampler.stop()
+
+	rawHandler := protocol.NewRawHandler(assetSvc, repoSvc)
+	dispatcher := protocol.NewDispatcher(repoSvc, rawHandler, protocol.NewMavenHandler(rawHandler), formats.Default())
+
+	stats := &harnessStats{
+		runID:     runID,
+		startedAt: time.Now().UTC(),
+		stub:      stub,
+		sampler:   sampler,
+		seed:      seed,
+		goVersion: goVersion(),
+	}
+
+	// 管理面只接指标渲染器：/metrics 复用与生产同一条 api.Handlers 出口（匿名可见）。
+	apiHandlers := api.NewHandlers(api.Deps{
+		Version: harnessVersion,
+		Checks:  []func() error{db.Ping},
+		Metrics: metrics.NewExposition(metricsReg, nil),
+	})
+
+	srv := httpserver.New(harnessVersion,
+		httpserver.WithReadinessCheck(db.Ping),
+		httpserver.WithHandlers(apiHandlers),
+		httpserver.WithMiddleware(api.MiddlewareFunc(authenticator.Optional())),
+		// FR-39 补强：延迟直方图与在途并发由既有协议中间件成对维护，
+		// *metrics.Registry 结构化满足 httpserver.ProtocolObserver，与 main.go 同一接线方式。
+		httpserver.WithProtocolObserver(metricsReg),
+		httpserver.WithProtocolMetric(func(c *gin.Context) {
+			cacheResult, _ := c.Get(protocol.CacheResultContextKey)
+			metricsReg.ProtocolRequest(c.Request.Method, c.Writer.Status(), cacheResultString(cacheResult))
+		}),
+		httpserver.WithProtocolRoutes(func(r gin.IRouter) {
+			// 压测自检端点：桩上游命中数与进程运行时读数，供包装脚本采集报告字段。
+			// 不放在 /repository 前缀下，因此不进入协议指标（不污染被测口径）。
+			r.GET(statsPath, func(c *gin.Context) { c.JSON(http.StatusOK, stats.snapshot(time.Now())) })
+			r.POST(shutdownPath, func(c *gin.Context) {
+				c.Status(http.StatusAccepted)
+				// 优雅关停与信号走同一条路径：Windows 下包装脚本无法发 SIGTERM，
+				// 经此端点仍能走完整关停（关停 SQLite、回收临时目录）。
+				go stop()
+			})
+			protocol.RegisterRoutes(r, dispatcher, authenticator.Protocol().Optional())
+		}),
+		httpserver.WithProtocolPrefixes("/repository"),
+	)
+
+	// 不挂载前端静态资源（传 nil）：harness 不需要 web/dist，缺前端产物也能编译运行。
+	listener, err := net.Listen("tcp", opts.addr)
+	if err != nil {
+		return fmt.Errorf("监听 %s：%w", opts.addr, err)
+	}
+	httpServer := &http.Server{Handler: srv.Handler(nil), ReadHeaderTimeout: 10 * time.Second}
+
+	errCh := make(chan error, 1)
+	go func() {
+		if serveErr := httpServer.Serve(listener); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- serveErr
+		}
+	}()
+
+	baseURL := "http://" + listener.Addr().String()
+	// 单行 JSON 握手输出（stdout 只有这一行，便于包装脚本解析）；
+	// 其余中文日志一律走 stderr，不污染 stdout。
+	printHandshake(handshake{
+		Harness:     harnessVersion,
+		RunID:       runID,
+		BaseURL:     baseURL,
+		MetricsURL:  baseURL + "/metrics",
+		StatsURL:    baseURL + statsPath,
+		ShutdownURL: baseURL + shutdownPath,
+		ReadyURL:    baseURL + "/readyz",
+		UpstreamURL: stub.url(),
+		Token:       token,
+		DataDir:     dataDir,
+		Seed:        seed,
+		PID:         os.Getpid(),
+	})
+	log.Printf("压测 harness 已就绪：协议地址 %s，桩上游 %s，数据目录 %s", baseURL, stub.url(), dataDir)
+
+	select {
+	case serveErr := <-errCh:
+		return fmt.Errorf("HTTP 服务异常：%w", serveErr)
+	case <-ctx.Done():
+		log.Printf("收到关停信号，正在优雅关停……")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("优雅关停失败：%w", err)
+	}
+	log.Printf("已关停。")
+	return nil
+}
+
+// parseOptions 解析命令行参数；用法说明为中文。
+func parseOptions() options {
+	var opts options
+	flag.StringVar(&opts.addr, "addr", "127.0.0.1:19090", "协议服务监听地址；端口写 0 由内核分配（实际地址见握手行）")
+	flag.StringVar(&opts.dataDir, "data-dir", "", "数据目录（SQLite 与 blob）；留空则在系统临时目录下新建，退出时清理")
+	flag.Int64Var(&opts.bigBytes, "big-bytes", 64<<20, "大文件场景制品大小（字节，默认 64MiB）")
+	flag.Int64Var(&opts.upstreamBytes, "upstream-bytes", 1<<20, "桩上游每次回源的正文大小（字节，默认 1MiB）")
+	flag.DurationVar(&opts.upstreamDelay, "upstream-delay", 25*time.Millisecond,
+		"桩上游人为延迟；冷回源窗口据此拉宽，single-flight 场景需明显大于并发请求的到达间隔")
+	flag.IntVar(&opts.smallObjects, "small-objects", 64, "预置的小文件制品数量")
+	flag.Int64Var(&opts.smallBytes, "small-bytes", 4<<10, "每件小文件的字节数（默认 4KiB）")
+	flag.BoolVar(&opts.keepData, "keep-data", false, "保留自动创建的临时数据目录（排查用；指定 -data-dir 时本开关无意义）")
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), `JianArtifact 本地 HTTP 压测 harness（dev-only，不得用于生产部署）
+
+用法：
+  loadharness [参数]
+
+说明：
+  进程内装配完整协议栈（临时 SQLite + blob + 领域服务 + 鉴权 + Raw 协议路由），
+  注入测试专用上游客户端与进程内桩上游，并预置压测所需的仓库 / ACL / 令牌 / 制品。
+  启动后 stdout 打印一行 JSON 握手信息（地址、令牌、观测端点），供 k6 与包装脚本使用。
+
+参数：
+`)
+		flag.PrintDefaults()
+	}
+	flag.Parse()
+	return opts
+}
+
+// prepareDataDir 准备数据目录：未指定时在系统临时目录下新建一个，并在退出时清理。
+// 返回的清理函数只删除由本进程创建的目录：调用方显式传入的 -data-dir 一律保留。
+func prepareDataDir(opts options) (string, func(), error) {
+	if opts.dataDir != "" {
+		if err := os.MkdirAll(opts.dataDir, 0o700); err != nil {
+			return "", func() {}, fmt.Errorf("创建数据目录：%w", err)
+		}
+		return opts.dataDir, func() {}, nil
+	}
+	dir, err := os.MkdirTemp("", "jianart-loadharness-")
+	if err != nil {
+		return "", func() {}, fmt.Errorf("创建临时数据目录：%w", err)
+	}
+	if opts.keepData {
+		log.Printf("临时数据目录已保留（-keep-data）：%s", dir)
+		return dir, func() {}, nil
+	}
+	return dir, func() {
+		if removeErr := os.RemoveAll(dir); removeErr != nil {
+			log.Printf("清理临时数据目录失败：%v", removeErr)
+		}
+	}, nil
+}
+
+// handshake 是启动后打印到 stdout 的单行 JSON：包装脚本据此获得地址、令牌与观测端点。
+type handshake struct {
+	Harness     string   `json:"harness"`
+	RunID       string   `json:"runId"`
+	BaseURL     string   `json:"baseUrl"`
+	MetricsURL  string   `json:"metricsUrl"`
+	StatsURL    string   `json:"statsUrl"`
+	ShutdownURL string   `json:"shutdownUrl"`
+	ReadyURL    string   `json:"readyUrl"`
+	UpstreamURL string   `json:"upstreamUrl"`
+	Token       string   `json:"token"`
+	DataDir     string   `json:"dataDir"`
+	Seed        seedInfo `json:"seed"`
+	PID         int      `json:"pid"`
+}
+
+// printHandshake 把握手信息以单行 JSON 写到 stdout。
+// 这是与包装脚本的机器可读契约，不是调试输出：stdout 仅此一行，日志一律走 stderr。
+func printHandshake(h handshake) {
+	encoded, err := json.Marshal(h)
+	if err != nil {
+		log.Printf("编码握手信息失败：%v", err)
+		return
+	}
+	fmt.Println(string(encoded))
+}
+
+// cacheResultString 归一化缓存结果上下文值，与 cmd/jianartifact 的同名助手同口径。
+func cacheResultString(value any) string {
+	result, _ := value.(string)
+	if result == "hit" || result == "miss" {
+		return result
+	}
+	return ""
+}
+
+// seedInfo 记录进程内播种的结果，随握手行与自检端点一起对外暴露。
+type seedInfo struct {
+	Username     string `json:"username"`
+	Hosted       string `json:"hosted"`
+	Proxy        string `json:"proxy"`
+	Group        string `json:"group"`
+	Repositories int    `json:"repositories"`
+	SmallObjects int    `json:"smallObjects"`
+	SmallBytes   int64  `json:"smallBytes"`
+	BigPath      string `json:"bigPath"`
+	BigBytes     int64  `json:"bigBytes"`
+}
+
+// seedDeps 汇集播种所需的服务与参数。
+type seedDeps struct {
+	users  *domain.UserService
+	tokens *domain.TokenService
+	repos  *domain.RepositoryService
+	acls   *repository.AclRepo
+	assets *domain.AssetService
+	stub   *stubUpstream
+	opts   options
+}
+
+// seedLoadData 在进程内直接播种压测所需的账号、令牌、三种 Raw 仓库、ACL 与预制制品，
+// 返回播种摘要与令牌明文。
+//
+// 不走管理 API：本 harness 度量的是数据面吞吐与延迟，建仓流程不在测量范围内，
+// 直接播种比串一遍 REST 更确定、也让场景启动更快。
+func seedLoadData(deps seedDeps) (seedInfo, string, error) {
+	// 口令用随机值且**不打印、不落盘**：harness 只需要令牌，口令本身没有任何用途。
+	password := randomHex(16)
+	user, err := deps.users.Create(loadUsername, password, "user")
+	if err != nil {
+		return seedInfo{}, "", fmt.Errorf("播种账号：%w", err)
+	}
+	token, _, err := deps.tokens.Create(user.ID, "load-harness")
+	if err != nil {
+		return seedInfo{}, "", fmt.Errorf("签发压测令牌：%w", err)
+	}
+
+	hosted, err := deps.repos.Create(hostedRepoName, "raw", "hosted", "private", "压测：Raw hosted 读写", repository.RepositoryConfig{})
+	if err != nil {
+		return seedInfo{}, "", fmt.Errorf("播种 hosted 仓库：%w", err)
+	}
+	proxy, err := deps.repos.Create(proxyRepoName, "raw", "proxy", "private", "压测：Raw proxy 冷回源与热命中",
+		repository.RepositoryConfig{RemoteURL: deps.stub.url()})
+	if err != nil {
+		return seedInfo{}, "", fmt.Errorf("播种 proxy 仓库：%w", err)
+	}
+	group, err := deps.repos.Create(groupRepoName, "raw", "group", "private", "压测：Raw group 聚合读",
+		repository.RepositoryConfig{Members: []string{hostedRepoName, proxyRepoName}})
+	if err != nil {
+		return seedInfo{}, "", fmt.Errorf("播种 group 仓库：%w", err)
+	}
+
+	// 该账号是普通用户（非全局管理员）：一次 ACL 判定因此真实走库，
+	// 与生产热路径同口径；授权动作取 admin 一档即蕴含读 / 写 / 发布 / 删除。
+	for _, repo := range []*repository.Repository{hosted, proxy, group} {
+		entries := []repository.Acl{{SubjectID: user.ID, SubjectType: repository.SubjectTypeUser, Action: repository.ActionAdmin}}
+		if err := deps.acls.Replace(repo.ID, entries); err != nil {
+			return seedInfo{}, "", fmt.Errorf("播种仓库 %s 的 ACL：%w", repo.Name, err)
+		}
+	}
+
+	// 小文件池：小文件并发混合读写场景的读侧数据源。
+	for i := range deps.opts.smallObjects {
+		if err := putDeterministic(deps.assets, hostedRepoName, smallObjectPath(i), deps.opts.smallBytes, int64(i)+1); err != nil {
+			return seedInfo{}, "", err
+		}
+	}
+	// 大文件：下载侧数据源（与上传侧同路径写入会互相覆盖，故上传场景另用独立路径）。
+	if err := putDeterministic(deps.assets, hostedRepoName, bigObjectPath, deps.opts.bigBytes, 97); err != nil {
+		return seedInfo{}, "", err
+	}
+
+	info := seedInfo{
+		Username:     user.Username,
+		Hosted:       hosted.Name,
+		Proxy:        proxy.Name,
+		Group:        group.Name,
+		Repositories: 3,
+		SmallObjects: deps.opts.smallObjects,
+		SmallBytes:   deps.opts.smallBytes,
+		BigPath:      bigObjectPath,
+		BigBytes:     deps.opts.bigBytes,
+	}
+	return info, token, nil
+}
+
+// 预置制品的路径约定：与 k6 脚本共享（见 scripts/load/lib.js）。
+const (
+	bigObjectPath = "big/seed.bin"
+)
+
+// smallObjectPath 返回第 i 件小文件的制品路径。
+func smallObjectPath(i int) string {
+	return fmt.Sprintf("small/%04d.bin", i)
+}
+
+// putDeterministic 把 size 字节的确定性内容写入指定 hosted 仓库路径。
+// 内容由 patternReader 现场生成，不预分配整份内存：大文件播种同样保持流式。
+func putDeterministic(assets *domain.AssetService, repo, path string, size, seed int64) error {
+	_, err := assets.Put(repo, path, io.LimitReader(&patternReader{seed: seed}, size), "application/octet-stream")
+	if err != nil {
+		return fmt.Errorf("播种制品 %s/%s：%w", repo, path, err)
+	}
+	return nil
+}
+
+// patternReader 生成按位置确定的伪随机字节流：同一 (seed, 偏移) 恒得同一字节。
+// 它不保存任何状态数据，因此大文件播种与校验都不需要把内容整体读进内存。
+type patternReader struct {
+	seed   int64
+	offset int64
+}
+
+func (r *patternReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = byte((r.offset+int64(i)*7+r.seed*31)%251) + 1
+	}
+	r.offset += int64(len(p))
+	return len(p), nil
+}
+
+// randomHex 生成 n 字节随机数的十六进制串（用于运行标识与一次性口令）。
+func randomHex(n int) string {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		// 随机源不可用时退回时间戳：仅影响标识唯一性与一次性口令的强度，
+		// 而两者都只存在于本次临时进程内，不值得因此让 harness 启动失败。
+		return fmt.Sprintf("%016x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(buf)
+}

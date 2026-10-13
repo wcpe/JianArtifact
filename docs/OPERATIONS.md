@@ -855,3 +855,61 @@ jianartifact backup drill <包标识> --level deep   # 深校验：逐 blob 比�
 - **迁移卡住**：检查任务状态、报告和密钥是否保持不变，使用显式恢复，不要把来源凭据或内部地址复制到工单。
 
 排障输出只保留稳定错误码、阶段、脱敏原因、恢复提示和必要时间/序号；禁止粘贴令牌、Authorization、环境变量值、内部地址或系统路径。
+
+## 8. 性能压测（k6）
+
+`scripts/load/` 是一条命令可复跑的**真实服务 HTTP 压测装置**（FR-150），用于产出基线证据：并发稳定、大文件与内存解耦、proxy 冷回源 / 热命中、同键并发首拉（single-flight 合并）与 group 聚合读。它**不进质量门禁**、不设阈值，也不承诺跨机数字。
+
+### 8.1 安装 k6
+
+基线工具链钉在 **k6 v2.3（主版本 2）**。跨主版本的执行器与计时口径都可能变化，换版本请在报告里注明，不要与 v2.3 的数字直接比较。
+
+- Windows：`winget install k6 --source winget`，或下载便携版压缩包解压后直接使用；
+- macOS：`brew install k6`；
+- Debian / Ubuntu：按 k6 官方安装文档加入软件源后安装。
+
+包装脚本按「`$env:K6_BIN` / `K6_BIN` → PATH 上的 `k6`」顺序查找；都没有时给出中文安装提示并以退出码 2 结束。
+
+### 8.2 一条命令复跑
+
+```powershell
+scripts/load/run.ps1 -Scenario hosted-mixed -Vus 16 -Duration 30s
+```
+
+```bash
+scripts/load/run.sh --scenario hosted-mixed --vus 16 --duration 30s
+```
+
+包装脚本串起整条链路：构建 dev-only 压测 harness → 启动并等待 `/readyz` → 跑 k6 → 期间紧密采样 `/metrics` → 采集桩上游回源计数前后值 → 写报告 → 收尾清理（临时数据目录与进程）。退出码：0 成功、1 k6 失败、2 参数 / 环境错误、3 装置启动失败。
+
+场景（`-Scenario` / `--scenario`）：
+
+| 场景                 | 覆盖                                         | 默认并发 |
+| -------------------- | -------------------------------------------- | -------- |
+| `hosted-mixed`       | hosted 小文件并发混合读写                    | 16       |
+| `hosted-large`       | hosted 大文件流式上传 / 下载（默认 64MiB）   | 2        |
+| `proxy-cold-hot`     | proxy 冷回源 vs 热命中                       | 16       |
+| `proxy-singleflight` | 同键并发首拉（single-flight 合并）           | 16       |
+| `group-read`         | group 聚合读（hosted 成员 + proxy 成员路径） | 16       |
+
+常用参数：`-Vus` / `--vus`、`-Duration` / `--duration`、`-Pool` / `--pool`（键池大小 = 预期冷回源次数）、`-HarnessArgs` / `--harness-args`（额外透传，例如 `-upstream-delay 300ms`）、`-K6` / `--k6`（显式指定 k6 可执行文件）、`-KeepArtifacts` / `--keep-artifacts`（保留临时目录排障）。
+
+### 8.3 报告口径
+
+报告写到 `dist/load-reports/<场景>-<时间戳>.json`（构建产物目录，不入库），同目录另存一份 k6 原始结构化结果 `*.k6.json`。字段口径：
+
+- **p50 / p95 / p99**：取自 k6 侧自建 Trend（毫秒），**不含预热**——预热固定在 k6 的 `setup()` 内完成，不进入任何自建指标；k6 内建 `http_req_duration` 含预热请求，仅作参考。
+- **吞吐**：操作数 ÷ k6 进程运行时长；分母含预热段，故吞吐略偏低；MB/s 按自建字节计数器计算。
+- **错误率**：自建 Rate（0..1 分数）；另有 `failureStatus` 给出失败请求的状态码区间（本次无失败样本时为 null）。
+- **堆峰值**：`memory.peakHeapAllocBytes` 由 harness 进程**自采**（200ms 一次；只靠 `/metrics` 的离散抓取会漏掉峰值），`memory.growthBytes = 峰值 − 采样基线`，基线取自播种后的一次显式 GC——以此把「负载带来的增长」与进程启动期的一次性分配（口令哈希按 64MiB 内存硬化）区分开。
+- **回源次数**：进程内桩上游按路径记账，报告给出总数与**按路径明细**；`verdicts` 直接给出「同键并发只回源一次（预期 1）」与「冷键数 = 键池大小」的判定。
+- **`/metrics` 快照**：报告含采样次数、在途并发峰值（`jianartifact_protocol_requests_in_flight`）、协议请求计数（带 `cache_result`）与端到端延迟直方图的累计桶 / `_sum` / `_count`。
+- **环境维度**：`GOMAXPROCS`、Go 版本、CPU 型号与逻辑核数、k6 版本、场景参数与冷 / 热阶段说明。
+
+### 8.4 已知限制
+
+- harness 是 **dev-only 进程内装配**（`apps/server/cmd/loadharness`，不进发布产物）：生产回源客户端按 SSRF 策略拒绝回环 / 私网地址，因此「发布二进制 + 本地桩上游」在发布产物上不可能成立，只能改用测试专用的放行回环客户端加进程内桩上游；**不为此放宽生产安全策略**。该装置**不得用于生产部署**。
+- 数据面走真实 SQLite（单写连接）与真实 blob 存储，但仓库 / ACL / 令牌由进程内直接播种，不经管理 API；报告只代表数据面，不代表建仓等管理流程。
+- `hosted-large` 默认并发取 2：k6 必须把整份正文读进内存，并发再高会先撞到测量装置自身的上限。
+- 冷分支样本数等于键池大小（默认 32），其 p95 / p99 置信度低于热分支；需要更稳的冷分位请加大键池。
+- 共享机器抖动明显：报告记录环境维度，**不承诺跨机数字**；跨 k6 主版本的数字同样不可直接比较。
