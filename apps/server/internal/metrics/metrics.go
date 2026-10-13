@@ -575,12 +575,25 @@ func (e *Exposition) render() string {
 			continue
 		}
 		sortSamples(f.samples)
-		b.WriteString("# HELP " + f.name + " " + escapeHelp(f.help) + "\n")
-		b.WriteString("# TYPE " + f.name + " " + f.kind + "\n")
+		// 逐片写入而不是拼接字符串：拼接串每族 / 每样本各多分配一次，
+		// 而分片写进 builder 的字节与拼接结果完全相同（输出逐字节不变）。
+		b.WriteString("# HELP ")
+		b.WriteString(f.name)
+		b.WriteString(" ")
+		b.WriteString(escapeHelp(f.help))
+		b.WriteString("\n")
+		b.WriteString("# TYPE ")
+		b.WriteString(f.name)
+		b.WriteString(" ")
+		b.WriteString(f.kind)
+		b.WriteString("\n")
 		for _, s := range f.samples {
-			b.WriteString(f.name + s.suffix)
+			b.WriteString(f.name)
+			b.WriteString(s.suffix)
 			writeLabels(&b, s.labels)
-			b.WriteString(" " + s.value + "\n")
+			b.WriteString(" ")
+			b.WriteString(s.value)
+			b.WriteString("\n")
 		}
 	}
 	return b.String()
@@ -832,10 +845,16 @@ func normalizeCacheResult(result string) string {
 
 // sortSamples 按分组键与组内序号排序，保证输出稳定。
 func sortSamples(samples []sample) {
+	// 分组键在排序前一次性落地：比较器里现算会让 O(n log n) 次比较各拼一次标签值字符串
+	// （未显式给键的既有族每次比较都分配一个拼接串，是 /metrics 渲染的主要分配来源之一）。
+	// groupKey 对已显式给键的样本原样返回，故此处等价于「只给空 group 的样本补上兜底键」。
+	// group 只参与排序、不进暴露文本，回填它不改变任何输出字节。
+	for i := range samples {
+		samples[i].group = samples[i].groupKey()
+	}
 	sort.Slice(samples, func(i, j int) bool {
-		gi, gj := samples[i].groupKey(), samples[j].groupKey()
-		if gi != gj {
-			return gi < gj
+		if samples[i].group != samples[j].group {
+			return samples[i].group < samples[j].group
 		}
 		return samples[i].order < samples[j].order
 	})
@@ -844,8 +863,12 @@ func sortSamples(samples []sample) {
 // labelsKey 生成用于排序的标签值拼接键。
 func labelsKey(labels []labelPair) string {
 	var b strings.Builder
+	// 分片写入而不是逐标签拼接：拼接串每个标签多分配一次，而键只用于排序、不进暴露文本。
 	for _, l := range labels {
-		b.WriteString(l.name + "\x00" + l.value + "\x00")
+		b.WriteString(l.name)
+		b.WriteString("\x00")
+		b.WriteString(l.value)
+		b.WriteString("\x00")
 	}
 	return b.String()
 }
@@ -860,19 +883,27 @@ func writeLabels(b *strings.Builder, labels []labelPair) {
 		if i > 0 {
 			b.WriteString(",")
 		}
-		b.WriteString(l.name + `="` + escapeLabelValue(l.value) + `"`)
+		// 分片写入而不是 l.name + `="` + 转义值 + `"` 拼接：拼接串每标签多分配一次，
+		// 而逐片写进 builder 的字节完全相同。
+		b.WriteString(l.name)
+		b.WriteString(`="`)
+		b.WriteString(escapeLabelValue(l.value))
+		b.WriteString(`"`)
 	}
 	b.WriteString("}")
 }
 
+// labelValueEscaper 转义标签值中的反斜杠、双引号与换行。
+// 包级只建一次：Replacer 构造完成后不可变，strings 包文档保证它可被多个 goroutine 并发使用
+// （抓取与渲染本就会并发跑在同一进程里）；而在每样本每标签的路径上重建一次转义表，
+// 会把 /metrics 的分配量放大到输出体积的数十倍。
+var labelValueEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
+// helpEscaper 转义 HELP 文本中的反斜杠与换行；与标签值转义同理，包级只建一次。
+var helpEscaper = strings.NewReplacer(`\`, `\\`, "\n", `\n`)
+
 // escapeLabelValue 转义标签值中的反斜杠、双引号与换行。
-func escapeLabelValue(value string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
-	return replacer.Replace(value)
-}
+func escapeLabelValue(value string) string { return labelValueEscaper.Replace(value) }
 
 // escapeHelp 转义 HELP 文本中的反斜杠与换行。
-func escapeHelp(help string) string {
-	replacer := strings.NewReplacer(`\`, `\\`, "\n", `\n`)
-	return replacer.Replace(help)
-}
+func escapeHelp(help string) string { return helpEscaper.Replace(help) }

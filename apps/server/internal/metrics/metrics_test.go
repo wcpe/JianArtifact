@@ -732,3 +732,100 @@ func TestProtocolMetricsConcurrentWithRender(t *testing.T) {
 		t.Fatalf("负载结束后在途并发应归零：\n%s", out)
 	}
 }
+
+// allocsPerRender 返回一次渲染的平均分配次数。只用 testing.AllocsPerRun 数分配次数、
+// 不测墙钟，故结果与机器负载无关；warm-up 那次会把 bytes.Buffer 的容量扩到位。
+func allocsPerRender(exp *Exposition) float64 {
+	var buf bytes.Buffer
+	allocs := testing.AllocsPerRun(20, func() {
+		buf.Reset()
+		exp.WritePrometheus(&buf)
+	})
+	if buf.Len() == 0 {
+		panic("渲染输出为空：分配量测试会退化成测量「什么都不做」")
+	}
+	return allocs
+}
+
+// allocRenderFixture 造固定夹具：协议计数 + 直方图 + 拒绝 + 阻止事件各族的混合渲染器。
+// runtime 快照与作业源都由 newTestExposition 固定，保证分配次数可复现。
+func allocRenderFixture(t *testing.T) *Exposition {
+	t.Helper()
+	reg, exp := newTestExposition(func() []JobStatus {
+		return []JobStatus{
+			{Name: "blob-gc", Runs: 5, LastRun: time.Unix(1_700_000_000, 0)},
+			{Name: "pending"},
+		}
+	})
+	i := 0
+	for _, method := range []string{"GET", "PUT", "DELETE", "HEAD"} {
+		for _, status := range []int{200, 304, 404, 500} {
+			reg.ProtocolRequest(method, status, "hit")
+			reg.ObserveProtocolDuration(method, status, time.Duration(i)*time.Millisecond)
+			i++
+		}
+	}
+	reg.PublishRejection(rejectionQuota)
+	reg.UpstreamBlockEvent(blockReasonProbeFailed)
+	exp.SetBlockedRepositories(func() int { return 2 })
+	if out := render(t, exp); len(out) == 0 {
+		t.Fatal("夹具渲染输出为空")
+	}
+	return exp
+}
+
+// counterRenderFixture 造 n 个互不相同的协议请求标签组合（每样本 3 个标签）的渲染器，
+// 用于观察「每多一个标签组合」的边际分配次数。
+func counterRenderFixture(t *testing.T, n int) *Exposition {
+	t.Helper()
+	reg, exp := newTestExposition(func() []JobStatus {
+		return []JobStatus{
+			{Name: "blob-gc", Runs: 5, LastRun: time.Unix(1_700_000_000, 0)},
+			{Name: "pending"},
+		}
+	})
+	i := 0
+	for _, method := range []string{"GET", "PUT", "DELETE", "HEAD", "POST", "PATCH", "OPTIONS"} {
+		for _, status := range []int{200, 201, 204, 206, 301, 304, 400, 401} {
+			if i == n {
+				break
+			}
+			reg.ProtocolRequest(method, status, "hit")
+			i++
+		}
+	}
+	if i != n {
+		t.Fatalf("夹具只造出 %d 个标签组合，期望 %d 个", i, n)
+	}
+	return exp
+}
+
+// TestRenderAllocationBoundOnFixedFixture 守住 /metrics 渲染的分配量级：
+// 转义表这类一次性的构造物必须在渲染路径之外建好，不得随样本、标签数量复建。
+// 上界取得宽松（实测的 3 倍）：本测试防的是量级回归——每标签重建一次 strings.Replacer
+// 会让本夹具从约 490 次分配跳到约 5860 次——不针对逐次抖动。
+func TestRenderAllocationBoundOnFixedFixture(t *testing.T) {
+	exp := allocRenderFixture(t)
+	allocs := allocsPerRender(exp)
+	// 实测约 490；每标签重建转义表的旧实现约 5860。
+	const maxAllocs = 1500
+	if allocs > maxAllocs {
+		t.Fatalf("渲染分配次数 %.0f 超出上界 %d：转义表 / 排序键等一次性构造物疑似回到了热路径", allocs, maxAllocs)
+	}
+}
+
+// TestRenderAllocationScalesWithLabels 守住渲染分配量随标签数量线性增长：
+// 每标签重建一次转义表会把「每标签边际分配」从 1.5 次左右抬到 13.8 次，
+// 比较器里现算排序键则会让 n log n 次比较各带一次分配——两条回归都会顶破下面的上界。
+func TestRenderAllocationScalesWithLabels(t *testing.T) {
+	const small, large = 1, 33 // 标签组合数，每组合 3 个标签（cache_result / method / status）
+	smallAllocs := allocsPerRender(counterRenderFixture(t, small))
+	largeAllocs := allocsPerRender(counterRenderFixture(t, large))
+	marginalPerLabel := (largeAllocs - smallAllocs) / float64((large-small)*3)
+	// 实测约 1.5 次 / 标签（96 次 → 236 次）；每标签重建转义表会到 13.8 次以上。
+	const maxAllocsPerLabel = 4
+	if marginalPerLabel > maxAllocsPerLabel {
+		t.Fatalf("每标签边际分配 %.2f 次超出上界 %d（%d 组合 %.0f 次 → %d 组合 %.0f 次）：渲染路径疑似按标签重建转义表或按比较现算排序键",
+			marginalPerLabel, maxAllocsPerLabel, small, smallAllocs, large, largeAllocs)
+	}
+}
