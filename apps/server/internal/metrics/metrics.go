@@ -4,6 +4,9 @@
 //   - 零第三方依赖，文本暴露格式手写渲染；
 //   - 标签基数受控：未知方法与异常状态码归 other，缓存结果只取三个已知值；
 //   - 抓取路径不查询数据库、不访问网络，全部为进程内数据。
+//
+// 0.12.0 补强见 docs/specs/0.12.0-protocol-latency-and-in-flight-metrics.md：
+// 追加协议请求端到端延迟直方图与在途并发仪表，既有指标族名称 / 标签零变化。
 package metrics
 
 import (
@@ -13,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,6 +42,11 @@ const (
 	runtimeGoroutines = metricPrefix + "runtime_goroutines"
 	runtimeHeapBytes  = metricPrefix + "runtime_heap_bytes"
 	runtimeGCTotal    = metricPrefix + "runtime_gc_total"
+
+	// protocolDurationMetric 是协议请求端到端耗时直方图（FR-39 补强，0.12.0）。
+	protocolDurationMetric = metricPrefix + "protocol_request_duration_seconds"
+	// protocolInFlightMetric 是当前在处理的协议请求数（FR-39 补强，0.12.0）。
+	protocolInFlightMetric = metricPrefix + "protocol_requests_in_flight"
 )
 
 // 解析结果维度的指标名，独立成块以免打乱上面既有族的对齐（也是与阻断事件维度的物理分界）。
@@ -50,7 +59,18 @@ const (
 	negativeCacheMetric = metricPrefix + "negative_cache_entries"
 )
 
-// 发布拒绝原因是**闭集枚举**：v1 只有 quota 一个取值。
+// protocolDurationBucketBounds 是延迟直方图的固定桶上界（秒），与
+// docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md §2 一一对应。
+// **桶边界即口径：调整桶必须先改规格**，并同步 protocolDurationBucketLE 与本文件测试。
+var protocolDurationBucketBounds = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+
+// protocolDurationBucketLE 是各桶 le 标签的常量字面量：与上界逐项对应，并隐含 +Inf 桶居末。
+// 用常量而非浮点格式化，保证暴露文本逐字稳定（含 +Inf 这类无法格式化的取值）。
+var protocolDurationBucketLE = []string{
+	"0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10", "+Inf",
+}
+
+// 发布拒绝原因（FR-41）是**闭集枚举**：v1 只有 quota 一个取值。
 // 该集合与 docs/specs/0.11.0-prometheus-metrics.md 的 reason 标签取值一一对应：
 // **新增取值必须先改规格并同步测试与 OPERATIONS.md**，不允许实现期就地塞入自由字符串
 // （自由字符串会把无界值带进指标标签，违反该规格的标签基数受控约定）。
@@ -121,21 +141,47 @@ type protocolKey struct {
 	cacheResult string
 }
 
+// durationKey 是协议请求延迟直方图的标签组合（值均已归一化）。
+// 与 protocolKey 的区别是**不含 cache_result 维度**：缓存结果会把标签基数再乘三，
+// 待实测后再评估（见 docs/specs/0.12.0-protocol-latency-and-in-flight-metrics.md §2 范围外）。
+type durationKey struct {
+	method string
+	status string
+}
+
+// durationHistogram 是单个标签组合的累计：各桶计数（末位为 +Inf 桶）+ 观察值总和（秒）。
+type durationHistogram struct {
+	// buckets 是**累计**计数（Prometheus 直方图语义），长度恒为 len(protocolDurationBucketLE)。
+	buckets []uint64
+	// sum 是观察值总和（秒）。
+	sum float64
+}
+
+// total 返回观察总次数；由直方图定义，它恒等于 +Inf 桶的累计值（不再单独存一份，避免两份状态走偏）。
+func (h durationHistogram) total() uint64 {
+	return h.buckets[len(protocolDurationBucketBounds)]
+}
+
 // Registry 累计进程内计数器；并发安全。
 type Registry struct {
 	mu         sync.Mutex
 	protocol   map[protocolKey]uint64
+	durations  map[durationKey]durationHistogram
 	rejections map[string]uint64
 	// blockEvents 是上游断路器阻止事件计数，按闭集原因分区。
 	blockEvents map[string]uint64
 	// resolveFailures 是解析失败结论计数，按闭集结论分区（confirmed / uncertain）。
 	resolveFailures map[string]uint64
+	// inFlight 是当前正在处理的协议请求数（FR-39 补强）：由中间件成对增减，
+	// 用原子操作读写，不与上面的互斥锁同锁（仪表是瞬时值，无需与计数一致）。
+	inFlight atomic.Int64
 }
 
 // New 创建空指标登记表。
 func New() *Registry {
 	return &Registry{
 		protocol:        make(map[protocolKey]uint64),
+		durations:       make(map[durationKey]durationHistogram),
 		rejections:      make(map[string]uint64),
 		blockEvents:     make(map[string]uint64),
 		resolveFailures: make(map[string]uint64),
@@ -154,7 +200,40 @@ func (r *Registry) ProtocolRequest(method string, status int, cacheResult string
 	r.mu.Unlock()
 }
 
-// PublishRejection 记录一次发布拒绝，按原因分区。
+// ObserveProtocolDuration 记录一次协议请求的端到端耗时观察值（FR-39 补强）；标签值在内部归一化。
+// 口径由调用方保证：自请求进入全局中间件链起算，到响应写出完成，含大文件流式下载
+// （见 docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md §2）。
+func (r *Registry) ObserveProtocolDuration(method string, status int, elapsed time.Duration) {
+	key := durationKey{method: normalizeMethod(method), status: normalizeStatus(status)}
+	seconds := elapsed.Seconds()
+	// 时钟回拨等异常输入按 0 计：观察值不得为负，否则 _sum 会被扣减、桶也不再单调。
+	if seconds < 0 {
+		seconds = 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	hist := r.durations[key]
+	if hist.buckets == nil {
+		hist.buckets = make([]uint64, len(protocolDurationBucketLE))
+	}
+	// 累计桶：le 含等号，命中某上界即同时计入其后的所有桶，+Inf 桶每轮固定加一。
+	for i, bound := range protocolDurationBucketBounds {
+		if seconds <= bound {
+			hist.buckets[i]++
+		}
+	}
+	hist.buckets[len(protocolDurationBucketBounds)]++
+	hist.sum += seconds
+	r.durations[key] = hist
+}
+
+// ProtocolInFlightStart 标记一个协议请求进入处理链（与 ProtocolInFlightEnd 成对调用）。
+func (r *Registry) ProtocolInFlightStart() { r.inFlight.Add(1) }
+
+// ProtocolInFlightEnd 标记一个协议请求离开处理链；与 ProtocolInFlightStart 严格成对。
+func (r *Registry) ProtocolInFlightEnd() { r.inFlight.Add(-1) }
+
+// PublishRejection 记录一次发布拒绝（FR-41 §4.5），按原因分区。
 // reason 必须是闭集枚举取值（v1 只有 quota）；闭集外的取值**直接忽略**，
 // 以保证标签基数受控、暴露面与规格完全一致。
 func (r *Registry) PublishRejection(reason string) {
@@ -274,6 +353,20 @@ func (r *Registry) protocolSnapshot() map[protocolKey]uint64 {
 	return out
 }
 
+// durationSnapshot 复制一份延迟直方图快照，避免渲染期间持锁。
+// 桶计数切片是引用类型，必须逐条深拷贝：否则快照与登记表共享底层数组，
+// 观察侧就地累加会与渲染侧并发读写同一内存（-race 可复现）。
+func (r *Registry) durationSnapshot() map[durationKey]durationHistogram {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make(map[durationKey]durationHistogram, len(r.durations))
+	for k, v := range r.durations {
+		v.buckets = append([]uint64(nil), v.buckets...)
+		out[k] = v
+	}
+	return out
+}
+
 // JobStatus 是渲染用的定时任务作业状态快照（由调度器适配而来）。
 type JobStatus struct {
 	// Name 是作业名称。
@@ -372,15 +465,31 @@ type labelPair struct {
 
 // sample 是单个样本行。
 type sample struct {
+	// suffix 是指标名后缀（直方图的 _bucket / _sum / _count）；空串表示直接用族名。
+	suffix string
+	// group 是排序分组键：同族样本先按分组键升序，再按 order 升序。
+	// 计数器 / 仪表的既有行为是「按标签值排序」，这些样本留空由标签值兜底（逐字不变）；
+	// 直方图显式给键，才能让 _bucket / _sum / _count 按标签组合分组、组内按 order 排列。
+	group string
+	// order 是组内序号：直方图用它让桶按上界升序、+Inf 居末，_sum / _count 紧随其后。
+	order  int
 	labels []labelPair
 	value  string
+}
+
+// groupKey 返回样本的排序分组键：未显式指定时退化为标签值拼接。
+func (s sample) groupKey() string {
+	if s.group != "" {
+		return s.group
+	}
+	return labelsKey(s.labels)
 }
 
 // family 是一组同名指标（HELP / TYPE / 样本）。
 type family struct {
 	name      string
 	help      string
-	kind      string // counter / gauge
+	kind      string // counter / gauge / histogram
 	available bool   // 该指标族是否随进程存在（与当前是否有样本无关）
 	samples   []sample
 }
@@ -389,6 +498,8 @@ type family struct {
 func (e *Exposition) render() string {
 	families := []family{
 		e.protocolFamily(),
+		e.protocolDurationFamily(),
+		e.protocolInFlightFamily(),
 		e.rejectionFamily(),
 		e.blockEventFamily(),
 		e.blockedRepositoriesFamily(),
@@ -438,7 +549,7 @@ func (e *Exposition) render() string {
 		b.WriteString("# HELP " + f.name + " " + escapeHelp(f.help) + "\n")
 		b.WriteString("# TYPE " + f.name + " " + f.kind + "\n")
 		for _, s := range f.samples {
-			b.WriteString(f.name)
+			b.WriteString(f.name + s.suffix)
 			writeLabels(&b, s.labels)
 			b.WriteString(" " + s.value + "\n")
 		}
@@ -467,7 +578,65 @@ func (e *Exposition) protocolFamily() family {
 	return f
 }
 
-// rejectionFamily 汇总发布拒绝计数；进程存在即视为可用，
+// protocolDurationFamily 渲染协议请求端到端耗时直方图（FR-39 补强）；进程存在即视为可用，
+// 首抓无样本时仍输出 HELP / TYPE。桶按上界升序、+Inf 居末，随后紧跟 _sum 与 _count。
+func (e *Exposition) protocolDurationFamily() family {
+	f := family{
+		name:      protocolDurationMetric,
+		help:      "制品协议请求端到端耗时分布（秒；含响应写出，按方法与状态码分区）",
+		kind:      "histogram",
+		available: true,
+	}
+	for key, hist := range e.registry.durationSnapshot() {
+		// 分组键只含 method / status：_bucket（带 le）与 _sum / _count（不带 le）要排在一起。
+		group := labelsKey([]labelPair{{name: "method", value: key.method}, {name: "status", value: key.status}})
+		for i, le := range protocolDurationBucketLE {
+			f.samples = append(f.samples, sample{
+				suffix: "_bucket",
+				group:  group,
+				order:  i,
+				labels: []labelPair{
+					{name: "le", value: le},
+					{name: "method", value: key.method},
+					{name: "status", value: key.status},
+				},
+				value: strconv.FormatUint(hist.buckets[i], 10),
+			})
+		}
+		base := []labelPair{{name: "method", value: key.method}, {name: "status", value: key.status}}
+		f.samples = append(f.samples,
+			sample{
+				suffix: "_sum",
+				group:  group,
+				order:  len(protocolDurationBucketLE),
+				labels: base,
+				value:  strconv.FormatFloat(hist.sum, 'g', -1, 64),
+			},
+			sample{
+				suffix: "_count",
+				group:  group,
+				order:  len(protocolDurationBucketLE) + 1,
+				labels: base,
+				value:  strconv.FormatUint(hist.total(), 10),
+			},
+		)
+	}
+	return f
+}
+
+// protocolInFlightFamily 渲染当前正在处理的协议请求数（FR-39 补强）；进程存在即视为可用。
+// 无标签：路径 / 仓库名 / 用户等无界值一律不做标签（ARCHITECTURE.md 标签基数约定）。
+func (e *Exposition) protocolInFlightFamily() family {
+	return family{
+		name:      protocolInFlightMetric,
+		help:      "当前正在处理的制品协议请求数（含响应写出）",
+		kind:      "gauge",
+		available: true,
+		samples:   []sample{{value: strconv.FormatInt(e.registry.inFlight.Load(), 10)}},
+	}
+}
+
+// rejectionFamily 汇总发布拒绝计数（FR-41）；进程存在即视为可用，
 // 首抓无样本时仍输出 HELP / TYPE，样本行只反映真实数据。
 func (e *Exposition) rejectionFamily() family {
 	f := family{
@@ -620,10 +789,14 @@ func normalizeCacheResult(result string) string {
 	}
 }
 
-// sortSamples 按标签值序列排序，保证输出稳定。
+// sortSamples 按分组键与组内序号排序，保证输出稳定。
 func sortSamples(samples []sample) {
 	sort.Slice(samples, func(i, j int) bool {
-		return labelsKey(samples[i].labels) < labelsKey(samples[j].labels)
+		gi, gj := samples[i].groupKey(), samples[j].groupKey()
+		if gi != gj {
+			return gi < gj
+		}
+		return samples[i].order < samples[j].order
 	})
 }
 

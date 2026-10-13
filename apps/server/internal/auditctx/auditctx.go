@@ -102,14 +102,26 @@ func DurationMs(c *gin.Context) int64 {
 	return elapsedMs(c, StartKey)
 }
 
+// Elapsed 返回请求处理耗时（time.Duration 精度）；未记录开始时间时返回 0。
+// 口径与 DurationMs 相同（自全局中间件链入口起算），供需要亚毫秒精度的调用方
+// 使用——延迟直方图的桶边界最细到 5ms，毫秒取整会丢失分布形状（FR-39 补强）。
+func Elapsed(c *gin.Context) time.Duration {
+	return elapsed(c, StartKey)
+}
+
 // ServerDurationMs 返回单段服务端耗时（毫秒，口径见 ServerTimingMiddleware）；
 // 请求未进入业务路由处理（无起点）时返回 0。
 func ServerDurationMs(c *gin.Context) int64 {
 	return elapsedMs(c, ServerStartKey)
 }
 
-// elapsedMs 从指定键读取起点并计算经过的毫秒数；键缺失或非法时返回 0。
+// elapsedMs 从指定键读取起点并计算经过的毫秒数。
 func elapsedMs(c *gin.Context, key string) int64 {
+	return elapsed(c, key).Milliseconds()
+}
+
+// elapsed 从指定键读取起点并计算经过的耗时；键缺失、非法或时钟回拨（负值）时返回 0。
+func elapsed(c *gin.Context, key string) time.Duration {
 	value, ok := c.Get(key)
 	if !ok {
 		return 0
@@ -118,11 +130,11 @@ func elapsedMs(c *gin.Context, key string) int64 {
 	if !ok || start.IsZero() {
 		return 0
 	}
-	elapsed := time.Since(start).Milliseconds()
-	if elapsed < 0 {
+	d := time.Since(start)
+	if d < 0 {
 		return 0
 	}
-	return elapsed
+	return d
 }
 
 // HeadersFrom 返回中间件捕获的常用请求头紧凑 JSON（未捕获时为空串）。

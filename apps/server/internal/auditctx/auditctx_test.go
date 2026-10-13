@@ -207,3 +207,22 @@ func TestServerDurationMs(t *testing.T) {
 		t.Fatalf("StartKey 未设置时总耗时应为 0，got=%d", got)
 	}
 }
+
+func TestElapsed(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/repository/raw/demo/a.txt", nil)
+	// 没有起点时返回 0（与 DurationMs 同兜底）。
+	if got := Elapsed(c); got != 0 {
+		t.Fatalf("无起点应返回 0，got=%s", got)
+	}
+	// 与 DurationMs 同起点、同口径；精度到毫秒以下（延迟直方图需要亚毫秒取值）。
+	c.Set(StartKey, time.Now().Add(-3*time.Millisecond))
+	got := Elapsed(c)
+	if got < 2*time.Millisecond {
+		t.Fatalf("耗时应 ≥2ms，got=%s", got)
+	}
+	if DurationMs(c) != got.Milliseconds() {
+		t.Fatalf("Elapsed 与 DurationMs 口径应一致：%s 对 %dms", got, DurationMs(c))
+	}
+}
