@@ -10,6 +10,10 @@
 
   报告只作本轮基线证据：不设阈值、不进质量门禁、不承诺跨机数字。
 
+  与 scripts/load/run.sh 的差异（字段名与语义等价，实现不同源，详见 docs/OPERATIONS.md §8.3）：
+  本脚本额外记录 CPU 型号与 os 版本串，harness 日志尾部取 5 行（run.sh 取 3 行），
+  其余字段一致；吞吐分母两脚本同为「测量窗口」（k6 报告里的 window.seconds）。
+
 .EXAMPLE
   scripts/load/run.ps1 -Scenario hosted-mixed -Vus 16 -Duration 30s
 
@@ -99,13 +103,19 @@ function Fail {
 }
 
 # Quote-Argument 为含空白或引号的参数补引号：Start-Process 只是把数组按空格拼接，
-# 不补引号会让带空格的路径（例如用户名含空格的临时目录）被拆成两个参数。
+# 不补引号会让带空格的路径（例如用户名含空格的临时目录、含空格的 -ReportDir）被拆成两个参数。
+# 反斜杠遵循 CRT 的解析规则：只有紧邻引号（含我们补的收尾引号）的反斜杠串才需要加倍，
+# 其余反斜杠原样保留——把每个反斜杠都翻倍会把 Windows 路径分隔符写坏。
 function Quote-Argument {
   param([string]$Value)
-  if ($Value -match '[\s"]') {
-    return '"' + ($Value -replace '\\', '\\' -replace '"', '\"') + '"'
+  if ($Value -notmatch '[\s"]') {
+    return $Value
   }
-  return $Value
+  # 先处理「反斜杠串 + 引号」：反斜杠加倍、引号转义（反斜杠串可以为空，即裸引号）。
+  $escaped = $Value -replace '(\\*)"', '$1$1\"'
+  # 末尾的反斜杠串紧邻收尾引号，同样必须加倍。
+  $escaped = $escaped -replace '(\\+)$', '$1$1'
+  return '"' + $escaped + '"'
 }
 
 function Quote-Arguments {
@@ -138,12 +148,26 @@ function Resolve-K6 {
   Fail $hint 2
 }
 
-# Invoke-GracefulStop 先请求 harness 优雅关停，超时后再强制结束进程。
+# Invoke-GracefulStop 先请求 harness 优雅关停，超时后再强制结束进程；返回关停结果，
+# 供报告记录「是否走到强杀」。
 # Windows 下无法向子进程发 SIGTERM，因此由 harness 提供同一条取消路径的 HTTP 入口。
+# 等待预算默认 30s：必须大于 harness 自身的 20s 优雅关停预算（httpServer.Shutdown 的
+# shutdownCtx），否则会把「正在正常收尾」误判成需要强杀。
 function Invoke-GracefulStop {
-  param($Process, [string]$ShutdownUrl)
-  if ($null -eq $Process) { return }
-  if ($Process.HasExited) { return }
+  param($Process, [string]$ShutdownUrl, [int]$TimeoutMs = 30000)
+  $result = [ordered]@{
+    requested    = $false
+    exited       = $false
+    waitedMillis = 0
+    forced       = $false
+    budgetMillis = $TimeoutMs
+    note         = "先 POST 关停端点，等待 ${TimeoutMs}ms 后仍存活则强杀"
+  }
+  if ($null -eq $Process) { return $result }
+  if ($Process.HasExited) {
+    $result.exited = $true
+    return $result
+  }
   if (-not [string]::IsNullOrWhiteSpace($ShutdownUrl)) {
     try {
       $client = [System.Net.Http.HttpClient]::new()
@@ -151,15 +175,42 @@ function Invoke-GracefulStop {
       # 端点返回 202 即已受理；随后进程自行走完优雅关停（关库、回收临时数据目录）。
       $client.PostAsync($ShutdownUrl, $null).GetAwaiter().GetResult() | Out-Null
       $client.Dispose()
+      $result.requested = $true
     }
     catch {
       Write-Host "优雅关停请求未送达（$($_.Exception.Message)），改为强制结束进程。" -ForegroundColor DarkYellow
     }
   }
-  if (-not $Process.WaitForExit(15000)) {
-    Write-Host "harness 未在 15 秒内退出，强制结束。" -ForegroundColor DarkYellow
+  $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+  $exited = $Process.WaitForExit($TimeoutMs)
+  $stopwatch.Stop()
+  $result.waitedMillis = [int]$stopwatch.ElapsedMilliseconds
+  $result.exited = $exited
+  if (-not $exited) {
+    Write-Host "harness 未在 $($TimeoutMs / 1000) 秒内退出，强制结束。" -ForegroundColor DarkYellow
     try { $Process.Kill($true) } catch { }
+    $result.forced = $true
   }
+  return $result
+}
+
+# Remove-EnvironmentPaths 去掉文本里的主机绝对路径：报告可能包含 harness 的日志尾部，
+# 其中带有本次运行的数据目录（临时目录）绝对路径。先替换本次运行已知的目录（反斜杠与
+# 正斜杠两种写法都试），再兜底抹掉 Windows 盘符路径与常见 POSIX 家目录 / 临时目录前缀。
+function Remove-EnvironmentPaths {
+  param([string]$Text, [string[]]$Roots)
+  if ([string]::IsNullOrEmpty($Text)) { return $Text }
+  $cleaned = $Text
+  foreach ($root in $Roots) {
+    if (-not [string]::IsNullOrWhiteSpace($root)) {
+      $cleaned = $cleaned.Replace($root, "<临时目录>")
+      $cleaned = $cleaned.Replace($root.Replace('\', '/'), "<临时目录>")
+    }
+  }
+  # 盘符规则要求前面不是字母数字，否则会把 URL 里的 "http:/" 误判成盘符路径。
+  $cleaned = $cleaned -replace '(?<![A-Za-z0-9])[A-Za-z]:[/\\][^\s"'']*', '<本机路径>'
+  $cleaned = $cleaned -replace '/(?:home|Users|tmp|private/var|var/folders)/[^\s"'']*', '<本机路径>'
+  return $cleaned
 }
 
 # Read-TextShared 读取一个仍被其它进程打开写入的文件（允许共享读写，避免文件占用失败）。
@@ -512,6 +563,11 @@ try {
   }
   if ($k6ExitCode -ne 0) { $exitCode = 1 }
 
+  # 关停 harness 并记录「是否走到强杀」：等待预算 30s > harness 自身的 20s 优雅关停预算，
+  # 否则会把正在正常收尾的进程误判成需要强杀。放在写报告之前，
+  # 报告因此带得上本次收尾的真实结果（finally 只做异常路径兜底）。
+  $shutdown = Invoke-GracefulStop -Process $harnessProcess -ShutdownUrl $shutdownUrl
+
   # -------------------------------------------------------------------------
   # 5. 汇总报告
   # -------------------------------------------------------------------------
@@ -595,7 +651,36 @@ try {
   }
 
   $harnessLog = (Read-TextShared -Path $harnessErr).Trim()
-  $harnessLogTail = @($harnessLog -split "`r?`n" | Select-Object -Last 5)
+  # harness 日志尾部进报告，先把主机绝对路径（本次运行的数据目录等）脱敏。
+  $harnessLogTail = @(
+    (Remove-EnvironmentPaths -Text $harnessLog -Roots @($tempDir, $dataDir)) -split "`r?`n" |
+      Select-Object -Last 5
+  )
+
+  # 吞吐分母：测量窗口 = k6 报告里的 window.seconds（sum(iteration_duration)/VUS），
+  # 两脚本同一定义；取不到时退回 k6 全程（wallClockSeconds）并在报告里标明来源，不静默换口径。
+  $windowSeconds = Get-Property (Get-Property $k6Report "window") "seconds"
+  $windowSource = "k6_iteration_duration"
+  $windowDefinition = Get-Property (Get-Property $k6Report "window") "definition"
+  if ($null -eq $windowSeconds -or [double]$windowSeconds -le 0) {
+    $windowSeconds = $wallClockSeconds
+    $windowSource = "fallback_wall_clock"
+  }
+  if ([string]::IsNullOrWhiteSpace($windowDefinition)) {
+    $windowDefinition = "测量窗口 = sum(iteration_duration)/VUS；本次 k6 报告未提供该字段，已退回 k6 全程口径"
+  }
+  $wallClockOpsPerSec = if ($wallClockSeconds -gt 0) { [math]::Round($operations / $wallClockSeconds, 3) } else { $null }
+
+  # 预热口径取自 k6 报告（按场景取真值：单飞不预热、proxy / group 只预热 hosted 成员）。
+  $k6Warmup = Get-Property $k6Report "warmup"
+
+  # 退出码语义（两脚本一致，见 docs/OPERATIONS.md §8.3）：
+  # 0 成功；1 k6 自身失败；2 参数 / 环境错误；3 装置启动失败；4 判定不通过；5 报告自检失败。
+  # 判定不通过 = 错误率 > 0 或存在 ok=false 的判定（退出码仍可信，报告照常写出）。
+  $verdictFailed = @($verdicts | Where-Object { -not $_.ok }).Count -gt 0
+  $errorRateValue = Get-Property (Get-Property $k6Report "rates") "errors"
+  $errorRatePositive = ($null -ne $errorRateValue) -and ([double]$errorRateValue -gt 0)
+  if ($exitCode -eq 0 -and ($verdictFailed -or $errorRatePositive)) { $exitCode = 4 }
 
   $report = [ordered]@{
     scenario         = $Scenario
@@ -605,6 +690,8 @@ try {
     wrapperStartedAt = $runStartedAt.ToUniversalTime().ToString("o")
     wallClockSeconds = $wallClockSeconds
     k6ExitCode       = $k6ExitCode
+    exitCode         = $exitCode
+    exitCodeNote     = "0 成功；1 k6 失败；2 参数/环境错误；3 装置启动失败；4 判定不通过；5 报告自检失败（自检在本报告写盘后进行，故本字段不含 5）"
     coldHot          = $profile.ColdHot
     phases           = $profile.Phases
     parameters       = [ordered]@{
@@ -616,7 +703,10 @@ try {
       smallBytes           = Get-Property $seed "smallBytes"
       upstreamDelayMillis  = Get-Property $statsAfter.upstream "delayMillis"
       upstreamPayloadBytes = Get-Property $statsAfter.upstream "payloadBytes"
-      warmupExcluded       = $true
+      # 预热口径取 k6 报告的真值，不写死：单飞场景刻意不预热。
+      warmupPerformed      = Get-Property $k6Warmup "performed"
+      warmupExcluded       = Get-Property $k6Warmup "excluded"
+      warmupDetail         = Get-Property $k6Warmup "detail"
     }
     environment      = [ordered]@{
       goVersion      = Get-Property $statsAfter "goVersion"
@@ -631,21 +721,36 @@ try {
     }
     throughput       = [ordered]@{
       operations        = $operations
-      operationsPerSec  = if ($wallClockSeconds -gt 0) { [math]::Round($operations / $wallClockSeconds, 3) } else { $null }
+      # 主口径 = 测量窗口（见下）；ops/s 与 MB/s 都按它算。
+      operationsPerSec  = if ($windowSeconds -gt 0) { [math]::Round($operations / $windowSeconds, 3) } else { $null }
       transferredBytes  = $totalBytes
-      megabytesPerSec   = if ($wallClockSeconds -gt 0) { [math]::Round($totalBytes / $wallClockSeconds / 1MB, 3) } else { $null }
-      windowSeconds     = $wallClockSeconds
-      windowDefinition  = "k6 进程运行区间（含 setup 预热段；预热请求不计入延迟与吞吐分子，故吞吐偏低）"
+      megabytesPerSec   = if ($windowSeconds -gt 0) { [math]::Round($totalBytes / $windowSeconds / 1MB, 3) } else { $null }
+      windowSeconds     = $windowSeconds
+      windowSource      = $windowSource
+      windowDefinition  = $windowDefinition
+      # 参考口径：k6 进程运行区间（含启动与 setup 预热），据此算出的吞吐会偏低，仅作对照。
+      wallClockSeconds       = $wallClockSeconds
+      wallClockOperationsPerSec = $wallClockOpsPerSec
+      wallClockDefinition    = "k6 进程运行区间，含进程启动与 setup 预热段，故吞吐偏低；两脚本同一定义"
     }
     latency          = $latency
     errorRate        = Get-Property (Get-Property $k6Report "rates") "errors"
     errorRateUnit    = "0..1 之间的分数（不是百分比）"
+    # 装置装配差异随报告一起走：这份数字「代表什么」不能只留在脚本注释里（C5）。
+    # 与 apps/server/cmd/loadharness/main.go 的包注释、docs/OPERATIONS.md §8.4 同源维护。
+    assemblyNotes    = @(
+      "写路径钩子已按生产接齐：发布账号策略（FR-109）、仓库存储配额（FR-41，含提交点复检与早拒计数）、审计（FR-38，含同事务操作审计）",
+      "未装配：写入冻结（FR-135，未冻结时是空操作）、管理面安全审计、主机名白名单、回源令牌（FR-130）、blob 可写就绪自检",
+      "未装配仪表盘 RecordProtocol 与 FR-142 下载计量 RecordDownload：二者是内存累计 + 定时落库（非同步写库），对延迟影响很小，但生产每次协议请求会多一次互斥锁 + 计数，故本报告延迟略偏乐观",
+      "协议路由只挂 Raw（含 Maven 包装）到 /repository 前缀，未挂 npm / OCI / cargo / pypi / goproxy / nuget",
+      "harness 为 dev-only 进程内装配，数据面走真实 SQLite 与 blob，但仓库 / ACL / 令牌由进程内直接播种"
+    )
     failureStatus    = [ordered]@{
       metric = "error_status_code"
       count  = Get-Property (Get-Property (Get-Property $k6Report "metrics") "error_status_code") "count"
       min    = Get-Property (Get-Property (Get-Property $k6Report "metrics") "error_status_code") "min"
       max    = Get-Property (Get-Property (Get-Property $k6Report "metrics") "error_status_code") "max"
-      note   = "失败请求的状态码：count 为失败次数（0 即全部成功），min / max 为失败状态码区间"
+      note   = "失败请求的状态码：count 为失败次数（0 即全部成功），min / max 为失败状态码区间；无失败样本时 count 为 0 而 min / max 为 null"
     }
     memory           = [ordered]@{
       baseHeapAllocBytes = Get-Property $memory "baseHeapAllocBytes"
@@ -679,10 +784,24 @@ try {
       k6Report      = (Split-Path -Leaf $k6ReportPath)
       reportFile    = (Split-Path -Leaf $finalReportPath)
       harnessStderr = $harnessLogTail
+      # 收尾结果：forced 为真表示走到了强杀（说明现场没能在预算内优雅退出）。
+      shutdown      = $shutdown
     }
   }
 
   $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $finalReportPath -Encoding utf8
+
+  # 报告自检：写出的文件必须能被重新解析成 JSON，否则按装置缺陷处理（退出码 5）。
+  # 坏报告不当作证据；失败时仍保留文件与临时目录，便于排查。
+  $reportSelfCheckOK = $true
+  try {
+    $null = Get-Content -LiteralPath $finalReportPath -Raw | ConvertFrom-Json
+  }
+  catch {
+    $reportSelfCheckOK = $false
+    Write-Host "错误：报告不是合法 JSON：$finalReportPath（$($_.Exception.Message)）" -ForegroundColor Red
+  }
+  if (-not $reportSelfCheckOK) { $exitCode = 5 }
 
   # -------------------------------------------------------------------------
   # 6. 控制台摘要（中文）：关键数字与判定
@@ -698,8 +817,9 @@ try {
     }
     Write-Host ("    {0}: count={1} p50={2}ms p95={3}ms p99={4}ms" -f $name, $m.count, $m.p50, $m.p95, $m.p99)
   }
-  Write-Host ("    吞吐：{0} ops/s，{1} MB/s（口径 {2}s）" -f `
-      $report.throughput.operationsPerSec, $report.throughput.megabytesPerSec, $wallClockSeconds)
+  Write-Host ("    吞吐：{0} ops/s，{1} MB/s（测量窗口 {2}s，来源 {3}）" -f `
+      $report.throughput.operationsPerSec, $report.throughput.megabytesPerSec, $windowSeconds, $windowSource)
+  Write-Host ("    参考口径（k6 全程 {0}s）：{1} ops/s" -f $wallClockSeconds, $wallClockOpsPerSec)
   Write-Host ("    错误率：{0}" -f $report.errorRate)
   Write-Host ("    /metrics 在途并发峰值：{0}（采样 {1} 次）" -f $inFlightPeak, $sampleCount)
   Write-Host ("    堆峰值 {0} 字节，采样基线 {1} 字节，增长 {2} 字节" -f `
@@ -711,21 +831,35 @@ try {
     Write-Host ("    判定（{0}）：{1}，预期 {2}、实测 {3}" -f $mark, $verdict.name, $verdict.expected, $verdict.actual) `
       -ForegroundColor $color
   }
+  Write-Host ("    收尾：优雅关停等待 {0}ms，强杀={1}" -f $shutdown.waitedMillis, $shutdown.forced)
   Write-Host "==> 报告：$finalReportPath" -ForegroundColor Green
+  if ($reportSelfCheckOK) {
+    Write-Host ("    JSON 自检通过（ConvertFrom-Json）：{0}" -f (Split-Path -Leaf $finalReportPath))
+  }
+  else {
+    Write-Host "    JSON 自检失败：报告不是合法 JSON（退出码 5）。" -ForegroundColor Red
+  }
   if ($k6ExitCode -ne 0) {
     Write-Host "k6 退出码 $k6ExitCode：请查看上方 k6 输出。" -ForegroundColor Red
+  }
+  if ($exitCode -eq 4) {
+    Write-Host "判定不通过（退出码 4）：错误率或 verdicts 未全通过，详见上方摘要与报告。" -ForegroundColor Red
   }
 }
 finally {
   if ($k6Process -and -not $k6Process.HasExited) {
     try { $k6Process.Kill($true) } catch { }
   }
-  if ($harnessProcess) { Invoke-GracefulStop -Process $harnessProcess -ShutdownUrl $shutdownUrl }
+  # 正常路径已在写报告前关停；这里只兜底异常退出路径（失败时也要把进程收干净）。
+  if ($harnessProcess -and -not $harnessProcess.HasExited) {
+    Invoke-GracefulStop -Process $harnessProcess -ShutdownUrl $shutdownUrl | Out-Null
+  }
   if (-not $KeepArtifacts) {
     Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
   }
   else {
     Write-Host "临时目录已保留：$tempDir" -ForegroundColor DarkYellow
+    Write-Host "注意：其中 harness.stdout.log 含本次运行的临时令牌（仅本机临时进程有效），外发前请先剔除。" -ForegroundColor DarkYellow
   }
 }
 

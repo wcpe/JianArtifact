@@ -98,8 +98,13 @@ export const handleSummary = handleSummaryFactory({
     expectedUpstreamFetches: POOL,
   },
   metrics: ["error_status_code", "group_hosted_ms", "group_proxy_cold_ms", "group_proxy_hot_ms"],
-  counters: ["error_status_total", "group_bytes_total", "group_proxy_cold_iterations"],
+  counters: ["group_bytes_total", "group_proxy_cold_iterations"],
   rates: ["errors"],
+  warmup: {
+    performed: true,
+    excluded: true,
+    detail: "预热只拉 hosted 成员路径（proxy 成员保持冷态）；预热请求不进入任何自建指标",
+  },
   notes: [
     "group 读的 cache_result 恒为 unknown（既有语义），不影响延迟分布口径",
     "冷分支 = proxy 成员池内每个键的首次聚合读，预期回源次数等于池大小",

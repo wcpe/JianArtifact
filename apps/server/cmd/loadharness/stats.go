@@ -26,7 +26,8 @@ type statsResponse struct {
 	NumCPU int `json:"numCpu"`
 	// Upstream 是桩上游命中计数。
 	Upstream upstreamStats `json:"upstream"`
-	// Memory 是进程内存与 GC 读数（含**自进程启动起**的峰值，非瞬时值）。
+	// Memory 是进程内存与 GC 读数（含**自采样起点起**的峰值，非瞬时值；
+	// 采样起点是播种后的一次显式 GC，播种期的分配不计入峰值）。
 	Memory memoryStats `json:"memory"`
 	// Seed 是播种摘要。
 	Seed seedInfo `json:"seed"`
@@ -49,13 +50,13 @@ type memoryStats struct {
 	// BaseHeapAllocBytes 是采样起点（播种后一次 GC 之后）的堆占用基线：
 	// 报告用「峰值 - 基线」度量负载自身带来的内存增长，避开播种期的一次性分配。
 	BaseHeapAllocBytes uint64 `json:"baseHeapAllocBytes"`
-	// PeakHeapAllocBytes 是进程启动以来 HeapAlloc 的峰值。
+	// PeakHeapAllocBytes 是**自采样起点（播种后一次显式 GC）以来** HeapAlloc 的峰值。
 	// 峰值必须由进程自己采样：外部经 /metrics 抓到的只是离散瞬时值，
 	// 大文件场景的峰值极易落在两次抓取之间而被漏掉。
 	PeakHeapAllocBytes uint64 `json:"peakHeapAllocBytes"`
-	// PeakHeapInuseBytes 是进程启动以来 HeapInuse 的峰值。
+	// PeakHeapInuseBytes 是自采样起点以来 HeapInuse 的峰值。
 	PeakHeapInuseBytes uint64 `json:"peakHeapInuseBytes"`
-	// PeakSysBytes 是进程启动以来 Sys 的峰值。
+	// PeakSysBytes 是自采样起点以来 Sys 的峰值。
 	PeakSysBytes uint64 `json:"peakSysBytes"`
 }
 
@@ -128,7 +129,8 @@ type memorySampler struct {
 }
 
 // startMemorySampler 启动后台采样，返回可直接读取峰值的采样器。
-// 构造时立即取一次读数作为基线，此后按固定间隔推进峰值。
+// 构造时立即取一次读数作为基线，此后按固定间隔推进峰值：**峰值与基线的统计起点都是这一刻**，
+// 播种期（含口令哈希的硬化分配）的读数不在其中。
 func startMemorySampler() *memorySampler {
 	base := readMemory()
 	base.baseHeapAlloc = base.heapAlloc

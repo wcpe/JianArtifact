@@ -10,8 +10,28 @@
 //
 // 警告：本命令仅供本地压测，**不得用于生产部署**——它使用固定开发密钥、放行回环上游、
 // 并在进程内直接播种仓库 / ACL / 令牌，绕过了正常的管理流程与安全校验。
-// 装配方式与 cmd/jianartifact 保持一致（同一批导出构造器与 httpserver 选项），
-// 差别只在上述三处 dev-only 旁路；改动协议接线时两者必须同步。
+//
+// 装配方式与 cmd/jianartifact 保持一致（同一批导出构造器与 httpserver 选项），改动协议接线
+// 时两者必须同步。**已知差异（逐项列出，避免「只差三处旁路」这类会误导数字的表述）**：
+//
+//  1. dev-only 旁路三处：固定开发密钥（devJWTSecret）、upstream.NewTestClient 放行回环
+//     上游、进程内直接播种仓库 / ACL / 令牌 / 制品（不经管理 API）。
+//  2. 写路径钩子已按生产接线补齐：发布账号策略（FR-109）、仓库存储配额（FR-41，含
+//     流内早拒计数）与审计（FR-38，普通审计 + 原子制品操作的同事务审计）。
+//  3. 仍未装配的中间件（对数据面延迟的影响见括注）：
+//     - httpserver.WithManagementSecurityAudit（只作用于管理面端点）；
+//     - httpserver.WithAllowedHosts（主机名白名单）与 httpserver.WithOriginTokenGuard（FR-130
+//     回源令牌）：两者一旦配置就同样校验协议请求，harness 一律按「未配置」运行（等价于
+//     白名单为空、回源令牌未启用），因此不引入这两道校验的开销；
+//     - blobWritableCheck 就绪自检（harness 只查 SQLite 可写）。
+//  4. 未装配的计量与统计钩子：生产的协议钩子还会调用仪表盘 RecordProtocol 与 FR-142 下载
+//     计量 RecordDownload；两者都是**进程内累计 + 定时落库**（不是同步写库），因此对延迟
+//     数字影响很小，但生产每次协议请求会多一次互斥锁 + 计数，报告的延迟因此仍略偏乐观。
+//  5. 写入冻结窗口未装配（httpserver.WithWriteFreeze，FR-135）：未冻结时是空操作，故对
+//     数字无影响，但 harness 无法复现「冻结窗口内拒绝写入」的行为。
+//  6. 格式路由只挂 Raw（含 Maven 包装）到 /repository 前缀；未挂 npm / OCI / cargo / pypi /
+//     goproxy / nuget 的专属路由，也未使用 formats.AllPrefixes()。
+//  7. 不挂载前端静态资源（Handler 传 nil），缺 web/dist 也能编译运行。
 package main
 
 import (
@@ -123,6 +143,9 @@ func run() error {
 	repoRepo := repository.NewRepoRepo(db)
 	aclRepo := repository.NewAclRepo(db)
 	assetRepo := repository.NewAssetRepo(db)
+	// 发布策略与审计存储：写路径钩子（FR-109 / FR-38）的取数与落库目标，与生产同表。
+	publishPolicyRepo := repository.NewPublishPolicyRepo(db)
+	auditLogRepo := repository.NewAuditLogRepo(db)
 	settingSvc := domain.NewSettingService(repository.NewSettingRepo(db))
 
 	// 回源客户端走测试专用旁路：允许访问回环桩上游。
@@ -168,7 +191,32 @@ func run() error {
 	sampler := startMemorySampler()
 	defer sampler.stop()
 
+	// 管理面接线与生产同一个出口（api.Handlers），但**只装配压测用得到的依赖**：
+	// Metrics 已接，故 /healthz、/readyz、/metrics 与协议路由可用；契约里的其余管理端点
+	// 虽然同样注册了路由，但依赖为 nil，被调用时不可用（可能返回 500），压测不涉及它们。
+	// AuditLogs 单独装配：协议写路径的审计（FR-38）要写进真实的审计表。
+	apiHandlers := api.NewHandlers(api.Deps{
+		Version:   harnessVersion,
+		Checks:    []func() error{db.Ping},
+		Metrics:   metrics.NewExposition(metricsReg, nil),
+		AuditLogs: auditLogRepo,
+	})
+
+	// 生产写路径钩子（与 cmd/jianartifact 同一批导出构造器）：发布账号策略（FR-109）、
+	// 仓库存储配额（FR-41：提交点权威复检 + 早拒计数）与审计（FR-38）。
+	// 三项都必须装配：缺失时 hosted-mixed 的写延迟会系统性偏乐观——生产每次 PUT 都要多一次
+	// 发布策略判定、一次配额预检（提交点再复检）与一次审计写入。
+	publishPolicySvc := domain.NewPublishPolicyService(publishPolicyRepo, repoRepo, assetRepo)
+	quotaSvc := domain.NewRepoQuotaService(repoRepo, assetRepo)
+	quotaSvc.SetRejectionRecorder(metricsReg)
+	assetSvc.SetStorageQuotaCheck(quotaSvc.CheckCommit)
+
 	rawHandler := protocol.NewRawHandler(assetSvc, repoSvc)
+	rawHandler.SetPublishPolicy(publishPolicySvc)
+	rawHandler.SetQuotaGuard(quotaSvc)
+	rawHandler.SetAudit(apiHandlers.AuditLog)
+	// 同事务操作审计与生产同口径：资产变更在提交点写审计，与制品操作同一事务。
+	rawHandler.SetOperationAudit(apiHandlers.ProtocolAssetOperationAudit)
 	dispatcher := protocol.NewDispatcher(repoSvc, rawHandler, protocol.NewMavenHandler(rawHandler), formats.Default())
 
 	stats := &harnessStats{
@@ -179,13 +227,6 @@ func run() error {
 		seed:      seed,
 		goVersion: goVersion(),
 	}
-
-	// 管理面只接指标渲染器：/metrics 复用与生产同一条 api.Handlers 出口（匿名可见）。
-	apiHandlers := api.NewHandlers(api.Deps{
-		Version: harnessVersion,
-		Checks:  []func() error{db.Ping},
-		Metrics: metrics.NewExposition(metricsReg, nil),
-	})
 
 	srv := httpserver.New(harnessVersion,
 		httpserver.WithReadinessCheck(db.Ping),

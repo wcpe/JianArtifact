@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# JianArtifact 真实服务 HTTP 压测一键复跑（FR-150，k6）——Linux / macOS 版。
+# JianArtifact 真实服务 HTTP 压测一键复跑（FR-150，k6）——Linux / macOS 版（Git Bash 亦可）。
 #
-# 与 scripts/load/run.ps1 同流程、同报告字段（Windows 下请优先用 .ps1）：
+# 与 scripts/load/run.ps1 同流程、报告字段名与语义等价，但实现不同源；已知差异记录在脚本尾部
+# 与 docs/OPERATIONS.md §8.3（Windows 下请优先用 .ps1）：
 #   构建 dev-only 压测 harness → 启动并等待就绪 → 跑 k6 场景 →
 #   期间紧密采样 /metrics（含在途并发峰值）→ 采集桩上游回源计数前后值 →
 #   写出结构化基线报告到 dist/load-reports/<场景>-<时间戳>.json → 收尾清理。
 #
 # 报告只作本轮基线证据：不设阈值、不进质量门禁、不承诺跨机数字。
+#
+# 退出码：0 成功、1 k6 失败、2 参数 / 环境错误、3 装置启动失败、4 判定不通过、
+# 5 报告 JSON 自检失败（装置缺陷）。
 #
 # 用法：
 #   scripts/load/run.sh --scenario hosted-mixed --vus 16 --duration 30s
@@ -32,8 +36,16 @@ usage() {
       --harness-args <串>  额外透传给 harness 的参数
       --k6 <路径>          k6 可执行文件（默认取 $K6_BIN，再找 PATH）
       --report-dir <目录>  报告目录（默认 <仓库根>/dist/load-reports）
-      --keep-artifacts     保留临时目录（排查用）
+      --keep-artifacts     保留临时目录（排查用；日志含本次运行的临时令牌）
   -h, --help               显示本帮助
+
+退出码：
+  0 成功
+  1 k6 自身失败（退出码非零）
+  2 参数 / 环境错误
+  3 装置启动失败（构建 / 握手 / 就绪 / 结果文件缺失）
+  4 判定不通过（错误率 > 0 或存在 ok=false 的判定）
+  5 报告 JSON 自检失败（写出的报告不是合法 JSON，属装置缺陷）
 EOF
 }
 
@@ -189,7 +201,11 @@ timestamp="$(date +%Y%m%d-%H%M%S)"
 temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/jianart-loadharness-XXXXXX")"
 mkdir -p "$report_dir"
 
+# Windows（Git Bash / MSYS2）下 go build 的产物必须带 .exe 后缀才能直接执行。
 harness_bin="$temp_dir/loadharness"
+case "$(uname -s)" in
+MINGW* | MSYS* | CYGWIN*) harness_bin="$harness_bin.exe" ;;
+esac
 harness_out="$temp_dir/harness.stdout.log"
 harness_err="$temp_dir/harness.stderr.log"
 data_dir="$temp_dir/data"
@@ -205,26 +221,53 @@ k6_pid=""
 shutdown_url=""
 wrapper_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 exit_code=0
+# 关停等待预算：必须大于 harness 自身的 20s 优雅关停预算（httpServer.Shutdown 的 shutdownCtx），
+# 否则会把正在正常收尾的进程误判成需要强杀。30s = 120 × 0.25s。
+shutdown_wait_quarters=120
+# 关停结果（是否请求过优雅关停、等了多久、是否强杀）：写进报告的 artifacts。
+shutdown_requested=false
+shutdown_waited_millis=0
+shutdown_forced=false
+harness_stopped=0
+
+# stop_harness 先请求优雅关停（关库、回收临时数据目录），超时再强杀，并记录关停结果。
+# 幂等：正常路径在写报告前调用一次，cleanup 只在异常退出路径兜底。
+stop_harness() {
+  [ "$harness_stopped" -eq 0 ] || return 0
+  harness_stopped=1
+  if [ -z "$harness_pid" ] || ! kill -0 "$harness_pid" 2>/dev/null; then
+    return 0
+  fi
+  if [ -n "$shutdown_url" ]; then
+    if curl -s -o /dev/null -m 3 -X POST "$shutdown_url"; then
+      shutdown_requested=true
+    fi
+  fi
+  waited=0
+  while [ "$waited" -lt "$shutdown_wait_quarters" ]; do
+    kill -0 "$harness_pid" 2>/dev/null || break
+    sleep 0.25
+    waited=$((waited + 1))
+  done
+  shutdown_waited_millis=$((waited * 250))
+  if kill -0 "$harness_pid" 2>/dev/null; then
+    echo "警告：harness 未在 $((shutdown_wait_quarters * 250))ms 预算内退出，强制结束。" >&2
+    kill -9 "$harness_pid" 2>/dev/null || true
+    shutdown_forced=true
+  fi
+  wait "$harness_pid" 2>/dev/null || true
+  return 0
+}
 
 cleanup() {
   if [ -n "$k6_pid" ] && kill -0 "$k6_pid" 2>/dev/null; then
     kill -9 "$k6_pid" 2>/dev/null || true
   fi
-  # 先请求优雅关停（关库、回收临时数据目录），超时再强杀。
-  if [ -n "$harness_pid" ] && kill -0 "$harness_pid" 2>/dev/null; then
-    if [ -n "$shutdown_url" ]; then
-      curl -s -o /dev/null -m 3 -X POST "$shutdown_url" || true
-    fi
-    for _ in $(seq 1 60); do
-      kill -0 "$harness_pid" 2>/dev/null || break
-      sleep 0.25
-    done
-    if kill -0 "$harness_pid" 2>/dev/null; then
-      kill -9 "$harness_pid" 2>/dev/null || true
-    fi
-  fi
+  # 正常路径已在写报告前关停；这里只兜底异常退出路径（失败时也要把进程收干净）。
+  stop_harness
   if [ "$keep_artifacts" -eq 1 ]; then
     echo "临时目录已保留：$temp_dir" >&2
+    echo "注意：其中 harness.stdout.log 含本次运行的临时令牌（仅本机临时进程有效），外发前请先剔除。" >&2
   else
     rm -rf "$temp_dir"
   fi
@@ -364,6 +407,74 @@ stats_paths() {
   ' "$1"
 }
 
+# stat_number <stats json 文件> <字段名>：取数值字段，缺失或非数值时输出 null。
+# 报告是 JSON：任何标量缺席都必须落成 null，否则拼出来的是非法 JSON（自检会直接判失败）。
+stat_number() {
+  local value
+  value="$(stats_field "$1" "$2")"
+  case "$value" in
+  "" | *[!0-9.\-]*) printf 'null' ;;
+  *) printf '%s' "$value" ;;
+  esac
+}
+
+# stat_string <stats json 文件> <字段名>：取字符串字段，缺失时空串（合法 JSON 字符串）。
+stat_string() {
+  local value
+  value="$(stats_field "$1" "$2")"
+  printf '%s' "${value//\"/\\\"}"
+}
+
+# json_number <k6 报告> <a.b.c>：从格式化 JSON 取数值，缺失时输出 null。
+json_number() {
+  local value
+  value="$(json_get "$1" "$2")"
+  case "$value" in
+  "" | *[!0-9.\-]*) printf 'null' ;;
+  *) printf '%s' "$value" ;;
+  esac
+}
+
+# scrub_paths：去掉文本里的主机绝对路径。报告会带上 harness 的 stderr 尾部，
+# 其中含本次运行的数据目录绝对路径；先替换本次运行已知目录，再兜底抹掉盘符 / 家目录路径。
+# Windows 路径在 harness 日志里可能是反斜杠或正斜杠两种形式（Go 侧原样回显），两种都要覆盖；
+# 盘符规则要求前面不是字母数字，否则会把 URL 的 "http:/" 误判成盘符路径。
+scrub_paths() {
+  local text="$1"
+  text="${text//$temp_dir/<临时目录>}"
+  text="${text//$data_dir/<数据目录>}"
+  printf '%s' "$text" | sed -E \
+    -e 's#^[A-Za-z]:[/\\][^ "]*#<本机路径>#' \
+    -e 's#([^A-Za-z0-9])[A-Za-z]:[/\\][^ "]*#\1<本机路径>#g' \
+    -e 's#/(home|Users|tmp|private/var|var/folders)/[^ "]*#<本机路径>#g'
+}
+
+# json_check <解析器> <文件>：用指定解析器校验 JSON，返回 0 表示是合法 JSON。
+json_check() {
+  case "$1" in
+  jq) jq -e . "$2" >/dev/null 2>&1 ;;
+  python3) python3 -c 'import json, sys; json.load(open(sys.argv[1], encoding="utf-8"))' "$2" >/dev/null 2>&1 ;;
+  node) node -e 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"))' "$2" >/dev/null 2>&1 ;;
+  *) return 1 ;;
+  esac
+}
+
+# pick_json_validator：在 jq / python3 / node 里挑第一个**真的能用**的解析器（有的环境
+# 只提供占位符，能 command -v 到但一执行就失败，所以用一份探针 JSON 实测）。
+# 都不行时输出空串，报告照常写出，只是明确提示「未校验」。
+pick_json_validator() {
+  local probe="$temp_dir/json-probe.json" candidate
+  printf '{"ok": true}\n' >"$probe"
+  for candidate in jq python3 node; do
+    command -v "$candidate" >/dev/null 2>&1 || continue
+    if json_check "$candidate" "$probe"; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  printf ''
+}
+
 # emit_prometheus_records <metrics 文件> <输出类型>：把 /metrics 文本里的协议请求计数与
 # 延迟直方图渲染成报告里的 JSON 片段（records 为计数器，summaries 为 _sum，counts 为 _count）。
 # 先攒后印：JSON 数组的逗号只做分隔，最后一个元素不能带逗号，流式逐行打印无法知道哪行是最后。
@@ -485,6 +596,20 @@ if [ -z "$base_url" ] || [ -z "$token" ]; then
   fail "握手信息解析失败：$handshake" 3
 fi
 
+# 握手行落盘一份：stats_field 按单行 JSON 取标量，报告与 k6 环境变量都从这里取播种参数。
+printf '%s\n' "$handshake" >"$temp_dir/handshake.json"
+handshake_file="$temp_dir/handshake.json"
+# 播种参数（与 run.ps1 同源）：必须连同 baseUrl / 令牌一起注入 k6。
+# 少了它们，lib.js 会退回自己的默认值——改了 harness 的 -small-objects / -big-bytes 等参数时，
+# 场景就会按默认口径跑（读写键池错位），报告数字与实测条件不符。
+seed_hosted="$(stat_string "$handshake_file" hosted)"
+seed_proxy="$(stat_string "$handshake_file" proxy)"
+seed_group="$(stat_string "$handshake_file" group)"
+seed_small_objects="$(stat_number "$handshake_file" smallObjects)"
+seed_small_bytes="$(stat_number "$handshake_file" smallBytes)"
+seed_big_path="$(stat_string "$handshake_file" bigPath)"
+seed_big_bytes="$(stat_number "$handshake_file" bigBytes)"
+
 code=""
 for _ in $(seq 1 150); do
   code="$(curl -s -o /dev/null -w '%{http_code}' -m 2 "$ready_url" || true)"
@@ -506,6 +631,21 @@ k6_args=(run
   -e "VUS=$vus"
   -e "POOL=$pool"
   -e "K6_REPORT_PATH=$k6_report_path")
+# 播种参数逐个注入（与 run.ps1 同源）：取不到的跳过，让 lib.js 用默认值兜底。
+for pair in \
+  "HOSTED_REPO:$seed_hosted" \
+  "PROXY_REPO:$seed_proxy" \
+  "GROUP_REPO:$seed_group" \
+  "SMALL_OBJECTS:$seed_small_objects" \
+  "SMALL_BYTES:$seed_small_bytes" \
+  "BIG_PATH:$seed_big_path" \
+  "BIG_BYTES:$seed_big_bytes"; do
+  seed_key="${pair%%:*}"
+  seed_value="${pair#*:}"
+  if [ -n "$seed_value" ] && [ "$seed_value" != "null" ]; then
+    k6_args+=(-e "$seed_key=$seed_value")
+  fi
+done
 if [ -n "$duration" ]; then k6_args+=(-e "DURATION=$duration"); fi
 k6_args+=("$repo_root/scripts/load/scenarios/$scenario.js")
 
@@ -530,6 +670,10 @@ fi
 cat "$k6_out"
 if [ -s "$k6_err" ]; then cat "$k6_err" >&2; fi
 
+# 关停 harness 并记录结果（是否走到强杀）：等待预算 30s > harness 自身的 20s 优雅关停预算。
+# 放在写报告之前，报告才带得上本次收尾的真实结果。
+stop_harness
+
 # ---------------------------------------------------------------------------
 # 4. 汇总报告
 # ---------------------------------------------------------------------------
@@ -539,8 +683,8 @@ fi
 
 stats_before="$temp_dir/stats.before.json"
 stats_after="$temp_dir/stats.after.json"
-upstream_before="$(stats_field "$stats_before" getsTotal)"
-upstream_after="$(stats_field "$stats_after" getsTotal)"
+upstream_before="$(stat_number "$stats_before" getsTotal)"
+upstream_after="$(stat_number "$stats_after" getsTotal)"
 stats_paths "$stats_before" "$temp_dir/paths.before"
 stats_paths "$stats_after" "$temp_dir/paths.after"
 if [ ! -f "$temp_dir/paths.before" ]; then : >"$temp_dir/paths.before"; fi
@@ -553,26 +697,46 @@ fetch_lines="$(awk '
       if (delta != 0) printf "        {\"path\": \"%s\", \"fetches\": %d},\n", $1, delta
     }
   ' "$temp_dir/paths.before" "$temp_dir/paths.after")"
+# JSON 数组的收尾逗号：awk 逐行拼装时只能每行都带逗号，最后一行由 sed 去掉。
+fetch_lines="$(printf '%s\n' "$fetch_lines" | sed '$s/,$//')"
 
 upstream_fetches=null
-if [ -n "$upstream_before" ] && [ -n "$upstream_after" ]; then
+if [ "$upstream_before" != "null" ] && [ "$upstream_after" != "null" ]; then
   upstream_fetches=$((upstream_after - upstream_before))
 fi
 
 # 判定：单飞场景同键 N 并发只应回源一次；冷热 / 聚合场景回源次数应等于键池大小。
-verdict_lines=""
+# 逐行写进 JSONL 文件再拼装：每条判定一行真换行，避免用 printf 拼字面 "\n" 拼出非法 JSON。
+verdict_file="$temp_dir/verdicts.jsonl"
+: >"$verdict_file"
+verdict_failed=0
 if [ "$upstream_fetches" != "null" ]; then
   if [ "$scenario" = "proxy-singleflight" ]; then
     ok=false
     if [ "$upstream_fetches" -eq 1 ]; then ok=true; fi
-    verdict_lines="$verdict_lines        {\"name\": \"同键 N 并发只回源一次\", \"expected\": 1, \"actual\": $upstream_fetches, \"ok\": $ok},\n"
+    if [ "$ok" = false ]; then verdict_failed=1; fi
+    printf '        {"name": "同键 N 并发只回源一次", "expected": 1, "actual": %s, "ok": %s}\n' \
+      "$upstream_fetches" "$ok" >>"$verdict_file"
   fi
   if [ "$scenario" = "proxy-cold-hot" ] || [ "$scenario" = "group-read" ]; then
     ok=false
     if [ "$upstream_fetches" -eq "$pool" ]; then ok=true; fi
-    verdict_lines="$verdict_lines        {\"name\": \"冷键数（= 键池大小）与回源次数一致\", \"expected\": $pool, \"actual\": $upstream_fetches, \"ok\": $ok},\n"
+    if [ "$ok" = false ]; then verdict_failed=1; fi
+    printf '        {"name": "冷键数（= 键池大小）与回源次数一致", "expected": %s, "actual": %s, "ok": %s}\n' \
+      "$pool" "$upstream_fetches" "$ok" >>"$verdict_file"
   fi
 fi
+verdict_lines="$(awk 'BEGIN { first = 1 } { if (!first) printf ",\n"; printf "%s", $0; first = 0 } END { if (!first) printf "\n" }' "$verdict_file")"
+
+# first_in_flight <metrics 文件>：取文件里第一条在途并发样本值；缺失时输出 null。
+first_in_flight() {
+  local value
+  value="$(awk '/^jianartifact_protocol_requests_in_flight /{ print $2; exit }' "$1" 2>/dev/null || true)"
+  case "$value" in
+  "" | *[!0-9.\-]*) printf 'null' ;;
+  *) printf '%s' "$value" ;;
+  esac
+}
 
 # 吞吐与内存：全部取自 k6 结构化结果与 harness 自采读数。
 operations="$(awk '
@@ -587,17 +751,60 @@ transferred_bytes="$(awk '
     inc && /bytes_total"/ { sub(/,/, "", $2); total += $2 }
     END { printf "%d", total + 0 }
   ' "$k6_report_path")"
-base_heap="$(stats_field "$stats_after" baseHeapAllocBytes)"
-peak_heap="$(stats_field "$stats_after" peakHeapAllocBytes)"
+base_heap="$(stat_number "$stats_after" baseHeapAllocBytes)"
+peak_heap="$(stat_number "$stats_after" peakHeapAllocBytes)"
 heap_growth=null
-if [ -n "$base_heap" ] && [ -n "$peak_heap" ]; then
+if [ "$base_heap" != "null" ] && [ "$peak_heap" != "null" ]; then
   heap_growth=$((peak_heap - base_heap))
+fi
+
+# 吞吐分母：测量窗口 = k6 报告里的 window.seconds（sum(iteration_duration)/VUS）。
+# 两脚本同一定义；取不到时退回 k6 全程（wall_clock_seconds）并在报告里标明来源，不静默换口径。
+window_seconds="$(json_get "$k6_report_path" window.seconds)"
+window_source="k6_iteration_duration"
+case "$window_seconds" in
+"" | "null")
+  window_seconds="$wall_clock_seconds"
+  window_source="fallback_wall_clock"
+  ;;
+esac
+if [ "$window_seconds" = "0" ]; then
+  window_seconds="$wall_clock_seconds"
+  window_source="fallback_wall_clock"
+fi
+window_definition="$(json_get "$k6_report_path" window.definition)"
+window_definition="${window_definition//\"/\\\"}"
+if [ -z "$window_definition" ]; then
+  window_definition="测量窗口 = sum(iteration_duration)/VUS；本次 k6 报告未提供该字段，已退回 k6 全程口径"
 fi
 ops_per_sec=null
 mb_per_sec=null
+wall_clock_ops_per_sec=null
+if awk -v s="$window_seconds" 'BEGIN { exit !(s > 0) }'; then
+  ops_per_sec="$(awk -v o="$operations" -v s="$window_seconds" 'BEGIN { printf "%.3f", o / s }')"
+  mb_per_sec="$(awk -v b="$transferred_bytes" -v s="$window_seconds" 'BEGIN { printf "%.3f", b / s / 1048576 }')"
+fi
 if [ "$wall_clock_seconds" -gt 0 ]; then
-  ops_per_sec="$(awk -v o="$operations" -v s="$wall_clock_seconds" 'BEGIN { printf "%.3f", o / s }')"
-  mb_per_sec="$(awk -v b="$transferred_bytes" -v s="$wall_clock_seconds" 'BEGIN { printf "%.3f", b / s / 1048576 }')"
+  wall_clock_ops_per_sec="$(awk -v o="$operations" -v s="$wall_clock_seconds" 'BEGIN { printf "%.3f", o / s }')"
+fi
+
+# 预热口径取自 k6 报告（按场景取真值：单飞不预热、proxy / group 只预热 hosted 成员）。
+warmup_performed="$(json_get "$k6_report_path" warmup.performed)"
+warmup_excluded="$(json_get "$k6_report_path" warmup.excluded)"
+warmup_detail="$(json_get "$k6_report_path" warmup.detail)"
+warmup_detail="${warmup_detail//\"/\\\"}"
+case "$warmup_performed" in "" | "null") warmup_performed=null ;; esac
+case "$warmup_excluded" in "" | "null") warmup_excluded=null ;; esac
+
+# 退出码语义（两脚本一致，见 docs/OPERATIONS.md §8.3）：
+# 0 成功；1 k6 自身失败；2 参数 / 环境错误；3 装置启动失败；4 判定不通过；5 报告自检失败。
+# 判定不通过 = 错误率 > 0 或存在 ok=false 的判定（退出码仍可信，报告照常写出）。
+error_rate="$(json_number "$k6_report_path" rates.errors)"
+wrapper_exit="$exit_code"
+if [ "$wrapper_exit" -eq 0 ]; then
+  if [ "$verdict_failed" -ne 0 ] || { [ "$error_rate" != "null" ] && awk -v r="$error_rate" 'BEGIN { exit !(r > 0) }'; }; then
+    wrapper_exit=4
+  fi
 fi
 
 latency_block="$(json_section "$k6_report_path" metrics)"
@@ -606,6 +813,12 @@ reference_block="$(json_section "$k6_report_path" reference)"
 latency_lines="$(printf '%s' "$latency_block" | sed '$s/,$//')"
 decisions_lines="$(printf '%s' "$decisions_block" | sed '$s/,$//')"
 reference_lines="$(printf '%s' "$reference_block" | sed '$s/,$//')"
+# 段缺失时给合法兜底：报告必须始终是合法 JSON。
+if [ -z "$latency_lines" ]; then latency_lines="{}"; fi
+if [ -z "$decisions_lines" ]; then decisions_lines="[]"; fi
+if [ -z "$reference_lines" ]; then reference_lines="[]"; fi
+# harness stderr 尾部进报告前先脱敏（去掉本机绝对路径）。
+harness_err_tail="$(scrub_paths "$(tail -3 "$harness_err" 2>/dev/null || true)")"
 
 {
   printf '{\n'
@@ -616,52 +829,66 @@ reference_lines="$(printf '%s' "$reference_block" | sed '$s/,$//')"
   printf '  "wrapperStartedAt": "%s",\n' "$wrapper_started_at"
   printf '  "wallClockSeconds": %s,\n' "$wall_clock_seconds"
   printf '  "k6ExitCode": %s,\n' "$exit_code"
+  printf '  "exitCode": %s,\n' "$wrapper_exit"
+  printf '  "exitCodeNote": "0 成功；1 k6 失败；2 参数/环境错误；3 装置启动失败；4 判定不通过；5 报告自检失败（自检在本报告写盘后进行，故本字段不含 5）",\n'
   printf '  "coldHot": "%s",\n' "$scenario_cold_hot"
   printf '  "phases": %s,\n' "$scenario_phases"
-  printf '  "parameters": {"vus": %s, "duration": "%s", "pool": %s, "bigBytes": %s, "smallObjects": %s, "smallBytes": %s, "upstreamDelayMillis": %s, "upstreamPayloadBytes": %s, "warmupExcluded": true},\n' \
+  printf '  "parameters": {"vus": %s, "duration": "%s", "pool": %s, "bigBytes": %s, "smallObjects": %s, "smallBytes": %s, "upstreamDelayMillis": %s, "upstreamPayloadBytes": %s, "warmupPerformed": %s, "warmupExcluded": %s, "warmupDetail": "%s"},\n' \
     "$vus" "$duration" "$pool" \
-    "$(stats_field "$stats_after" bigBytes)" \
-    "$(stats_field "$stats_after" smallObjects)" \
-    "$(stats_field "$stats_after" smallBytes)" \
-    "$(stats_field "$stats_after" delayMillis)" \
-    "$(stats_field "$stats_after" payloadBytes)"
+    "$seed_big_bytes" \
+    "$seed_small_objects" \
+    "$seed_small_bytes" \
+    "$(stat_number "$stats_after" delayMillis)" \
+    "$(stat_number "$stats_after" payloadBytes)" \
+    "$warmup_performed" "$warmup_excluded" "$warmup_detail"
   printf '  "environment": {"goVersion": "%s", "goToolchain": "%s", "gomaxprocs": %s, "numCpu": %s, "cpu": {"model": null, "logicalProcessors": %s}, "os": "%s", "k6Version": "%s", "harnessVersion": "loadharness", "harnessRunId": "%s"},\n' \
-    "$(stats_field "$stats_after" goVersion)" \
+    "$(stat_string "$stats_after" goVersion)" \
     "$(printf '%s' "$go_version" | sed 's/"/\\"/g')" \
-    "$(stats_field "$stats_after" gomaxprocs)" \
-    "$(stats_field "$stats_after" numCpu)" \
-    "$(stats_field "$stats_after" numCpu)" \
+    "$(stat_number "$stats_after" gomaxprocs)" \
+    "$(stat_number "$stats_after" numCpu)" \
+    "$(stat_number "$stats_after" numCpu)" \
     "$(uname -srm | sed 's/"/\\"/g')" \
     "$(printf '%s' "$k6_version" | sed 's/"/\\"/g')" \
     "$run_id"
-  printf '  "throughput": {"operations": %s, "operationsPerSec": %s, "transferredBytes": %s, "megabytesPerSec": %s, "windowSeconds": %s, "windowDefinition": "k6 进程运行区间；预热请求不计入延迟与吞吐分子，故吞吐偏低"},\n' \
-    "$operations" "$ops_per_sec" "$transferred_bytes" "$mb_per_sec" "$wall_clock_seconds"
+  printf '  "throughput": {"operations": %s, "operationsPerSec": %s, "transferredBytes": %s, "megabytesPerSec": %s, "windowSeconds": %s, "windowSource": "%s", "windowDefinition": "%s", "wallClockSeconds": %s, "wallClockOperationsPerSec": %s, "wallClockDefinition": "k6 进程运行区间，含进程启动与 setup 预热段，故吞吐偏低；两脚本同一定义"},\n' \
+    "$operations" "$ops_per_sec" "$transferred_bytes" "$mb_per_sec" \
+    "$window_seconds" "$window_source" "$window_definition" \
+    "$wall_clock_seconds" "$wall_clock_ops_per_sec"
   printf '  "latency": %s,\n' "$latency_lines"
-  printf '  "errorRate": %s,\n' "$(json_get "$k6_report_path" rates.errors)"
+  printf '  "errorRate": %s,\n' "$error_rate"
   printf '  "errorRateUnit": "0..1 之间的分数（不是百分比）",\n'
-  printf '  "failureStatus": {"metric": "error_status_code", "count": %s, "min": %s, "max": %s, "note": "失败请求的状态码：count 为失败次数（0 即全部成功），min / max 为失败状态码区间"},\n' \
-    "$(json_get "$k6_report_path" metrics.error_status_code.count)" \
-    "$(json_get "$k6_report_path" metrics.error_status_code.min)" \
-    "$(json_get "$k6_report_path" metrics.error_status_code.max)"
+  # 装置装配差异随报告一起走：这份数字「代表什么」不能只留在脚本注释里（C5）。
+  # 与 apps/server/cmd/loadharness/main.go 的包注释、docs/OPERATIONS.md §8.4 同源维护。
+  printf '  "assemblyNotes": [\n'
+  printf '    "写路径钩子已按生产接齐：发布账号策略（FR-109）、仓库存储配额（FR-41，含提交点复检与早拒计数）、审计（FR-38，含同事务操作审计）",\n'
+  printf '    "未装配：写入冻结（FR-135，未冻结时是空操作）、管理面安全审计、主机名白名单、回源令牌（FR-130）、blob 可写就绪自检",\n'
+  printf '    "未装配仪表盘 RecordProtocol 与 FR-142 下载计量 RecordDownload：二者是内存累计 + 定时落库（非同步写库），对延迟影响很小，但生产每次协议请求会多一次互斥锁 + 计数，故本报告延迟略偏乐观",\n'
+  printf '    "协议路由只挂 Raw（含 Maven 包装）到 /repository 前缀，未挂 npm / OCI / cargo / pypi / goproxy / nuget",\n'
+  printf '    "harness 为 dev-only 进程内装配，数据面走真实 SQLite 与 blob，但仓库 / ACL / 令牌由进程内直接播种"\n'
+  printf '  ],\n'
+  printf '  "failureStatus": {"metric": "error_status_code", "count": %s, "min": %s, "max": %s, "note": "失败请求的状态码：count 为失败次数（0 即全部成功），min / max 为失败状态码区间；无失败样本时 count 为 0 而 min / max 为 null"},\n' \
+    "$(json_number "$k6_report_path" metrics.error_status_code.count)" \
+    "$(json_number "$k6_report_path" metrics.error_status_code.min)" \
+    "$(json_number "$k6_report_path" metrics.error_status_code.max)"
   printf '  "memory": {"baseHeapAllocBytes": %s, "peakHeapAllocBytes": %s, "growthBytes": %s, "sysBytes": %s, "gcCount": %s, "goroutines": %s, "note": "堆峰值由 harness 进程自采（200ms 一次）；增长 = 峰值 - 采样基线（基线取自播种后一次 GC）"},\n' \
-    "${base_heap:-null}" "${peak_heap:-null}" "$heap_growth" \
-    "$(stats_field "$stats_after" sysBytes)" \
-    "$(stats_field "$stats_after" gcCount)" \
-    "$(stats_field "$stats_after" goroutines)"
+    "$base_heap" "$peak_heap" "$heap_growth" \
+    "$(stat_number "$stats_after" sysBytes)" \
+    "$(stat_number "$stats_after" gcCount)" \
+    "$(stat_number "$stats_after" goroutines)"
   printf '  "upstream": {"getsTotalBefore": %s, "getsTotalAfter": %s, "fetches": %s, "fetchesByPath": [\n' \
-    "${upstream_before:-null}" "${upstream_after:-null}" "$upstream_fetches"
-  printf '%s' "$fetch_lines" | sed '$s/,$//'
-  printf '\n  ], "headsTotal": %s},\n' "$(stats_field "$stats_after" headsTotal)"
+    "$upstream_before" "$upstream_after" "$upstream_fetches"
+  printf '%s\n' "$fetch_lines"
+  printf '  ], "headsTotal": %s},\n' "$(stat_number "$stats_after" headsTotal)"
   printf '  "metricsSnapshot": {"samples": %s, "sampleIntervalMillis": 5, "sampleBatchPerRound": %s, "inFlightPeak": %s, "heapBytesPeakSampled": %s,\n' \
     "$sample_count" "$metrics_per_round" "$in_flight_peak" "$heap_peak"
   printf '    "before": {"inFlight": %s, "protocolRequests": [\n' \
-    "$(awk '/^jianartifact_protocol_requests_in_flight /{print $2; exit}' "$metrics_first" 2>/dev/null || echo null)"
+    "$(first_in_flight "$metrics_first")"
   emit_prometheus_records "$metrics_first" records
   printf '      ], "durationSummaries": [\n'
   emit_prometheus_records "$metrics_first" summaries
   printf '      ]},\n'
   printf '    "after": {"inFlight": %s, "protocolRequests": [\n' \
-    "$(awk '/^jianartifact_protocol_requests_in_flight /{print $2; exit}' "$metrics_last" 2>/dev/null || echo null)"
+    "$(first_in_flight "$metrics_last")"
   emit_prometheus_records "$metrics_last" records
   printf '      ], "durationSummaries": [\n'
   emit_prometheus_records "$metrics_last" summaries
@@ -670,15 +897,28 @@ reference_lines="$(printf '%s' "$reference_block" | sed '$s/,$//')"
   printf '      ]},\n'
   printf '    "note": "直方图 _bucket 为累计桶、单位秒；avgMillis 由 _sum/_count 推导"},\n'
   printf '  "verdicts": [\n'
-  printf '%s' "$verdict_lines" | sed '$s/,$//'
-  printf '\n  ],\n'
+  printf '%s\n' "$verdict_lines"
+  printf '  ],\n'
   printf '  "decisions": %s,\n' "$decisions_lines"
   printf '  "reference": %s,\n' "$reference_lines"
-  printf '  "artifacts": {"k6Report": "%s", "reportFile": "%s", "harnessStderrTail": %s}\n' \
+  printf '  "artifacts": {"k6Report": "%s", "reportFile": "%s", "harnessStderrTail": %s,\n' \
     "$(basename "$k6_report_path")" "$(basename "$final_report_path")" \
-    "$(tail -3 "$harness_err" 2>/dev/null | json_lines_array)"
+    "$(printf '%s\n' "$harness_err_tail" | json_lines_array)"
+  printf '    "shutdown": {"requested": %s, "waitedMillis": %s, "budgetMillis": %s, "forced": %s, "note": "先 POST 关停端点，超预算则强杀；限制预算必须大于 harness 自身的 20s 优雅关停预算"}}\n' \
+    "$shutdown_requested" "$shutdown_waited_millis" "$((shutdown_wait_quarters * 250))" "$shutdown_forced"
   printf '}\n'
 } >"$final_report_path"
+
+# 报告自检：写出的文件必须是合法 JSON，否则视为装置缺陷（退出码 5），不把坏报告当证据。
+json_validator="$(pick_json_validator)"
+json_self_check_ok=0
+if [ -n "$json_validator" ]; then
+  if json_check "$json_validator" "$final_report_path"; then
+    json_self_check_ok=1
+  fi
+else
+  echo "提示：未找到可用的 JSON 解析器（依次尝试 jq / python3 / node），本次报告未校验合法性。" >&2
+fi
 
 # ---------------------------------------------------------------------------
 # 5. 控制台摘要（中文）：关键数字与判定
@@ -704,17 +944,29 @@ for metric in $(awk '
     "$(json_get "$k6_report_path" "metrics.$metric.p95")" \
     "$(json_get "$k6_report_path" "metrics.$metric.p99")"
 done
-echo "    吞吐：$ops_per_sec ops/s，$mb_per_sec MB/s（口径 ${wall_clock_seconds}s）"
-echo "    错误率：$(json_get "$k6_report_path" rates.errors)"
+echo "    吞吐：$ops_per_sec ops/s，$mb_per_sec MB/s（测量窗口 ${window_seconds}s，来源 $window_source）"
+echo "    参考口径（k6 全程 ${wall_clock_seconds}s）：$wall_clock_ops_per_sec ops/s"
+echo "    错误率：$error_rate"
 echo "    /metrics 在途并发峰值：$in_flight_peak（采样 $sample_count 次）"
-echo "    堆峰值 ${peak_heap:-未知} 字节，采样基线 ${base_heap:-未知} 字节，增长 $heap_growth 字节"
+echo "    堆峰值 ${peak_heap} 字节，采样基线 ${base_heap} 字节，增长 $heap_growth 字节"
 echo "    桩上游回源次数：$upstream_fetches"
-printf '%b' "$verdict_lines" | while IFS= read -r line; do
+while IFS= read -r line; do
   if [ -n "$line" ]; then echo "    判定：$line"; fi
-done
+done <"$verdict_file"
+echo "    收尾：优雅关停请求=$shutdown_requested，等待 ${shutdown_waited_millis}ms，强杀=$shutdown_forced"
+if [ "$json_self_check_ok" -eq 1 ]; then
+  echo "    JSON 自检通过（$json_validator）：$(basename "$final_report_path")"
+fi
 echo "==> 报告：$final_report_path"
 if [ "$exit_code" -ne 0 ]; then
   echo "k6 退出码 $exit_code：请查看上方 k6 输出。" >&2
 fi
+if [ "$json_self_check_ok" -eq 0 ] && [ -n "$json_validator" ]; then
+  echo "错误：报告不是合法 JSON（自检工具 $json_validator）：$final_report_path" >&2
+  exit 5
+fi
+if [ "$wrapper_exit" -eq 4 ]; then
+  echo "判定不通过（退出码 4）：错误率或 verdicts 未全通过，详见上方摘要与报告。" >&2
+fi
 
-exit "$exit_code"
+exit "$wrapper_exit"

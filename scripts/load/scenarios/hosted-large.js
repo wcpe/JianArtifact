@@ -9,6 +9,7 @@
 // 因此本场景的并发度低于其它场景，属测量装置限制，不是被测上限。
 import { Counter, Rate, Trend } from "k6/metrics";
 import { SharedArray } from "k6/data";
+import { check } from "k6";
 import {
   BIG_BYTES,
   BIG_PATH,
@@ -72,7 +73,13 @@ export default function () {
     return;
   }
   const response = getAsset(HOSTED_REPO, BIG_PATH, { responseType: "binary" });
-  const ok = checkOK(response, "GET 大文件", 200);
+  const statusOK = checkOK(response, "GET 大文件", 200);
+  // 截断的正文同样可能带 200：必须按预置大小核对正文长度，
+  // 否则「下载成功」可能只是拿到一段被截断的字节（也把 k6 侧接收量记账记成假的）。
+  const sizeOK = check(response, {
+    下载正文长度与预置大小一致: (r) => Boolean(r.body && r.body.byteLength === BIG_BYTES),
+  });
+  const ok = statusOK && sizeOK;
   trackResult(errors, errorStatus, response, ok);
   if (ok) {
     downloadLatency.add(response.timings.duration);
@@ -91,8 +98,13 @@ export const handleSummary = handleSummaryFactory({
     warmupRounds: WARMUP,
   },
   metrics: ["error_status_code", "upload_ms", "download_ms"],
-  counters: ["error_status_total", "upload_bytes_total", "download_bytes_total"],
+  counters: ["upload_bytes_total", "download_bytes_total"],
   rates: ["errors"],
+  warmup: {
+    performed: true,
+    excluded: true,
+    detail: "预热在 setup() 内对上传与下载各跑一轮，不进入任何自建指标",
+  },
   notes: [
     "下载以 responseType=binary 消费完整正文并按 byteLength 记账，不用 Content-Length 估算",
     "并发度默认取 2：k6 必须把整份正文读进内存，并发再高会先撞到测量装置自身的内存上限",

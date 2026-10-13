@@ -91,8 +91,13 @@ export const handleSummary = handleSummaryFactory({
     warmupRounds: WARMUP,
   },
   metrics: ["error_status_code", "read_ms", "write_ms"],
-  counters: ["error_status_total", "read_bytes_total", "write_bytes_total"],
+  counters: ["read_bytes_total", "write_bytes_total"],
   rates: ["errors"],
+  warmup: {
+    performed: true,
+    excluded: true,
+    detail: "预热在 setup() 内拉一遍读池与写池的代表路径，不进入任何自建指标",
+  },
   notes: [
     "写路径为覆盖写固定键池（每 VU 各若干键），仓库资产数稳定、不随时间线性增长",
     "读路径每次迭代取预置小文件池中的一件；不设 sleep，闭环打满即该并发度下的上限吞吐",

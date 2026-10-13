@@ -96,8 +96,13 @@ export const handleSummary = handleSummaryFactory({
     expectedUpstreamFetches: POOL,
   },
   metrics: ["error_status_code", "cold_ms", "hot_ms"],
-  counters: ["error_status_total", "cold_iterations", "hot_iterations", "hot_bytes_total"],
+  counters: ["cold_iterations", "hot_iterations", "hot_bytes_total"],
   rates: ["errors"],
+  warmup: {
+    performed: true,
+    excluded: true,
+    detail: "预热只拉 hosted 预置小文件（不触碰 proxy 键池）；预热请求不进入任何自建指标",
+  },
   notes: [
     "冷键数 = 池大小：池内每个键的首次拉取恰好构成一次冷回源，后续重复拉取即热命中",
     "预期回源次数等于池大小；热迭代若产生回源即说明缓存未生效（报告给出桩上游实测计数）",

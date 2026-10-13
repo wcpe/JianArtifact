@@ -75,8 +75,13 @@ export const handleSummary = handleSummaryFactory({
     expectedUpstreamFetches: 1,
   },
   metrics: ["error_status_code", "sf_ms"],
-  counters: ["error_status_total", "sf_requests"],
+  counters: ["sf_requests"],
   rates: ["errors"],
+  warmup: {
+    performed: false,
+    excluded: false,
+    detail: "本场景刻意不预热：预热目标键会把键做热，被测的冷回源条件随之消失",
+  },
   notes: [
     "每个 VU 只发一次请求，全部并发压在同一冷键上；键名含 runId，保证每次运行都是新键",
     "判定条件是 harness 桩上游对该键的 GET 命中数恰为 1（同键 N 并发只回源一次）",
