@@ -241,9 +241,13 @@ func (s *Server) Handler(assets fs.FS) http.Handler {
 	}
 	if s.protocolMetric != nil || s.protocolObserver != nil {
 		r.Use(func(c *gin.Context) {
-			// 在途并发只在进入处理链前判定一次协议路径：响应阶段可能改写 URL.Path
-			// （静态回退会把路径改写为 /），成对计数不能依赖前后两次判定一致。
-			observed := s.protocolObserver != nil && s.isProtocolPath(c.Request.URL.Path)
+			// 协议路径判定只在进入时做一次，下面三处（在途 +1、观察、请求计数）共用同一结果：
+			// 响应阶段可能改写 URL.Path（静态回退会把路径改成 "/"），若在 c.Next() 之后重判，
+			// 同一次请求会出现「在途按协议路径计过数、请求计数与观察却按改写后的路径不算」
+			// 这类前后不一致，违反文档承诺的「延迟直方图 / 在途并发与请求计数只覆盖协议路径、
+			// 同口径」。
+			isProtocol := s.isProtocolPath(c.Request.URL.Path)
+			observed := s.protocolObserver != nil && isProtocol
 			if observed {
 				s.protocolObserver.ProtocolInFlightStart()
 				// 成对释放必须走 defer：gin.Recovery 在最外层，业务侧 panic 会直接穿透本中间件，
@@ -254,11 +258,14 @@ func (s *Server) Handler(assets fs.FS) http.Handler {
 			c.Next()
 			if observed {
 				// 端到端口径：自全局中间件链入口（auditctx 计时起点）到此处响应已写出。
-				// 观察值先于在途释放记录（defer 在中间件返回时才执行），抓取不会看到
-				// 「在途已归零但本次请求尚未计入」的空档。
+				// 本请求的先后关系是：进入时在途 +1 → 此处记录观察值 → 中间件返回时 defer 释放在途，
+				// 即「先记观察值、后释放在途」。
+				// 如实说明：抓取渲染是先取直方图快照、后读在途值，所以抓取仍可能看到
+				// 「在途已归零而本次请求尚未计入快照」的瞬间——该窗口只是从请求路径挪到了抓取路径，
+				// 没有被消除，不得据此承诺两族在单次抓取内严格一致。
 				s.protocolObserver.ObserveProtocolDuration(c.Request.Method, c.Writer.Status(), auditctx.Elapsed(c))
 			}
-			if s.protocolMetric != nil && s.isProtocolPath(c.Request.URL.Path) {
+			if s.protocolMetric != nil && isProtocol {
 				s.protocolMetric(c)
 			}
 		})

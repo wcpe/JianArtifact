@@ -443,6 +443,56 @@ func durationSuffixPrefix(suffix, method, status string) string {
 	return `jianartifact_protocol_request_duration_seconds` + suffix + `{method="` + method + `",status="` + status + `"}`
 }
 
+// TestProtocolDurationBucketsInvariants 是桶表的兜底守卫：桶表是**唯一数据源**，
+// 计数切片长度、逐桶判定与 +Inf 桶下标都由它推导，任何一项改错都必须在本用例暴露，
+// 而不是留到线上热路径变成越界 panic 或静默错口径。
+// **调整桶边界即改口径，必须先改规格，再同步本表与本用例的期望值。**
+func TestProtocolDurationBucketsInvariants(t *testing.T) {
+	// 与规格 §2 的固定边界逐项一致（规格是口径真源）。
+	specBounds := []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+	if len(protocolDurationBuckets) != len(specBounds) {
+		t.Fatalf("桶数量应为 %d，实际 %d", len(specBounds), len(protocolDurationBuckets))
+	}
+	for i, want := range specBounds {
+		if got := protocolDurationBuckets[i].upper; got != want {
+			t.Fatalf("第 %d 桶上界应为 %v，实际 %v", i, want, got)
+		}
+	}
+	// 上界必须严格递增：否则累计桶的顺序与 le 语义会自相矛盾。
+	for i, bucket := range protocolDurationBuckets {
+		if bucket.upper <= 0 {
+			t.Fatalf("第 %d 桶上界必须为正，实际 %v", i, bucket.upper)
+		}
+		if i > 0 && bucket.upper <= protocolDurationBuckets[i-1].upper {
+			t.Fatalf("第 %d 桶上界必须严格递增：%v 不大于 %v", i, bucket.upper, protocolDurationBuckets[i-1].upper)
+		}
+	}
+	// le 文本必须与同一个结构体里的上界逐项对应——这是「同源」之外唯一还需要对齐的一维。
+	for i, bucket := range protocolDurationBuckets {
+		if want := strconv.FormatFloat(bucket.upper, 'g', -1, 64); bucket.le != want {
+			t.Fatalf("第 %d 桶 le=%q 与上界 %v 不一致（应为 %q）", i, bucket.le, bucket.upper, want)
+		}
+	}
+	// +Inf 桶的 le 是常量且 +Inf 无有限上界，故不在表内。
+	if protocolDurationInfLE != "+Inf" {
+		t.Fatalf("+Inf 桶 le 应为 %q，实际 %q", "+Inf", protocolDurationInfLE)
+	}
+	// 分配长度与 total() 的取值下标必须落在切片的合法范围内：
+	// 直接观察一次，确认切片长度与「末位即 +Inf 桶」这一约定一致（旧的双数组写法就错在这里）。
+	reg := New()
+	reg.ObserveProtocolDuration("GET", 200, time.Millisecond)
+	hist, ok := reg.durations[durationKey{method: "GET", status: "200"}]
+	if !ok {
+		t.Fatal("观察后应存在 GET/200 的直方图")
+	}
+	if len(hist.buckets) != protocolDurationBucketCount() {
+		t.Fatalf("计数切片长度应为 %d，实际 %d", protocolDurationBucketCount(), len(hist.buckets))
+	}
+	if got := hist.total(); got != 1 {
+		t.Fatalf("+Inf 桶（末位）应等于观察总次数 1，实际 %d", got)
+	}
+}
+
 // TestProtocolDurationHistogramBuckets 桶是累计计数：命中某上界即同时计入其后的所有桶与 +Inf 桶；
 // 上界含等号（观察值正好等于 0.005 秒时计入 le="0.005" 桶）；_count 等于观察次数、_sum 等于总秒数。
 func TestProtocolDurationHistogramBuckets(t *testing.T) {
@@ -479,6 +529,33 @@ func TestProtocolDurationHistogramBuckets(t *testing.T) {
 	}
 	if got := sampleValue(t, out, durationBucketPrefix("0.005", "GET", "404")); got != 1 {
 		t.Fatalf("status=404 的 0.005 桶期望 1，实际 %v：\n%s", got, out)
+	}
+}
+
+// TestProtocolDurationHistogramClampsNegativeObservation 时钟回拨等异常输入的负值观察值按 0 计：
+// _sum 不得被扣减，观察仍照常计入各级桶（累计语义：0 不大于所有有限上界，故每个有限桶与 +Inf 桶各 +1）。
+func TestProtocolDurationHistogramClampsNegativeObservation(t *testing.T) {
+	reg, exp := newTestExposition(nil)
+	reg.ObserveProtocolDuration("GET", 200, -time.Millisecond)
+	out := render(t, exp)
+
+	if got := sampleValue(t, out, durationSuffixPrefix("_sum", "GET", "200")); got != 0 {
+		t.Fatalf("负值观察不得扣减 _sum，期望 0，实际 %v：\n%s", got, out)
+	}
+	if got := sampleValue(t, out, durationSuffixPrefix("_count", "GET", "200")); got != 1 {
+		t.Fatalf("负值观察仍应计入 _count，期望 1，实际 %v：\n%s", got, out)
+	}
+	// 钳零后 0 秒落在最小桶，且按累计语义同时计入 +Inf 桶。
+	for _, le := range []string{"0.005", protocolDurationInfLE} {
+		if got := sampleValue(t, out, durationBucketPrefix(le, "GET", "200")); got != 1 {
+			t.Fatalf("桶 le=%s 期望 1，实际 %v：\n%s", le, got, out)
+		}
+	}
+	// 其余有限桶同样 +1：0 不大于任何有限上界，累计语义下每个桶都要命中（跑遍桶表，不只看首尾）。
+	for _, bucket := range protocolDurationBuckets[1:] {
+		if got := sampleValue(t, out, durationBucketPrefix(bucket.le, "GET", "200")); got != 1 {
+			t.Fatalf("桶 le=%s 期望 1，实际 %v：\n%s", bucket.le, got, out)
+		}
 	}
 }
 

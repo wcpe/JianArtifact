@@ -216,13 +216,24 @@ func TestElapsed(t *testing.T) {
 	if got := Elapsed(c); got != 0 {
 		t.Fatalf("无起点应返回 0，got=%s", got)
 	}
+	// 起点在未来（时钟回拨 / 进程间时间跳变）时按 0 计：不得把负值当耗时透出。
+	c.Set(StartKey, time.Now().Add(time.Hour))
+	if got := Elapsed(c); got != 0 {
+		t.Fatalf("起点在未来时 Elapsed 应返回 0，got=%s", got)
+	}
+	if got := DurationMs(c); got != 0 {
+		t.Fatalf("起点在未来时 DurationMs 应返回 0，got=%d", got)
+	}
 	// 与 DurationMs 同起点、同口径；精度到毫秒以下（延迟直方图需要亚毫秒取值）。
 	c.Set(StartKey, time.Now().Add(-3*time.Millisecond))
 	got := Elapsed(c)
 	if got < 2*time.Millisecond {
 		t.Fatalf("耗时应 ≥2ms，got=%s", got)
 	}
-	if DurationMs(c) != got.Milliseconds() {
-		t.Fatalf("Elapsed 与 DurationMs 口径应一致：%s 对 %dms", got, DurationMs(c))
+	// 两次读取是两个独立时刻的时钟读数，不可能严格相等：DurationMs 内部会再取一次当前时间，
+	// 毫秒截断的边界（如 3.999ms → 4ms）会让差值在负载下偶发为 1，故只要求口径一致到 1ms 以内。
+	// 直接断言相等会让本用例在压力环境下随机失败（假红），而不是真的口径漂移。
+	if diff := DurationMs(c) - got.Milliseconds(); diff < 0 || diff > 1 {
+		t.Fatalf("Elapsed 与 DurationMs 口径应一致（差值只允许 0 或 1 毫秒）：%s 对 %dms", got, DurationMs(c))
 	}
 }

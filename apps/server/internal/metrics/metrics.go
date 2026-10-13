@@ -5,7 +5,7 @@
 //   - 标签基数受控：未知方法与异常状态码归 other，缓存结果只取三个已知值；
 //   - 抓取路径不查询数据库、不访问网络，全部为进程内数据。
 //
-// 0.12.0 补强见 docs/specs/0.12.0-protocol-latency-and-in-flight-metrics.md：
+// 0.12.0 补强见 docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md：
 // 追加协议请求端到端延迟直方图与在途并发仪表，既有指标族名称 / 标签零变化。
 package metrics
 
@@ -59,16 +59,43 @@ const (
 	negativeCacheMetric = metricPrefix + "negative_cache_entries"
 )
 
-// protocolDurationBucketBounds 是延迟直方图的固定桶上界（秒），与
-// docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md §2 一一对应。
-// **桶边界即口径：调整桶必须先改规格**，并同步 protocolDurationBucketLE 与本文件测试。
-var protocolDurationBucketBounds = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
-
-// protocolDurationBucketLE 是各桶 le 标签的常量字面量：与上界逐项对应，并隐含 +Inf 桶居末。
-// 用常量而非浮点格式化，保证暴露文本逐字稳定（含 +Inf 这类无法格式化的取值）。
-var protocolDurationBucketLE = []string{
-	"0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10", "+Inf",
+// protocolDurationBucket 是延迟直方图的一个桶：upper 是判定上界（秒），le 是其暴露文本。
+type protocolDurationBucket struct {
+	upper float64
+	le    string
 }
+
+// protocolDurationBuckets 是延迟直方图的固定桶，与
+// docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md §2 一一对应。
+// **桶边界即口径：调整桶必须先改规格**，并同步本表与测试。
+//
+// 上界与 le 文本同源同序放在一张表里：计数切片的长度、逐桶判定与 +Inf 桶下标全部由本表推导
+// （见 protocolDurationBucketCount），不存在两份手工数组走偏而在热路径越界 panic
+// 或静默错口径的可能。
+//
+// le 保留字面量而不由 upper 现场格式化：暴露文本必须逐字稳定（FormatFloat 对部分取值会给出
+// 指数写法），le 与 upper 的对应关系由 TestProtocolDurationBucketsInvariants 兜底。
+var protocolDurationBuckets = []protocolDurationBucket{
+	{upper: 0.005, le: "0.005"},
+	{upper: 0.01, le: "0.01"},
+	{upper: 0.025, le: "0.025"},
+	{upper: 0.05, le: "0.05"},
+	{upper: 0.1, le: "0.1"},
+	{upper: 0.25, le: "0.25"},
+	{upper: 0.5, le: "0.5"},
+	{upper: 1, le: "1"},
+	{upper: 2.5, le: "2.5"},
+	{upper: 5, le: "5"},
+	{upper: 10, le: "10"},
+}
+
+// protocolDurationInfLE 是 +Inf 桶的 le 文本。+Inf 没有有限上界、不参与上界判定，
+// 故不进上表：它每次观察固定加一，位置恒为末位（下标 len(protocolDurationBuckets)）。
+const protocolDurationInfLE = "+Inf"
+
+// protocolDurationBucketCount 是**含 +Inf 桶在内**的桶总数，也是每个标签组合累计计数切片
+// （durationHistogram.buckets）的固定长度：桶表是唯一来源，长度永远对得上。
+func protocolDurationBucketCount() int { return len(protocolDurationBuckets) + 1 }
 
 // 发布拒绝原因（FR-41）是**闭集枚举**：v1 只有 quota 一个取值。
 // 该集合与 docs/specs/0.11.0-prometheus-metrics.md 的 reason 标签取值一一对应：
@@ -143,7 +170,7 @@ type protocolKey struct {
 
 // durationKey 是协议请求延迟直方图的标签组合（值均已归一化）。
 // 与 protocolKey 的区别是**不含 cache_result 维度**：缓存结果会把标签基数再乘三，
-// 待实测后再评估（见 docs/specs/0.12.0-protocol-latency-and-in-flight-metrics.md §2 范围外）。
+// 待实测后再评估（见 docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md §2 范围外）。
 type durationKey struct {
 	method string
 	status string
@@ -151,7 +178,7 @@ type durationKey struct {
 
 // durationHistogram 是单个标签组合的累计：各桶计数（末位为 +Inf 桶）+ 观察值总和（秒）。
 type durationHistogram struct {
-	// buckets 是**累计**计数（Prometheus 直方图语义），长度恒为 len(protocolDurationBucketLE)。
+	// buckets 是**累计**计数（Prometheus 直方图语义），长度恒为 protocolDurationBucketCount()。
 	buckets []uint64
 	// sum 是观察值总和（秒）。
 	sum float64
@@ -159,7 +186,8 @@ type durationHistogram struct {
 
 // total 返回观察总次数；由直方图定义，它恒等于 +Inf 桶的累计值（不再单独存一份，避免两份状态走偏）。
 func (h durationHistogram) total() uint64 {
-	return h.buckets[len(protocolDurationBucketBounds)]
+	// 末位下标即 +Inf 桶，与分配用的 protocolDurationBucketCount() 同源（同取 len(protocolDurationBuckets)）。
+	return h.buckets[len(protocolDurationBuckets)]
 }
 
 // Registry 累计进程内计数器；并发安全。
@@ -214,15 +242,16 @@ func (r *Registry) ObserveProtocolDuration(method string, status int, elapsed ti
 	defer r.mu.Unlock()
 	hist := r.durations[key]
 	if hist.buckets == nil {
-		hist.buckets = make([]uint64, len(protocolDurationBucketLE))
+		hist.buckets = make([]uint64, protocolDurationBucketCount())
 	}
 	// 累计桶：le 含等号，命中某上界即同时计入其后的所有桶，+Inf 桶每轮固定加一。
-	for i, bound := range protocolDurationBucketBounds {
-		if seconds <= bound {
+	for i, bucket := range protocolDurationBuckets {
+		if seconds <= bucket.upper {
 			hist.buckets[i]++
 		}
 	}
-	hist.buckets[len(protocolDurationBucketBounds)]++
+	// +Inf 桶恒为末位，下标即有限上界的个数。
+	hist.buckets[len(protocolDurationBuckets)]++
 	hist.sum += seconds
 	r.durations[key] = hist
 }
@@ -590,32 +619,44 @@ func (e *Exposition) protocolDurationFamily() family {
 	for key, hist := range e.registry.durationSnapshot() {
 		// 分组键只含 method / status：_bucket（带 le）与 _sum / _count（不带 le）要排在一起。
 		group := labelsKey([]labelPair{{name: "method", value: key.method}, {name: "status", value: key.status}})
-		for i, le := range protocolDurationBucketLE {
+		base := []labelPair{{name: "method", value: key.method}, {name: "status", value: key.status}}
+		for i, bucket := range protocolDurationBuckets {
 			f.samples = append(f.samples, sample{
 				suffix: "_bucket",
 				group:  group,
 				order:  i,
 				labels: []labelPair{
-					{name: "le", value: le},
+					{name: "le", value: bucket.le},
 					{name: "method", value: key.method},
 					{name: "status", value: key.status},
 				},
 				value: strconv.FormatUint(hist.buckets[i], 10),
 			})
 		}
-		base := []labelPair{{name: "method", value: key.method}, {name: "status", value: key.status}}
+		// +Inf 桶：le 为常量文本，恒居末位（下标 len(protocolDurationBuckets)），_sum / _count 紧随其后。
+		f.samples = append(f.samples, sample{
+			suffix: "_bucket",
+			group:  group,
+			order:  len(protocolDurationBuckets),
+			labels: []labelPair{
+				{name: "le", value: protocolDurationInfLE},
+				{name: "method", value: key.method},
+				{name: "status", value: key.status},
+			},
+			value: strconv.FormatUint(hist.buckets[len(protocolDurationBuckets)], 10),
+		})
 		f.samples = append(f.samples,
 			sample{
 				suffix: "_sum",
 				group:  group,
-				order:  len(protocolDurationBucketLE),
+				order:  protocolDurationBucketCount(),
 				labels: base,
 				value:  strconv.FormatFloat(hist.sum, 'g', -1, 64),
 			},
 			sample{
 				suffix: "_count",
 				group:  group,
-				order:  len(protocolDurationBucketLE) + 1,
+				order:  protocolDurationBucketCount() + 1,
 				labels: base,
 				value:  strconv.FormatUint(hist.total(), 10),
 			},
