@@ -32,6 +32,14 @@ tasks:
     cmds:
       - go test -race -count=1 {{.PKG}}
 
+  bench:
+    desc: 核心路径基准（-benchmem，输出 ns/op 与 allocs/op；runbook 见 docs/CONTRIBUTING.md「性能基准（bench）」）
+    # 基准刻意不加 -race：竞态插桩会把耗时与分配放大数倍、结果失去可比性，而基准也不进质量门禁；
+    # 并发正确性由 `task test` 的 -race 用例覆盖，两者职责分离。
+    # 追加参数用 `--` 透传（如按名过滤 / 多轮采样）：task bench -- -bench 'StoreOpen' -count=5
+    cmds:
+      - go test -run '^$' -bench . -benchmem {{.CLI_ARGS}} {{.PKG}}
+
   vuln:
     desc: 依赖漏洞扫描
     cmds:
