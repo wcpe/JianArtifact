@@ -593,15 +593,17 @@ var credentialHeaderPattern = regexp.MustCompile(
 
 // credentialLikePattern 匹配错误文本里「键: 值」形式的凭据字段。
 //
-// 覆盖本系统会出现的几种写法：YAML 的 `password: xxx`、JSON 的 `"password":"xxx"`。
-// 值的匹配刻意写得宽松（带引号整体、或到下一个分隔符为止），并在替换时把
-// 整个「键 + 值」压成「键: ***」。
+// 覆盖本系统会出现的几种写法：YAML 的 `password: xxx`、JSON 的 `"password":"xxx"`，
+// 以及常见的下划线参数名（access_token / api_key / refresh_token 等）。
+// 注意不能只写 `\btoken\b`：下划线属于单词字符，`access_token=` 里 token 前面是 `_`，
+// 单词边界不成立，那些值会原样漏进日志。故参数名用 `\w*` 前缀匹配。
 var credentialLikePattern = regexp.MustCompile(
-	`(?i)("?)\b(password|passwd|pwd|secret|token|uuid|pbk|auth)\b("?)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)`,
+	`(?i)("?)\b(\w*(?:password|passwd|pwd|secret|token|key|signature|sig|uuid|pbk|auth)\w*)("?)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s&,;}\]]+)`,
 )
 
-// urlUserinfoPattern 匹配 URL 里的 user:pass@ 段。
-var urlUserinfoPattern = regexp.MustCompile(`://[^/\s@:]+:[^/\s@]+@`)
+// urlUserinfoPattern 匹配 URL 里的 userinfo 段。
+// 口令部分必须可选：`https://<token>@host` 这类只有令牌没有冒号的写法同样要遮蔽。
+var urlUserinfoPattern = regexp.MustCompile(`://[^/\s@:]+(?::[^/\s@]+)?@`)
 
 // redactErrorForLog 在错误文本进入日志或响应前抹掉疑似凭据。
 //
@@ -741,8 +743,9 @@ func (h *Handlers) toRepo(r *repository.Repository, stats *domain.RepoStats) Rep
 	out := toAPIRepository(r, stats)
 	out.ConnectionStatus = h.connectionStatus(r)
 	if out.OutboundProxyId != nil && *out.OutboundProxyId > 0 && h.outboundProxies != nil {
-		if view, err := h.outboundProxies.Get(*out.OutboundProxyId); err == nil && view != nil {
-			name := view.Name
+		// 用 NameByID 而不是 Get：Get 会扫描整张 repository 表统计绑定仓库，
+		// 而这里只要一个名称（Create/Update/Rename/SetOnline 都会走到这里）。
+		if name, ok := h.outboundProxies.NameByID(*out.OutboundProxyId); ok {
 			out.OutboundProxyName = &name
 		}
 	}

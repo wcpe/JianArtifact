@@ -228,11 +228,44 @@ func withNegativeCacheBypass(c *gin.Context, authenticated bool) {
 	if !authenticated {
 		return
 	}
-	cc := strings.ToLower(c.GetHeader("Cache-Control"))
-	pragma := strings.ToLower(c.GetHeader("Pragma"))
-	if strings.Contains(cc, "no-cache") || strings.Contains(cc, "max-age=0") || strings.Contains(pragma, "no-cache") {
+	if clientRequestsRevalidation(c.GetHeader("Cache-Control"), c.GetHeader("Pragma")) {
 		c.Request = c.Request.WithContext(domain.WithBypassNegativeCache(c.Request.Context()))
 	}
+}
+
+// clientRequestsRevalidation 判定客户端是否要求绕过缓存重新验证。
+//
+// 按逗号拆分后逐条比较指令，而不是对整串做子串包含：
+// 子串判断会把 `max-age=060`（RFC 9111 的 delta-seconds 允许前导 0，实际 60 秒）、
+// `s-maxage=0`、`max-age=00` 都误判成强刷信号，让这些客户端每次读都跳过负缓存回源，
+// 对 proxy/group 就是一次多余的上级探测。
+func clientRequestsRevalidation(cacheControl, pragma string) bool {
+	if hasDirective(pragma, "no-cache", "") {
+		return true
+	}
+	return hasDirective(cacheControl, "no-cache", "") || hasDirective(cacheControl, "max-age", "0")
+}
+
+// hasDirective 在逗号分隔的指令列表里查找指定指令；wantValue 非空时还要求值完全相等。
+// 指令名与值都按大小写不敏感比较（HTTP 头字段值不区分大小写）。
+func hasDirective(header, name, wantValue string) bool {
+	for _, part := range strings.Split(strings.ToLower(header), ",") {
+		directive := strings.TrimSpace(part)
+		if directive == "" {
+			continue
+		}
+		key, value, hasValue := strings.Cut(directive, "=")
+		if strings.TrimSpace(key) != name {
+			continue
+		}
+		if wantValue == "" {
+			return true
+		}
+		if hasValue && strings.Trim(strings.TrimSpace(value), `"`) == wantValue {
+			return true
+		}
+	}
+	return false
 }
 
 // markCacheResult 读取本次请求的缓存来源，仅当请求命中代理仓库且来源可判定（hit/miss）时写入上下文键。

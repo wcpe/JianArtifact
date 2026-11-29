@@ -35,8 +35,21 @@ import {
 } from "../../api/endpoints";
 import type { OutboundProxy, OutboundProxyKind, TestOutboundProxyResult } from "../../api/types";
 import { OpsSection } from "../ops/OpsKit";
-import { useAsync } from "../../hooks/useAsync";
+import { invalidateAsyncCache, useAsync } from "../../hooks/useAsync";
 import { confirmDanger, notifyError, notifySuccess } from "../../lib/feedback";
+
+// OUTBOUND_PROXY_CACHE_PREFIX 是仓库页面读取代理列表的缓存键前缀。
+// RepositoriesPage 用 `repositories:outbound-proxies:${user?.id}`、
+// RepositoryDetailPage 用 `repositories:outbound-proxies`，以该前缀可同时覆盖两处。
+const OUTBOUND_PROXY_CACHE_PREFIX = "repositories:outbound-proxies";
+
+// invalidateOutboundProxyCaches 在代理池变更后失效仓库页面的代理列表缓存。
+//
+// 不失效的话，新增后 60s 内仓库配置页的下拉仍是旧列表（新建的代理选不到）；
+// 删除/停用后同理，已删除或已停用的代理仍可被选中，保存时才吃 400。
+function invalidateOutboundProxyCaches(): void {
+  invalidateAsyncCache(OUTBOUND_PROXY_CACHE_PREFIX);
+}
 
 const KIND_COLOR: Record<OutboundProxyKind, string> = {
   http: "blue",
@@ -135,6 +148,7 @@ export function OutboundProxiesSection() {
       .then(() => {
         notifySuccess(editing ? t("outboundProxies.updated") : t("outboundProxies.created"));
         setModalOpen(false);
+        invalidateOutboundProxyCaches();
         state.reload();
       })
       .catch(notifyError)
@@ -151,6 +165,7 @@ export function OutboundProxiesSection() {
         deleteOutboundProxy(proxy.id)
           .then(() => {
             notifySuccess(t("outboundProxies.deleted"));
+            invalidateOutboundProxyCaches();
             state.reload();
           })
           .catch(notifyError);
@@ -194,6 +209,12 @@ export function OutboundProxiesSection() {
         </Button>
       }
       testId="outbound-proxies-section"
+      // flexShrink: 0 不能省：SettingsPage 的内容容器是定高可滚动 flex 列
+      // （flex:1; minHeight:0; overflowY:auto），flex 子项默认 flex-shrink:1，
+      // 而 Card 自身 overflow:hidden。本区块高度随代理条数增长，一旦整页超出视口
+      // 就会被压扁成一行多高，表格后半部分既不可见也点不到。
+      // 这是 SettingsPage 运行期策略分区已经踩过并记录过的坑。
+      style={{ flexShrink: 0 }}
     >
       <Stack gap="sm">
         <Text size="xs" c="dimmed">

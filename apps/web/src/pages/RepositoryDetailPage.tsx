@@ -439,7 +439,7 @@ function ConfigTab({
       // cacheKey 必须随「是否真的取数」变化：useAsync 的同键在途去重会复用同一个 Promise，
       // 而这里非 proxy 仓库返回 null 占位。若键固定，hosted/group 的 null Promise 尚在途时
       // 切到 proxy 仓库，proxy 的那次取数会被去重成 null，下拉静默只剩「直连」。
-      // 这也满足 useAsync 的「同键必须同语义」约束。
+      // 键名与 RepositoriesPage 保持同一前缀，便于设置页变更后按前缀统一失效。
       cacheKey: repo?.type === "proxy" ? "repositories:outbound-proxies" : undefined,
     },
   );
@@ -572,6 +572,9 @@ function ConfigTab({
         : negCacheMode === "disable"
           ? 0
           : (parsedNegCacheCustom ?? 60);
+    // 出站代理绑定：只有用户真的改了下拉才提交（见下方字段构造处的说明）。
+    const originalProxyId = repo?.outboundProxyId ? String(repo.outboundProxyId) : "0";
+    const outboundProxyIdChanged = repo?.type === "proxy" && outboundProxyId !== originalProxyId;
     const patch: {
       visibility: RepoVisibility;
       description: string;
@@ -596,7 +599,12 @@ function ConfigTab({
       ...(repo?.type === "proxy"
         ? {
             cacheRetentionDays: cacheRetentionValue ?? 0,
-            outboundProxyId: Number(outboundProxyId) || 0,
+            // 仅在真正变化时才提交该字段：后端 validateConfig 对 OutboundProxyID > 0
+            // 会调 Exists 校验，而 Exists 对已停用的代理直接返回 ErrValidation。
+            // 若原绑定的代理事后在设置页被停用，无条件提交会让管理员改描述、改保留天数
+            // 甚至不做改动直接保存都收到 400，等于该仓库配置被锁死——只能切成「直连」
+            // 才能保存，而那会实际改变回源走向。
+            ...(outboundProxyIdChanged ? { outboundProxyId: Number(outboundProxyId) || 0 } : {}),
             negativeCacheTtlSeconds: negCacheTtlPatch,
           }
         : {}),

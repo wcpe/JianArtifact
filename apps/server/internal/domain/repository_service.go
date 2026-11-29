@@ -53,6 +53,10 @@ type RepositoryService struct {
 	outboundProxyExists func(int64) (bool, error)
 	// negCacheInvalidator 在仓库配置更新或重新上线时级联失效本仓及父级 group 的 404 负缓存。
 	negCacheInvalidator func(int64)
+	// groupGraphInvalidator 在仓库增删改（成员/别名/类型）后丢弃父 group 图缓存。
+	// 与 negCacheInvalidator 分开：后者按 ID 定向失效负缓存条目，前者只清结构快照，
+	// 两者触发点不同（创建/删除/重命名不涉及负缓存条目，但都会改变成员图）。
+	groupGraphInvalidator func()
 }
 
 // NewRepositoryService 构造 RepositoryService。settings 与 users 供匿名判定
@@ -71,6 +75,18 @@ func (s *RepositoryService) SetOutboundProxyValidator(fn func(int64) (bool, erro
 // SetNegativeCacheInvalidator 注入仓库负缓存级联失效回调（配置变更/重新上线时触发）。
 func (s *RepositoryService) SetNegativeCacheInvalidator(fn func(int64)) {
 	s.negCacheInvalidator = fn
+}
+
+// SetGroupGraphInvalidator 注入父 group 图缓存失效回调（仓库增删改、成员/别名变化时触发）。
+func (s *RepositoryService) SetGroupGraphInvalidator(fn func()) {
+	s.groupGraphInvalidator = fn
+}
+
+// invalidateGroupGraph 在仓库结构变化后通知图缓存失效；未注入时为无操作。
+func (s *RepositoryService) invalidateGroupGraph() {
+	if s != nil && s.groupGraphInvalidator != nil {
+		s.groupGraphInvalidator()
+	}
 }
 
 // SetSearchTimeout 注入检索语句的预算上限（覆盖范围见 searchContext）。
@@ -394,6 +410,8 @@ func (s *RepositoryService) Create(name, format, typ, visibility, description st
 		Name: name, Format: repo.Format, Type: repo.Type,
 		Visibility: repo.Visibility, Description: repo.Description, Config: repo.Config,
 	})
+	// 新仓库可能被后续创建的 group 引用；旧图不含它，必须重建。
+	s.invalidateGroupGraph()
 	return repo, nil
 }
 
@@ -438,6 +456,8 @@ func (s *RepositoryService) Update(name, visibility string, description *string,
 		if s.negCacheInvalidator != nil {
 			s.negCacheInvalidator(repo.ID)
 		}
+		// 配置可能改了 members，父 group 图的边随之变化。
+		s.invalidateGroupGraph()
 	}
 	if description != nil {
 		if err := s.repos.UpdateDescription(repo.Name, *description); err != nil {
@@ -526,6 +546,8 @@ func (s *RepositoryService) Rename(name, newName string) (*repository.Repository
 		Name: renamed.Name, Format: renamed.Format, Type: renamed.Type,
 		Visibility: renamed.Visibility, Description: renamed.Description, Config: renamed.Config,
 	})
+	// 重命名把旧名登记为别名：图里按名字建边，旧边会指到已失效的名字，必须重建。
+	s.invalidateGroupGraph()
 	return renamed, nil
 }
 
@@ -890,6 +912,8 @@ func (s *RepositoryService) Delete(name string) error {
 		return mapNotFound(err)
 	}
 	s.recordChange(EntityRepository, RepoKey(repo.Name), OpDelete, TombstoneData{Deleted: true})
+	// 被删仓库可能曾是某些 group 的成员，旧图里的边已失效，必须重建。
+	s.invalidateGroupGraph()
 	return nil
 }
 

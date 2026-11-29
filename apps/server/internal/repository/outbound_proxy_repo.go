@@ -83,11 +83,16 @@ func (r *OutboundProxyRepo) GetByName(name string) (*OutboundProxy, error) {
 	return &p, nil
 }
 
-// List 返回全部出站代理（按名称升序）。
+// List 返回全部出站代理（按名称升序），**不含密文**。
+//
+// 刻意不读 config_ciphertext：两个调用方（列表视图、NameMap）都只用元数据，
+// 而 Mihomo 配置节点可达数十 KiB——每次仓库列表/代理列表请求都把全量密文
+// 载入内存后丢弃，既浪费 IO 也让敏感数据无谓地进入堆。需要密文的路径
+// （ResolveTransport）走 GetByID 按需读取。
 func (r *OutboundProxyRepo) List() ([]OutboundProxy, error) {
 	var items []OutboundProxy
 	err := r.db.Select(&items,
-		`SELECT id, name, kind, description, endpoint_preview, config_ciphertext, enabled, created_at, updated_at
+		`SELECT id, name, kind, description, endpoint_preview, enabled, created_at, updated_at
 		 FROM outbound_proxy ORDER BY name ASC, id ASC`,
 	)
 	if err != nil {

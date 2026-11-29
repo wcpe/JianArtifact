@@ -195,6 +195,23 @@ func (s *OutboundProxyService) NameMap() (map[int64]string, error) {
 	return m, nil
 }
 
+// NameByID 只返回代理名称，供单条仓库响应补全只读展示字段 outboundProxyName。
+//
+// 刻意不复用 Get：Get 会跑 boundRepositoriesByProxy()（按 200/页扫描整张 repository 表
+// 并逐条 DecodeConfig 统计绑定仓库）。而仓库 Create/Update/Rename/SetOnline 四个写接口
+// 都要补这个名称，用 Get 等于每次管理端写操作都触发一次全表扫描，开销随仓库数线性增长。
+// 这里只做一次主键查询，不触碰绑定关系。
+func (s *OutboundProxyService) NameByID(id int64) (string, bool) {
+	if s == nil || id <= 0 {
+		return "", false
+	}
+	row, err := s.proxies.GetByID(id)
+	if err != nil || row == nil {
+		return "", false
+	}
+	return row.Name, true
+}
+
 // Create 新增全局出站代理：校验并规范化协议配置、生成脱敏预览、AES-256-GCM 密封落库。
 func (s *OutboundProxyService) Create(in CreateOutboundProxyInput) (*OutboundProxyView, error) {
 	if err := requireBusinessWrite(s.writeGate); err != nil {

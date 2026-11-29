@@ -313,7 +313,12 @@ func (h *Handlers) UpdateRepository(c *gin.Context, name RepoNameParam) {
 			cfg.OutboundProxyID = *req.OutboundProxyId
 		}
 		if req.NegativeCacheTtlSeconds != nil {
-			if *req.NegativeCacheTtlSeconds < 0 {
+			// 只把 -1 识别为「恢复继承全局」；其余负值原样交给域层拒绝。
+			// 若把任意负值都归一成 nil：① 契约只允许 minimum:-1，-5 这类非法值会被
+			// 静默当成继承而不是 400；② 对 hosted/group，域层 validateConfig 本会因
+			// 「该字段必须为空」拒绝，归一后它再也看不到用户动过这个字段，
+			// 请求静默成功并写一条 `(inherit)` 审计 + 一次无意义的 config 覆盖写。
+			if *req.NegativeCacheTtlSeconds == -1 {
 				cfg.NegativeCacheTTLSeconds = nil
 			} else {
 				ttl := *req.NegativeCacheTtlSeconds

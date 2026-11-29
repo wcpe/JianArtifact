@@ -198,6 +198,8 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	repoSvc.SetNegativeCacheInvalidator(func(repoID int64) {
 		assetSvc.InvalidateRepoNegativeCache(repoID)
 	})
+	// 父 group 图缓存：仓库增删改（成员/别名/类型）后必须重建，否则级联失效沿旧关系走。
+	repoSvc.SetGroupGraphInvalidator(assetSvc.InvalidateGroupGraph)
 	outboundProxyRepo := repository.NewOutboundProxyRepo(db)
 	mihomoMgr := upstream.NewMihomoManager(cfg.MihomoBin, cfg.DataDir)
 	// 启动期清扫上次运行遗留的 mihomo 工作目录（含明文节点配置）：

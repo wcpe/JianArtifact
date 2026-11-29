@@ -1759,8 +1759,11 @@ export const handlers = [
       userId === MOCK_ADMIN_ID
         ? store.listRepositories(1, 100_000).items
         : store.listAccessibleRepositories(userId, 1, 100_000).items;
+    // 列表出口同样要补 outboundProxyName：真实后端在列表里按 NameMap() 批量补全，
+    // 只在 create/update 装饰会让 mock 下「绑定代理名称」在列表/详情页始终缺失。
+    // 必须在排序前装饰——sortRepoItems 接受的是精简的 RepoLike。
     const sorted = sortRepoItems(
-      source,
+      source.map(decorateRepoOutboundProxyName),
       url.searchParams.get("sort"),
       url.searchParams.get("order") === "desc",
     );
@@ -4493,7 +4496,9 @@ function boundRepositoriesOf(id: number): string[] {
 //
 // 该字段由真实后端按 NameByID 批量补全，mock 的 store 看不到代理池（那是本文件的模块级状态），
 // 所以在响应出口统一装饰，让 create/update/list 各路径行为一致（#2）。
-function decorateRepoOutboundProxyName(repo: Repository): Repository {
+// 入参用泛型而非具体 Repository：列表端点返回的是精简的 RepoLike，
+// 而装饰只依赖 outboundProxyId 一个字段，泛型可让列表与单条响应共用同一个装饰器。
+function decorateRepoOutboundProxyName<T extends { outboundProxyId?: number }>(repo: T): T {
   if (!repo.outboundProxyId) {
     return repo;
   }

@@ -206,6 +206,11 @@ type AssetService struct {
 	nodeID   func() string
 	health   *proxyHealth
 	negCache *negativeCache // 404 负缓存（proxy/group 读路径短窗缓存明确 404）
+	// groupGraph 缓存「成员 ID → 直接父 group ID」映射，nil 表示未构建。
+	// 建图要全表读 repository 并对每个 group 做 DecodeConfig，而它是级联失效的固定前置，
+	// 挂在每次冷回源与每批发布上。仓库成员/别名/类型变更时经 InvalidateGroupGraph 失效。
+	groupGraphMu sync.Mutex
+	groupGraph   map[int64][]int64
 	// groupBudget 是 group 逐成员并行解析的**确认阶段**预算（首字节看门狗时长）。
 	// 由常量改为实例字段的原因：JIAN_GROUP_MEMBER_TIMEOUT 需在装配期注入、测试也要能缩短。
 	// 由 groupBudgetMu 保护读写（读取见 memberConfirmBudget）。

@@ -43,6 +43,18 @@ func TestRedactErrorForLogStripsCredentials(t *testing.T) {
 			mustKeep:    []string{"Authorization"},
 		},
 		{
+			name:        "只有令牌的 userinfo（无冒号）",
+			err:         errors.New("回源失败：https://ghp_abcdef123456@github.com/repo"),
+			mustNotKeep: []string{"ghp_abcdef123456"},
+			mustKeep:    []string{"github.com/repo"},
+		},
+		{
+			name:        "下划线参数名",
+			err:         errors.New("请求失败：/api?access_token=tok_123&api_key=k_456&refresh_token=r_789"),
+			mustNotKeep: []string{"tok_123", "k_456", "r_789"},
+			mustKeep:    []string{"access_token", "api_key"},
+		},
+		{
 			name:     "无凭据的错误原样保留",
 			err:      errors.New("磁盘权限不足"),
 			mustKeep: []string{"磁盘权限不足"},

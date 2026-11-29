@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -103,6 +104,10 @@ type MihomoManager struct {
 	// 必须按代理分锁而不是全局一把——全局锁会让 N 个代理首次回源时串行等待 5N 秒，
 	// 可能超过回源超时（#12）。
 	startLocks map[int64]*sync.Mutex
+	// capCached / capAt 缓存二进制能力探测结果（见 mihomoCapabilityTTL）。
+	capMu     sync.Mutex
+	capCached *MihomoCapabilities
+	capAt     time.Time
 }
 
 // startLockFor 返回某个代理 ID 的启动互斥锁（惰性创建）。
@@ -135,8 +140,33 @@ func NewMihomoManager(configuredBin, dataDir string) *MihomoManager {
 	}
 }
 
-// Capabilities 探测本机可用的 mihomo 二进制与版本信息。
+// mihomoCapabilityTTL 是二进制能力探测结果的缓存时长。
+//
+// 探测要 resolveBinary（os.Stat / exec.LookPath）再 fork 一个 `mihomo -v` 子进程（3s 超时），
+// 而它挂在设置页的代理列表端点上——每次打开设置页都同步 fork 一次子进程，最坏阻塞数秒。
+// 二进制在运行期几乎不会变，短 TTL 缓存既消除开销，又能让运维装好 mihomo 后短暂等待即可见。
+const mihomoCapabilityTTL = 30 * time.Second
+
+// Capabilities 探测本机可用的 mihomo 二进制与版本信息（带短 TTL 缓存）。
 func (m *MihomoManager) Capabilities(ctx context.Context) MihomoCapabilities {
+	m.capMu.Lock()
+	if m.capCached != nil && time.Since(m.capAt) < mihomoCapabilityTTL {
+		caps := *m.capCached
+		m.capMu.Unlock()
+		return caps
+	}
+	m.capMu.Unlock()
+
+	caps := m.probeCapabilities(ctx)
+	m.capMu.Lock()
+	m.capCached = &caps
+	m.capAt = time.Now()
+	m.capMu.Unlock()
+	return caps
+}
+
+// probeCapabilities 实际执行探测（不做缓存）。
+func (m *MihomoManager) probeCapabilities(ctx context.Context) MihomoCapabilities {
 	bin, err := m.resolveBinary()
 	if err != nil {
 		return MihomoCapabilities{Available: false}
@@ -460,10 +490,34 @@ func (m *MihomoManager) Close() {
 		delete(m.instances, id)
 	}
 	m.mu.Unlock()
-	for _, inst := range pending {
-		m.stopInstance(inst)
+	// 并发停止并加总超时：stopInstance 每个实例最多等 2s 子进程退出，
+	// 串行停止在代理多时会把关停拖过编排器的 TimeoutStopSec——一旦被 SIGKILL，
+	// 恰好留下本段要避免的孤儿 mihomo 与含明文配置的工作目录。
+	// 整段回收因此必须有自己的预算，宁可放弃清理也要让关停走完。
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var wg sync.WaitGroup
+		for _, inst := range pending {
+			wg.Add(1)
+			go func(inst *managedMihomo) {
+				defer wg.Done()
+				m.stopInstance(inst)
+			}(inst)
+		}
+		wg.Wait()
+	}()
+	select {
+	case <-done:
+	case <-time.After(mihomoShutdownBudget):
+		log.Printf("mihomo 停机回收超出 %s 预算，仍有 %d 个实例未确认退出；下次启动会清扫其工作目录",
+			mihomoShutdownBudget, len(pending))
 	}
 }
+
+// mihomoShutdownBudget 是停机回收所有受管实例的总预算。
+// 取 8s：远小于常见编排器的 TimeoutStopSec，也小于关停序列里 HTTP 排空的 15s。
+const mihomoShutdownBudget = 8 * time.Second
 
 // takeInstance 在锁内摘除并返回指定代理的实例；不存在返回 nil。
 func (m *MihomoManager) takeInstance(proxyID int64) *managedMihomo {

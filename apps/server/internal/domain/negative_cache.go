@@ -499,13 +499,54 @@ func (s *AssetService) parentGroupIDs(targetRepoID int64) []int64 {
 	if s == nil || s.repos == nil || targetRepoID <= 0 {
 		return nil
 	}
-	all, err := s.repos.ListAllForGroupGraph()
-	if err != nil || len(all) == 0 {
-		if err != nil {
-			// 级联失效依赖这张表；查询失败时静默跳过会让「清了缓存还是 404」无从排查。
-			s.logNegativeCacheCascadeFailure(targetRepoID, err)
-		}
+	parents, err := s.groupParentGraph()
+	if err != nil {
+		// 级联失效依赖这张表；查询失败时静默跳过会让「清了缓存还是 404」无从排查。
+		s.logNegativeCacheCascadeFailure(targetRepoID, err)
 		return nil
+	}
+	visited := map[int64]bool{targetRepoID: true}
+	queue := []int64{targetRepoID}
+	var result []int64
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, gid := range parents[cur] {
+			if visited[gid] {
+				continue
+			}
+			visited[gid] = true
+			result = append(result, gid)
+			queue = append(queue, gid)
+		}
+	}
+	return result
+}
+
+// groupParentGraph 返回 memberID → 直接父 group ID 的映射，带进程内缓存。
+//
+// 为什么要缓存：这张图要读整张 repository 表（含 config JSON）并对每个 group
+// 做 DecodeConfig，而它是 invalidatePathWithGroups / PurgeNegativeCache 的固定前置——
+// 挂在每次 proxy 冷回源成功与每批发布上。仓库数上千时这部分是线性放大的固定成本。
+// 图只在仓库增删改（成员、别名、类型）时才会变，那些路径都会调用 InvalidateRepoNegativeCache
+// 或 invalidatePathWithGroups 间接走到 InvalidateGroupGraph，故缓存不会陈旧。
+func (s *AssetService) groupParentGraph() (map[int64][]int64, error) {
+	s.groupGraphMu.Lock()
+	if s.groupGraph != nil {
+		graph := s.groupGraph
+		s.groupGraphMu.Unlock()
+		return graph, nil
+	}
+	s.groupGraphMu.Unlock()
+
+	// 构建在锁外进行：全表读 + DecodeConfig 不应阻塞其它请求。
+	// 并发重复构建是可接受的（幂等，最坏多付一次），避免持锁做 IO。
+	all, err := s.repos.ListAllForGroupGraph()
+	if err != nil {
+		return nil, err
+	}
+	if len(all) == 0 {
+		return map[int64][]int64{}, nil
 	}
 	// byName 必须同时收主名与别名：group 成员允许写别名（validateConfig 用 GetByName 解析），
 	// 只按主名建边会让用别名描述的成员静默丢掉父边——级联失效不触发，
@@ -533,7 +574,8 @@ func (s *AssetService) parentGroupIDs(targetRepoID int64) []int64 {
 		}
 	} else {
 		// 别名查询失败不应让整条级联失效路径失效，但必须留痕：此时用别名描述的成员会丢边。
-		s.logNegativeCacheCascadeFailure(0, aliasErr)
+		// 不写缓存，让下次重试能拿到完整图。
+		return nil, aliasErr
 	}
 	// memberID -> direct parent group IDs
 	parents := make(map[int64][]int64)
@@ -551,22 +593,21 @@ func (s *AssetService) parentGroupIDs(targetRepoID int64) []int64 {
 			}
 		}
 	}
-	visited := map[int64]bool{targetRepoID: true}
-	queue := []int64{targetRepoID}
-	var result []int64
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		for _, gid := range parents[cur] {
-			if visited[gid] {
-				continue
-			}
-			visited[gid] = true
-			result = append(result, gid)
-			queue = append(queue, gid)
-		}
+	s.groupGraphMu.Lock()
+	s.groupGraph = parents
+	s.groupGraphMu.Unlock()
+	return parents, nil
+}
+
+// InvalidateGroupGraph 丢弃父 group 图缓存。
+// 仓库增删改（成员、别名、类型）后必须调用，否则级联失效会沿旧的成员关系走。
+func (s *AssetService) InvalidateGroupGraph() {
+	if s == nil {
+		return
 	}
-	return result
+	s.groupGraphMu.Lock()
+	s.groupGraph = nil
+	s.groupGraphMu.Unlock()
 }
 
 // recordProxyNegativeCache 在 proxy 上游明确返回 404 时按仓库级配置与 Maven 同坐标 POM 保护决定是否写入负缓存。
