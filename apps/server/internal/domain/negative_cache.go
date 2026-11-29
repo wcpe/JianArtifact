@@ -95,9 +95,25 @@ func (c *negativeCache) setMaxEntries(n int) {
 	}
 }
 
+// entryTTLLocked 返回条目的生效 TTL。
+//
+// 全局 TTL 必须**始终**参与判定，而不是只在没有自定义值时兜底：
+// 全局 TTL 可通过设置页热更新，而 setTTL 不清空已有 map。若自定义 TTL 条目完全忽略全局值，
+// 运行期把全局改成 0（运维的绝对关闭开关）后，此前写入的自定义条目仍会继续命中，
+// 直到自身 TTL 过期（最长 3600s）——「已经关掉了却还在返回缓存的 404」。
+// 调小全局值同理不会收缩。故统一取「全局与自定义的更短者」，全局 <=0 直接视为关闭。
 func (c *negativeCache) entryTTLLocked(e negCacheEntry) time.Duration {
+	if c.ttl <= 0 {
+		return 0
+	}
 	if e.hasCustom {
-		return e.customTTL
+		if e.customTTL <= 0 {
+			return 0
+		}
+		if e.customTTL < c.ttl {
+			return e.customTTL
+		}
+		return c.ttl
 	}
 	return c.ttl
 }
@@ -347,6 +363,19 @@ func (c *negativeCache) count() int {
 	return len(c.m)
 }
 
+// isEmpty 以 O(1) 报告负缓存是否为空（不做过期清理）。
+//
+// 供 invalidatePathWithGroups 之类挂在热路径上的早退判断使用：
+// count() 会在持锁状态下全量扫描（上限 10000）并顺带清理，而这里只需要
+// 「有没有条目」这一个布尔值。用它避免每次 proxy 冷回源成功与每批发布
+// 都做一次 O(n) 遍历、并与所有 hit() 争同一把锁。
+// 过期条目仍算「非空」——多走一次反查只是浪费，不会漏失效。
+func (c *negativeCache) isEmpty() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.m) == 0
+}
+
 // SetNegativeCacheMaxEntries 调整 404 负缓存条目上限（测试与调优用；<=0 忽略）。
 func (s *AssetService) SetNegativeCacheMaxEntries(n int) { s.negCache.setMaxEntries(n) }
 
@@ -423,7 +452,7 @@ func (s *AssetService) invalidatePathWithGroups(repoID int64, path string) {
 		return
 	}
 	s.negCache.remove(repoID, path)
-	if s.negCache.count() == 0 {
+	if s.negCache.isEmpty() {
 		return
 	}
 	for _, gid := range s.parentGroupIDs(repoID) {
@@ -442,7 +471,7 @@ func (s *AssetService) invalidatePathsWithGroups(repoID int64, paths []string) {
 			s.negCache.remove(repoID, path)
 		}
 	}
-	if s.negCache.count() == 0 {
+	if s.negCache.isEmpty() {
 		return
 	}
 	groups := s.parentGroupIDs(repoID)
@@ -542,6 +571,12 @@ func (s *AssetService) parentGroupIDs(targetRepoID int64) []int64 {
 
 // recordProxyNegativeCache 在 proxy 上游明确返回 404 时按仓库级配置与 Maven 同坐标 POM 保护决定是否写入负缓存。
 func (s *AssetService) recordProxyNegativeCache(repo *repository.Repository, cfg repository.RepositoryConfig, path string) {
+	// 先判「这次写入会不会被丢弃」：Maven 守护要先反查父 group（全表图查询 + 别名 IN 查询）
+	// 并对每个父 group 做一次磁盘读，开销不低。而负缓存已关闭时 addEntry 会直接丢弃写入，
+	// 这些开销零收益——负缓存关闭恰恰是 Gradle 试错、扫描器大量 404 的场景。
+	if !s.negativeCacheWriteEffective(cfg) {
+		return
+	}
 	if s.shouldSkipMavenNegativeCache(repo, path) {
 		return
 	}
@@ -550,6 +585,24 @@ func (s *AssetService) recordProxyNegativeCache(repo *repository.Repository, cfg
 		return
 	}
 	s.negCache.add(repo.ID, path)
+}
+
+// negativeCacheWriteEffective 报告按当前全局与仓库级配置，一次负缓存写入是否真的会生效。
+//
+// 与 addEntry / entryTTLLocked 的口径保持一致：全局 <=0 一律关闭；
+// 仓库级自定义值 <=0 也是关闭；自定义值大于全局时按全局取更短者。
+// 供热路径在付出 Maven 守护代价之前早退（见 recordProxyNegativeCache）。
+func (s *AssetService) negativeCacheWriteEffective(cfg repository.RepositoryConfig) bool {
+	if s == nil || s.negCache == nil {
+		return false
+	}
+	if s.negCache.globalTTL() <= 0 {
+		return false
+	}
+	if cfg.NegativeCacheTTLSeconds != nil && *cfg.NegativeCacheTTLSeconds <= 0 {
+		return false
+	}
+	return true
 }
 
 // recordGroupNegativeCache 在 group 所有成员确认不存在时写入负缓存：

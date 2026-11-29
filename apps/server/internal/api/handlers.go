@@ -510,9 +510,13 @@ func writeDomainErrWithOperationID(c *gin.Context, err error, operationID string
 	// 必须在 ErrValidation 之前单独列出以获得更精确的 code，
 	// 否则会落到下面 ErrValidation 分支给出一句泛化的「参数校验失败」。
 	case errors.Is(err, domain.ErrMavenBatchEmpty):
-		write(http.StatusBadRequest, "validation_error", err.Error())
+		write(http.StatusBadRequest, "validation_error", redactErrorForLog(err))
 	case errors.Is(err, domain.ErrValidation):
-		write(http.StatusBadRequest, "validation_error", err.Error())
+		// 校验失败的消息来自领域层，可能内嵌用户提交的配置片段：
+		// 出站代理节点解析失败会经 validateAndBuildProxySecret 把 ParseMihomoConfig 的
+		// YAML 库错误（%w 包装）原样带到这里，而其中可能含 password/uuid 等字段行。
+		// 因此校验类分支与 500 兜底同样要过脱敏。
+		write(http.StatusBadRequest, "validation_error", redactErrorForLog(err))
 	case errors.Is(err, domain.ErrUpstream):
 		write(http.StatusBadGateway, "upstream_error", "上游不可达或返回错误")
 	case errors.Is(err, domain.ErrUpstreamTimeout):

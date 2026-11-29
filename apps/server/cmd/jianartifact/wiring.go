@@ -95,7 +95,10 @@ type appServices struct {
 
 // openServices 打开数据库、执行迁移并装配领域服务。调用方负责在返回的 db 上 Close。
 // serviceOptions 是 openServices 的可选装配开关。
-type serviceOptions struct{ freezePersistence bool }
+type serviceOptions struct {
+	freezePersistence bool
+	staleWorkDirGC    bool
+}
 
 // serviceOption 调整 openServices 的装配行为。
 type serviceOption func(*serviceOptions)
@@ -106,6 +109,18 @@ type serviceOption func(*serviceOptions)
 // 若也被冻结文件挡住，运维在「无有效管理员 + 冻结未解」时会彻底锁死。
 func withFreezePersistence() serviceOption {
 	return func(o *serviceOptions) { o.freezePersistence = true }
+}
+
+// withStaleWorkDirCleanup 启用 mihomo 遗留工作目录清扫。仅 serve 路径使用。
+//
+// 清扫的前提是「本进程是数据目录的唯一主人」，这个前提只在 serve 启动时成立。
+// openServices 同时被 CLI 子命令复用（backup create/list、admin *、status 等），
+// 而运维文档明确支持 CLI 对着**正在运行的实例**执行（如 backup create --mode hot 热备份）。
+// 那些子命令若也清扫，会删掉服务进程存活 mihomo 实例的 dataDir/tmp/mihomo/proxy-<id>——
+// 那正是子进程的 -d 与 HOME/TMPDIR，删除后运行中的代理写缓存/日志失败，
+// 并发写 config.yaml 还可能让新实例读到不存在的配置。
+func withStaleWorkDirCleanup() serviceOption {
+	return func(o *serviceOptions) { o.staleWorkDirGC = true }
 }
 
 func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, error) {
@@ -187,9 +202,12 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	mihomoMgr := upstream.NewMihomoManager(cfg.MihomoBin, cfg.DataDir)
 	// 启动期清扫上次运行遗留的 mihomo 工作目录（含明文节点配置）：
 	// 正常关停会删，但 SIGKILL/panic/断电会留下 config.yaml，且不在 storage-cleanup 的扫描范围内。
-	// 此刻本进程尚未启动任何子进程，目录里的内容一定不属于存活实例，删除是安全的。
-	if removed := mihomoMgr.CleanupStaleWorkDirs(); removed > 0 {
-		fmt.Fprintf(os.Stderr, "已清理 %d 个遗留的 mihomo 工作目录（含节点配置副本）。\n", removed)
+	// 仅在 serve 路径执行（withStaleWorkDirCleanup）：CLI 子命令可能对着正在运行的实例跑，
+	// 那时目录里的内容属于**存活**实例，删除会破坏运行中的代理。
+	if sopts.staleWorkDirGC {
+		if removed := mihomoMgr.CleanupStaleWorkDirs(); removed > 0 {
+			fmt.Fprintf(os.Stderr, "已清理 %d 个遗留的 mihomo 工作目录（含节点配置副本）。\n", removed)
+		}
 	}
 	outboundProxySvc, err := domain.NewOutboundProxyService(outboundProxyRepo, repoRepo, cfg.OutboundProxyKey, mihomoMgr)
 	if err != nil {

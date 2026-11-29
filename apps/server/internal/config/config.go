@@ -985,19 +985,37 @@ func loadOrCreateNamedKey(dataDir, envName, fileName, label string) ([]byte, err
 		return key, nil
 	}
 	keyPath := filepath.Join(dataDir, fileName)
-	if key, err := os.ReadFile(keyPath); err == nil {
-		if len(key) != 32 {
-			return nil, fmt.Errorf("读取%s密钥：长度必须为 32 字节", label)
-		}
-		return key, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("读取%s密钥：%w", label, err)
-	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("生成%s密钥：%w", label, err)
 	}
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	// 原子创建：CLI 与服务共享同一 DataDir 时可能并发首次启动。
+	// 若用「ReadFile 判不存在 → 生成 → WriteFile 覆盖」，两进程会各自生成一份，
+	// 后写者覆盖先写者，而先启动的进程内存里持有的是旧密钥——之后重启读到新密钥，
+	// 已落库的密文（出站代理配置、迁移凭据）全部解密失败且只能重录。
+	// O_CREATE|O_EXCL 保证只有一个赢家：赢家写入自己的密钥，输家回读赢家写的文件。
+	f, err := os.OpenFile(keyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			// 输家：回读既有密钥，保证同一数据目录只有一份权威密钥。
+			existing, readErr := os.ReadFile(keyPath)
+			if readErr != nil {
+				return nil, fmt.Errorf("读取%s密钥：%w", label, readErr)
+			}
+			if len(existing) != 32 {
+				// 可能是赢家尚未写完；这是启动期竞态窗口，按「需人工处理」失败更安全，
+				// 避免用残缺密钥加密后写进数据库。
+				return nil, fmt.Errorf("读取%s密钥：长度必须为 32 字节", label)
+			}
+			return existing, nil
+		}
+		return nil, fmt.Errorf("持久化%s密钥：%w", label, err)
+	}
+	if _, err := f.Write(key); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("持久化%s密钥：%w", label, err)
+	}
+	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("持久化%s密钥：%w", label, err)
 	}
 	fmt.Fprintf(os.Stderr, "警告：未设置 %s，已在 %s 生成并持久化随机%s密钥；生产环境建议显式配置。\n", envName, keyPath, label)

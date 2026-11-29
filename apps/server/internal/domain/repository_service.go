@@ -659,26 +659,38 @@ const maxGroupMembershipDepth = maxResolveDepth
 // 未建成的仓库（成员名解析不到）不参与判定——它们在后续步骤里自己会被创建，
 // 且届时各自的 validateConfig 会重新校验，这里不抢先报错。
 func (s *RepositoryService) validateGroupAcyclic(groupName string, members []string) error {
+	// 目标 group 的 ID 才是判环的正确依据：成员允许写别名（GetByName 会解析到主名仓库），
+	// 若只比字面名，`A 的成员写成 A 自己的别名` 这种自引用就能通过校验。
+	// 读路径的 visited 会把该 group 的任意路径收口成 404，运维看到「整个聚合仓全 404」
+	// 而配置页毫无提示——所以必须在写入侧按 ID 拦住。
+	targetID := int64(0)
+	if target, err := s.repos.GetByName(groupName); err == nil && target != nil {
+		targetID = target.ID
+	}
 	// visited 记录本次已经展开过的 group，避免菱形成员结构被重复展开成指数遍历。
-	// 它不参与「是否成环」判定（那只由 groupName 本身命中决定），只做剪枝。
-	visited := map[string]bool{}
+	// 它只做剪枝，不参与「是否成环」判定。
+	visited := map[int64]bool{}
 	var walk func(name string, depth int) error
 	walk = func(name string, depth int) error {
 		if depth > maxGroupMembershipDepth {
 			return fmt.Errorf("%w: group 嵌套层级超过 %d 层", ErrValidation, maxGroupMembershipDepth)
 		}
-		// 命中调用者自身即闭环。
-		if name == groupName {
+		repo, err := s.repos.GetByName(name)
+		if err != nil || repo == nil {
+			// 未建成的仓库不参与判定（创建时成员可能尚不存在）。
+			return nil
+		}
+		// 命中目标自身即闭环：按 ID 比较，别名与主名都能拦住。
+		if targetID > 0 && repo.ID == targetID {
 			return fmt.Errorf("%w: group 成员存在循环引用", ErrValidation)
 		}
-		if visited[name] {
+		if repo.Type != "group" {
 			return nil
 		}
-		visited[name] = true
-		repo, err := s.repos.GetByName(name)
-		if err != nil || repo == nil || repo.Type != "group" {
+		if visited[repo.ID] {
 			return nil
 		}
+		visited[repo.ID] = true
 		cfg, decErr := repo.DecodeConfig()
 		if decErr != nil {
 			return nil
