@@ -1210,13 +1210,13 @@ function statusFor(repo: Repository): ConnectionStatus | undefined {
 }
 
 /**
- * normalizeNegativeCacheTtl 统一负缓存 TTL 的归一化口径。
+ * normalizeNegativeCacheTtl 把负缓存 TTL 归一成「要么是仓库级覆盖、要么继承全局」。
  *
- * 契约里创建路径是 0..3600、更新路径允许 -1 表示「恢复继承」。
- * 原先创建与更新各写一套判断（创建只查 >=0 无上界，更新单独处理 -1），
- * 越界值会被静默接受、掩盖前端传参问题（#4）。此函数是唯一口径。
- *
- * 返回 undefined 表示「不设该字段」（继承全局）。
+ * 职责分层（#B5-8）：
+ * - 合法性（0..3600、-1 仅更新 proxy、hosted/group 不得携带）由 msw 的
+ *   `validateRepoNegativeCacheTtl` 在入口判 400，那一层才负责让前端的错误分支可见；
+ * - 本函数只是域状态的**兜底归一**，避免任何调用方（含测试直连 store）把越界值写进状态。
+ *   因此这里返回 undefined 表示「不设字段（继承全局）」，不代表「请求被接受」。
  */
 function normalizeNegativeCacheTtl(value: number | undefined): number | undefined {
   if (value === undefined) {
@@ -1786,7 +1786,6 @@ export const store = {
         repo.outboundProxyId = patch.outboundProxyId;
       } else {
         delete repo.outboundProxyId;
-        delete repo.outboundProxyName;
       }
     }
     if (patch.negativeCacheTtlSeconds !== undefined) {

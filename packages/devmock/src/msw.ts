@@ -56,6 +56,77 @@ function err(code: string, message: string, status: number) {
   return HttpResponse.json({ error: { code, message } }, { status });
 }
 
+/**
+ * validateRepoOutboundProxy 按真实后端契约校验仓库的 outboundProxyId。
+ *
+ * 后端 `RepositoryService.validateConfig` 的规则：
+ * - hosted / group 不得携带该字段（任何非 0 值都 400）；
+ * - proxy 上该字段必须指向**存在且启用**的代理（`OutboundProxyService.Exists`）。
+ *
+ * 少了这层校验，mock 会把任意 id（含不存在、已停用）直接落库，
+ * 于是「绑定不存在的代理应 400」「停用代理不可绑定」这两条前端错误分支在 mock 下永远测不到（#3）。
+ *
+ * 返回 null 表示通过，否则返回应回给调用方的 400 响应。
+ */
+function validateRepoOutboundProxy(
+  type: Repository["type"],
+  outboundProxyId: number | undefined,
+): ReturnType<typeof err> | null {
+  if (!outboundProxyId) {
+    return null;
+  }
+  if (type !== "proxy") {
+    return err("bad_request", "仅 proxy 仓库可绑定出站代理", 400);
+  }
+  const proxy = mockOutboundProxies.find((p) => p.id === outboundProxyId);
+  if (!proxy) {
+    return err("bad_request", "指定的出站代理不存在", 400);
+  }
+  if (!proxy.enabled) {
+    return err("bad_request", "指定的出站代理已停用", 400);
+  }
+  return null;
+}
+
+/**
+ * validateRepoNegativeCacheTtl 校验负缓存 TTL 的三态语义。
+ *
+ * 真实后端 `validateConfig` 的规则：0..3600 合法、越界 400；
+ * -1 只在**更新 proxy** 时表示「恢复继承」，是其独有的哨兵值（创建路径不接受负数）；
+ * hosted / group 完全不得携带该字段。
+ *
+ * 原先 store 用一个 undefined 同时承载「不设置」和「非法值」，
+ * 越界值被静默吞掉（创建变成隐式继承、更新变成静默重置为继承），
+ * 把前端的错误分支变成了假通过（#4 / #B5-8）。
+ *
+ * 返回 null 表示通过，否则返回应回给调用方的 400 响应。
+ */
+function validateRepoNegativeCacheTtl(
+  type: Repository["type"],
+  value: number | undefined,
+  allowInherit: boolean,
+): ReturnType<typeof err> | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (!Number.isFinite(value)) {
+    return err("bad_request", "负缓存 TTL 须为整数", 400);
+  }
+  if (value === -1) {
+    if (!allowInherit || type !== "proxy") {
+      return err("bad_request", "仅 proxy 仓库在更新时可恢复继承负缓存 TTL", 400);
+    }
+    return null;
+  }
+  if (value < 0 || value > 3600) {
+    return err("bad_request", "负缓存 TTL 须在 0-3600 秒之间", 400);
+  }
+  if (type !== "proxy") {
+    return err("bad_request", "仅 proxy 仓库可设置负缓存 TTL", 400);
+  }
+  return null;
+}
+
 /** 后端 `CleanupKind*` 常量：未知类别必须 400，不能静默返回空清单。 */
 const KNOWN_CLEANUP_KINDS = new Set(["empty_dirs", "stale_uploads", "pre_restore", "quarantine"]);
 
@@ -2499,6 +2570,16 @@ export const handlers = [
     if (!body.name || !body.format || !body.type) {
       return err("bad_request", "名称 / 格式 / 类型必填", 400);
     }
+    // 与真实后端 validateConfig 对齐：创建路径不接受 -1（继承是更新独有的语义），
+    // 且代理绑定须存在、启用，hosted/group 不得携带代理与 TTL（#3 / #B5-8）。
+    const proxyInvalid = validateRepoOutboundProxy(body.type, body.outboundProxyId);
+    if (proxyInvalid) {
+      return proxyInvalid;
+    }
+    const ttlInvalid = validateRepoNegativeCacheTtl(body.type, body.negativeCacheTtlSeconds, false);
+    if (ttlInvalid) {
+      return ttlInvalid;
+    }
     const repo = store.createRepository({
       name: body.name,
       format: body.format,
@@ -2548,6 +2629,20 @@ export const handlers = [
       /** 代理缓存保留天数局部补丁（缺省 = 不修改，0 = 关闭）。 */
       cacheRetentionDays?: number;
     };
+    // 类型从既有仓库读取：代理绑定与 TTL 的合法性都取决于仓库类型。
+    const existing = store.findRepository(String(params.name));
+    if (!existing) {
+      return err("not_found", "仓库不存在", 404);
+    }
+    const proxyInvalid = validateRepoOutboundProxy(existing.type, body.outboundProxyId);
+    if (proxyInvalid) {
+      return proxyInvalid;
+    }
+    // 更新路径允许 -1（恢复继承），这是 proxy 独有的哨兵值（#B5-8）。
+    const ttlInvalid = validateRepoNegativeCacheTtl(existing.type, body.negativeCacheTtlSeconds, true);
+    if (ttlInvalid) {
+      return ttlInvalid;
+    }
     const repo = store.updateRepository(String(params.name), body);
     return repo
       ? HttpResponse.json(decorateRepoOutboundProxyName(repo))
@@ -4385,7 +4480,9 @@ export const handlers = [
     };
     // PUT 必须补齐 POST 已有的校验，否则前端错误分支无法验证（#9）：
     // 空名 400、重名 409、切换协议类型但不重传 config 400（真实 API 行为）。
-    if (body.name !== undefined && !body.name.trim()) {
+    // 用可选链判空：请求体传 null 时 `null !== undefined` 成立，直接 .trim() 会抛
+    // TypeError 让 MSW 回 500，而真实 API 对这种输入回 400。
+    if (body.name !== undefined && !body.name?.trim()) {
       return err("bad_request", "代理名称不能为空", 400);
     }
     if (body.name !== undefined) {
@@ -4399,7 +4496,7 @@ export const handlers = [
       return err("bad_request", "切换代理协议类型时必须提供新的代理配置", 400);
     }
     if (body.kind !== undefined) target.kind = body.kind;
-    if (body.description !== undefined) target.description = body.description.trim();
+    if (body.description !== undefined) target.description = body.description?.trim() ?? "";
     if (body.enabled !== undefined) target.enabled = body.enabled;
     if (body.config?.trim()) {
       target.endpointPreview = maskProxyEndpoint(target.kind, body.config);
@@ -4498,7 +4595,11 @@ function boundRepositoriesOf(id: number): string[] {
 // 所以在响应出口统一装饰，让 create/update/list 各路径行为一致（#2）。
 // 入参用泛型而非具体 Repository：列表端点返回的是精简的 RepoLike，
 // 而装饰只依赖 outboundProxyId 一个字段，泛型可让列表与单条响应共用同一个装饰器。
-function decorateRepoOutboundProxyName<T extends { outboundProxyId?: number }>(repo: T): T {
+// 返回类型用交叉类型补上只读字段，调用方才能在类型层面看到 outboundProxyName；
+// 只写 T 会把装饰出来的字段抹掉，容易误以为响应里没有名称（#5）。
+function decorateRepoOutboundProxyName<T extends { outboundProxyId?: number }>(
+  repo: T,
+): T & { outboundProxyName?: string } {
   if (!repo.outboundProxyId) {
     return repo;
   }
@@ -4538,14 +4639,20 @@ function mockOutboundProxiesSeed(): MockOutboundProxy[] {
   ];
 }
 
-// 初始化：种子灌入 + 序号由种子长度推导
-// （避免「seq 与种子 id 强耦合」，后续追加种子会撞 id，#10）。
+// 初始化：种子灌入 + 序号由**当前最大 id** 推导。
+// 按条数推导会隐式假设种子 id 恰为 1..n 连续，一旦种子改为非连续 id（如 [1, 2, 5]），
+// 新建会先产出 4 再产出 5，第二次即与种子撞 id（#10 / #B5-6）。
 mockOutboundProxies.push(...mockOutboundProxiesSeed());
-mockOutboundProxySeq = mockOutboundProxies.length;
+mockOutboundProxySeq = maxOutboundProxyId();
+
+// maxOutboundProxyId 返回当前代理池的最大 id（空池为 0），作为自增序号的起点。
+function maxOutboundProxyId(): number {
+  return mockOutboundProxies.reduce((max, proxy) => Math.max(max, proxy.id), 0);
+}
 
 // resetMockOutboundProxies 复位代理池与序号（对比同文件的 resetMockBackups）。
 // 少了它，测试用例间新建/删除的代理会互相污染（#10）。
 export function resetMockOutboundProxies(): void {
   mockOutboundProxies.splice(0, mockOutboundProxies.length, ...mockOutboundProxiesSeed());
-  mockOutboundProxySeq = mockOutboundProxies.length;
+  mockOutboundProxySeq = maxOutboundProxyId();
 }

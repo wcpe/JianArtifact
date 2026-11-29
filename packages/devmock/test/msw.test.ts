@@ -1952,4 +1952,155 @@ describe("devmock 维护域：Maven 清理", () => {
       error: expect.objectContaining({ code: "repository_not_writable" }),
     });
   });
+
+  // 仓库配置的入口校验：mock 必须与真实后端 validateConfig 的错误码一致，
+  // 否则前端的「绑定失败 / TTL 非法」错误分支在本地永远跑不到。
+  it("创建仓库：不存在的出站代理回 400，而不是静默落库", async () => {
+    const res = await fetch("http://localhost/api/v1/repositories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({
+        name: "proxy-bad-outbound",
+        format: "maven",
+        type: "proxy",
+        remoteUrl: "https://repo.example.com/maven2",
+        outboundProxyId: 9999,
+      }),
+    });
+    expect(res.status).toBe(400);
+    // 拒绝后不得产生任何仓库（避免用「列表里没有了」以外的口径验收）。
+    expect(store.findRepository("proxy-bad-outbound")).toBeUndefined();
+  });
+
+  it("创建仓库：已停用的出站代理回 400", async () => {
+    // 先停用种子代理 local-mihomo-mixed（id=1）。
+    const disabled = await fetch("http://localhost/api/v1/outbound-proxies/1", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({ enabled: false }),
+    });
+    expect(disabled.status).toBe(200);
+
+    const res = await fetch("http://localhost/api/v1/repositories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({
+        name: "proxy-disabled-outbound",
+        format: "maven",
+        type: "proxy",
+        remoteUrl: "https://repo.example.com/maven2",
+        outboundProxyId: 1,
+      }),
+    });
+    expect(res.status).toBe(400);
+    await expect(res.json()).resolves.toMatchObject({
+      error: expect.objectContaining({ message: expect.stringContaining("停用") }),
+    });
+  });
+
+  it("创建仓库：hosted/group 携带 outboundProxyId 或 TTL 一律 400", async () => {
+    const hostedWithProxy = await fetch("http://localhost/api/v1/repositories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({ name: "hosted-with-proxy", format: "maven", type: "hosted", outboundProxyId: 1 }),
+    });
+    expect(hostedWithProxy.status).toBe(400);
+
+    const hostedWithTtl = await fetch("http://localhost/api/v1/repositories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({
+        name: "hosted-with-ttl",
+        format: "maven",
+        type: "hosted",
+        negativeCacheTtlSeconds: 0,
+      }),
+    });
+    expect(hostedWithTtl.status).toBe(400);
+  });
+
+  it("负缓存 TTL：越界值回 400 而不是被静默归一", async () => {
+    const created = await fetch("http://localhost/api/v1/repositories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({
+        name: "proxy-ttl-out-of-range",
+        format: "maven",
+        type: "proxy",
+        remoteUrl: "https://repo.example.com/maven2",
+        negativeCacheTtlSeconds: 5000,
+      }),
+    });
+    expect(created.status).toBe(400);
+    expect(store.findRepository("proxy-ttl-out-of-range")).toBeUndefined();
+
+    // 更新路径同理：越界值不能被当成「恢复继承」静默成功。
+    const patched = await fetch("http://localhost/api/v1/repositories/npm-proxy", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({ negativeCacheTtlSeconds: 5000 }),
+    });
+    expect(patched.status).toBe(400);
+    expect(store.findRepository("npm-proxy")?.negativeCacheTtlSeconds).toBeUndefined();
+  });
+
+  it("负缓存 TTL：-1 只在更新 proxy 时表示恢复继承", async () => {
+    const setTtl = await fetch("http://localhost/api/v1/repositories/npm-proxy", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({ negativeCacheTtlSeconds: 30 }),
+    });
+    expect(setTtl.status).toBe(200);
+    expect(((await setTtl.json()) as { negativeCacheTtlSeconds?: number }).negativeCacheTtlSeconds).toBe(30);
+
+    const cleared = await fetch("http://localhost/api/v1/repositories/npm-proxy", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({ negativeCacheTtlSeconds: -1 }),
+    });
+    expect(cleared.status).toBe(200);
+    expect(((await cleared.json()) as { negativeCacheTtlSeconds?: number }).negativeCacheTtlSeconds).toBeUndefined();
+
+    // 创建路径不接受 -1：继承是更新独有的语义。
+    const createInherit = await fetch("http://localhost/api/v1/repositories", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({
+        name: "proxy-ttl-inherit-on-create",
+        format: "maven",
+        type: "proxy",
+        remoteUrl: "https://repo.example.com/maven2",
+        negativeCacheTtlSeconds: -1,
+      }),
+    });
+    expect(createInherit.status).toBe(400);
+  });
+
+  it("出站代理 PUT：null 名称回 400 而不是 500", async () => {
+    const res = await fetch("http://localhost/api/v1/outbound-proxies/1", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({ name: null, description: null }),
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it("新建出站代理的 id 由代理池最大 id 推导，不与种子撞号", async () => {
+    const before = (await fetch("http://localhost/api/v1/outbound-proxies", {
+      headers: auth,
+    }).then((res) => res.json())) as { items: { id: number }[] };
+    const maxId = before.items.reduce((max, item) => Math.max(max, item.id), 0);
+
+    const created = await fetch("http://localhost/api/v1/outbound-proxies", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...auth },
+      body: JSON.stringify({
+        name: "seq-probe",
+        kind: "http",
+        config: "http://127.0.0.1:8080",
+      }),
+    });
+    expect(created.status).toBe(201);
+    expect(((await created.json()) as { id: number }).id).toBeGreaterThan(maxId);
+  });
 });

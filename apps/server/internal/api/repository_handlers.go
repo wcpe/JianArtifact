@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -142,7 +143,14 @@ func (h *Handlers) ListRepositories(c *gin.Context, params ListRepositoriesParam
 	}
 	var proxyNames map[int64]string
 	if isAdmin && h.outboundProxies != nil {
-		proxyNames, _ = h.outboundProxies.NameMap()
+		// 名称只是展示字段，查询失败不改变响应形状（降级为只回 outboundProxyId），
+		// 但必须留痕：否则管理员看到「所有仓库都没有代理名」，无法区分
+		// 是「没绑定代理」还是「查询失败了」。
+		var nameErr error
+		proxyNames, nameErr = h.outboundProxies.NameMap()
+		if nameErr != nil {
+			log.Printf("仓库列表：出站代理名称查询失败，本次响应将缺少 outboundProxyName：%v", nameErr)
+		}
 	}
 	items := make([]Repository, 0, len(rows))
 	for i := range rows {
@@ -313,13 +321,18 @@ func (h *Handlers) UpdateRepository(c *gin.Context, name RepoNameParam) {
 			cfg.OutboundProxyID = *req.OutboundProxyId
 		}
 		if req.NegativeCacheTtlSeconds != nil {
-			// 只把 -1 识别为「恢复继承全局」；其余负值原样交给域层拒绝。
-			// 若把任意负值都归一成 nil：① 契约只允许 minimum:-1，-5 这类非法值会被
-			// 静默当成继承而不是 400；② 对 hosted/group，域层 validateConfig 本会因
-			// 「该字段必须为空」拒绝，归一后它再也看不到用户动过这个字段，
-			// 请求静默成功并写一条 `(inherit)` 审计 + 一次无意义的 config 覆盖写。
+			// -1 表示「恢复继承全局」，只有 proxy 有这种语义。
+			// 对 hosted/group 不能归一成 nil：域层 validateConfig 靠「字段非 nil」判定
+			// 用户动过该字段，归一后它看不到这次修改，请求会静默 200 并写一条
+			// 与实际不符的 (inherit) 审计——这两类仓库根本没有可继承的覆盖值。
+			// 因此非 proxy 原样交给域层，由它按「该字段必须为空」拒绝为 400。
 			if *req.NegativeCacheTtlSeconds == -1 {
-				cfg.NegativeCacheTTLSeconds = nil
+				if existing != nil && existing.Type != "proxy" {
+					ttl := *req.NegativeCacheTtlSeconds
+					cfg.NegativeCacheTTLSeconds = &ttl
+				} else {
+					cfg.NegativeCacheTTLSeconds = nil
+				}
 			} else {
 				ttl := *req.NegativeCacheTtlSeconds
 				cfg.NegativeCacheTTLSeconds = &ttl
