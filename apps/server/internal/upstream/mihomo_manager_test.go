@@ -195,6 +195,45 @@ func TestMihomoManagerBackoffPreventsCrashLoop(t *testing.T) {
 	}
 }
 
+// TestMihomoManagerStartSemRespectsContext 验证等启动锁可被 ctx 取消。
+//
+// 冷启动含进程派生与最长 5s 端口等待。原先用 sync.Mutex，排队的请求无法在自身
+// 超时/取消时退出，客户端已放弃后仍继续占着 goroutine 与连接；且全局一把锁会让
+// N 个代理首次回源串行等待 5N 秒。
+func TestMihomoManagerStartSemRespectsContext(t *testing.T) {
+	t.Parallel()
+	mgr := NewMihomoManager("", t.TempDir())
+
+	// 先占住代理 1 的启动权，模拟一次正在进行的冷启动。
+	release, err := mgr.acquireStartSem(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("首次获取启动权失败：%v", err)
+	}
+
+	// 同代理的第二个请求在 50ms 后超时，必须返回 ctx 的错误而不是无限等待。
+	cancelled, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := mgr.acquireStartSem(cancelled, 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("等锁期间 ctx 超时应返回 DeadlineExceeded，得 %v", err)
+	}
+
+	// 不同代理互不阻塞：代理 2 在代理 1 仍被占用时也应立即拿到启动权。
+	otherRelease, err := mgr.acquireStartSem(context.Background(), 2)
+	if err != nil {
+		t.Fatalf("不同代理不应互相阻塞，得 %v", err)
+	}
+	otherRelease()
+
+	// 释放后同代理可再次获取。
+	release()
+	again, err := mgr.acquireStartSem(context.Background(), 1)
+	if err != nil {
+		t.Fatalf("释放后应可重新获取启动权，得 %v", err)
+	}
+	again()
+}
+
+// TestMihomoManagerBackoffGrowsExponentially 验证退避时长按失败次数递增且有上限。
 // TestMihomoManagerBackoffGrowsExponentially 验证退避时长按失败次数递增且有上限。
 func TestMihomoManagerBackoffGrowsExponentially(t *testing.T) {
 	mgr := NewMihomoManager("", t.TempDir())

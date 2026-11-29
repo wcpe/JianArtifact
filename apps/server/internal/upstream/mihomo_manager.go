@@ -100,29 +100,43 @@ type MihomoManager struct {
 	instances     map[int64]*managedMihomo
 	// backoff 记录每个代理 ID 的启动失败冷却状态（见 mihomoStartupBackoffBase）。
 	backoff map[int64]*mihomoBackoff
-	// startLocks 按代理 ID 提供启动互斥：启动含进程派生与最长 5s 端口等待，
+	// startSem 按代理 ID 提供启动互斥：启动含进程派生与最长 5s 端口等待，
 	// 必须按代理分锁而不是全局一把——全局锁会让 N 个代理首次回源时串行等待 5N 秒，
 	// 可能超过回源超时（#12）。
-	startLocks map[int64]*sync.Mutex
+	// 用容量 1 的 channel 而非 sync.Mutex，是为了让等锁也能被 ctx 取消：
+	// Mutex.Lock 不感知 ctx，排队的请求在客户端已放弃后仍会继续等下去。
+	startSem map[int64]chan struct{}
 	// capCached / capAt 缓存二进制能力探测结果（见 mihomoCapabilityTTL）。
 	capMu     sync.Mutex
 	capCached *MihomoCapabilities
 	capAt     time.Time
 }
 
-// startLockFor 返回某个代理 ID 的启动互斥锁（惰性创建）。
-func (m *MihomoManager) startLockFor(proxyID int64) *sync.Mutex {
+// startSemFor 返回某个代理 ID 的启动信号量（惰性创建，容量 1）。
+func (m *MihomoManager) startSemFor(proxyID int64) chan struct{} {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.startLocks == nil {
-		m.startLocks = make(map[int64]*sync.Mutex)
+	if m.startSem == nil {
+		m.startSem = make(map[int64]chan struct{})
 	}
-	lock, ok := m.startLocks[proxyID]
+	sem, ok := m.startSem[proxyID]
 	if !ok {
-		lock = &sync.Mutex{}
-		m.startLocks[proxyID] = lock
+		sem = make(chan struct{}, 1)
+		m.startSem[proxyID] = sem
 	}
-	return lock
+	return sem
+}
+
+// acquireStartSem 获取某代理的启动权，等锁期间可被 ctx 取消。
+// 成功时返回 true（调用方负责 release），ctx 先结束时返回 false 与其错误。
+func (m *MihomoManager) acquireStartSem(ctx context.Context, proxyID int64) (func(), error) {
+	sem := m.startSemFor(proxyID)
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 type mihomoBackoff struct {
@@ -248,9 +262,13 @@ func (m *MihomoManager) TransportFor(ctx context.Context, proxyID int64, configH
 	}
 
 	// 同一代理的启动串行化：按 proxyID 分锁，不同代理互不阻塞（#12）。
-	startLock := m.startLockFor(proxyID)
-	startLock.Lock()
-	defer startLock.Unlock()
+	// 等锁感知 ctx：冷启动含进程派生与最长 5s 端口等待，排队的请求若不能在自身
+	// 超时/取消时退出，就会在客户端已放弃之后继续占着 goroutine 与连接。
+	release, err := m.acquireStartSem(ctx, proxyID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	// 二次检查：等锁期间可能已被别的请求启动完成（或配置又被改回去）。
 	if tr, ok, stale := m.reuseTransport(proxyID, configHash); ok {
