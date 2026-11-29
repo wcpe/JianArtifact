@@ -14,7 +14,7 @@ import (
 
 // TestOpenServicesSurvivesPersistedFreeze 是该缺陷的**端到端**回归：
 // 从「磁盘上已有 frozen:true」出发，走真实 openServices 装配（含冻结回读与
-// FailInterruptedRunning 启动自愈），断言服务能装起来、任务被回收、且冻结仍然生效。
+// RecoverInterruptedOnStartup 启动自愈），断言服务能装起来、任务被回收、且冻结仍然生效。
 //
 // 为什么必须有这条而不能只靠 domain 层用例：领域层用例是手动
 // svc.SetBusinessWriteGate(freeze) 注入内存冻结态，绕过了 openServices 里

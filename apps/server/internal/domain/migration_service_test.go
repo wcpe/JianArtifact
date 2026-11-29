@@ -552,9 +552,9 @@ func TestMigrationServiceFailInterrupted(t *testing.T) {
 	if _, err := svc.Start(task.ID, nil); err != nil {
 		t.Fatalf("Start：%v", err)
 	}
-	n, err := svc.FailInterruptedRunning()
+	n, err := svc.RecoverInterruptedOnStartup()
 	if err != nil || n != 1 {
-		t.Fatalf("FailInterrupted n=%d err=%v", n, err)
+		t.Fatalf("RecoverInterruptedOnStartup n=%d err=%v", n, err)
 	}
 	got, _ := svc.Get(task.ID)
 	if got.Status != repository.MigrationStatusFailed {
@@ -577,7 +577,7 @@ func TestMigrationServiceInvalidSource(t *testing.T) {
 
 // TestMigrationServiceFailInterruptedIgnoresFreeze 钉住启动自愈不受写入冻结约束。
 //
-// 回归背景：FailInterruptedRunning 曾先过 requireBusinessWrite(writeGate)。冻结状态
+// 回归背景：RecoverInterruptedOnStartup（原名 FailInterruptedRunning）曾先过 requireBusinessWrite(writeGate)。冻结状态
 // 持久化（write-freeze.json）落地后，这条组合构成启动死锁——冻结中重启会回读到
 // frozen=true，于是启动自愈被自己挡下，openServices 返回错误、进程退出、systemd 重启、
 // 再次回读同一份文件，形成无限重启。而「冻结 → 备份 → 重启 → 解冻」是搬迁的标准流程，
@@ -609,7 +609,7 @@ func TestMigrationServiceFailInterruptedIgnoresFreeze(t *testing.T) {
 	_ = freeze.Freeze(time.Now().Add(time.Hour), "测试冻结")
 	svc.SetBusinessWriteGate(freeze)
 
-	n, err := svc.FailInterruptedRunning()
+	n, err := svc.RecoverInterruptedOnStartup()
 	if err != nil {
 		t.Fatalf("启动自愈不应被冻结挡住，却返回错误：%v", err)
 	}
