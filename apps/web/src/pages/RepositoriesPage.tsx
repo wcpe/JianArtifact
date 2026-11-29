@@ -380,12 +380,19 @@ export function RepositoriesPage() {
       cacheKey: canManage && createOpened ? `repositories:outbound-proxies:${user?.id}` : undefined,
     },
   );
-  const outboundProxyOptions = useMemo(() => {
-    const base = [{ value: "0", label: t("repoDetail.configOutboundProxyDirect") }];
+  const outboundProxyOptions = useMemo<
+    { value: string; label: string; disabled?: boolean }[]
+  >(() => {
+    const base: { value: string; label: string; disabled?: boolean }[] = [
+      { value: "0", label: t("repoDetail.configOutboundProxyDirect") },
+    ];
     for (const p of outboundProxiesState.data?.items ?? []) {
       base.push({
         value: String(p.id),
         label: `${p.name} [${p.kind.toUpperCase()}]${p.enabled ? "" : ` (${t("outboundProxies.disabled")})`}`,
+        // 已停用的代理必须不可选：后端 Exists 对 !Enabled 直接返回 ErrValidation，
+        // 选中后创建必然 400。label 已标注「已停用」，就不该允许选出必然失败的配置。
+        disabled: !p.enabled,
       });
     }
     return base;

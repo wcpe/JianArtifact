@@ -435,15 +435,27 @@ function ConfigTab({
   const proxiesState = useAsync(
     () => (repo?.type === "proxy" ? listOutboundProxies() : Promise.resolve(null)),
     [repo?.type],
-    { cacheKey: "repositories:outbound-proxies" },
+    {
+      // cacheKey 必须随「是否真的取数」变化：useAsync 的同键在途去重会复用同一个 Promise，
+      // 而这里非 proxy 仓库返回 null 占位。若键固定，hosted/group 的 null Promise 尚在途时
+      // 切到 proxy 仓库，proxy 的那次取数会被去重成 null，下拉静默只剩「直连」。
+      // 这也满足 useAsync 的「同键必须同语义」约束。
+      cacheKey: repo?.type === "proxy" ? "repositories:outbound-proxies" : undefined,
+    },
   );
-  const proxySelectOptions = useMemo(() => {
-    const base = [{ value: "0", label: t("repoDetail.configOutboundProxyDirect") }];
+  const proxySelectOptions = useMemo<{ value: string; label: string; disabled?: boolean }[]>(() => {
+    const base: { value: string; label: string; disabled?: boolean }[] = [
+      { value: "0", label: t("repoDetail.configOutboundProxyDirect") },
+    ];
     const items = proxiesState.data?.items ?? [];
     for (const p of items) {
       base.push({
         value: String(p.id),
         label: `${p.name} [${p.kind.toUpperCase()}]${p.enabled ? "" : ` (${t("outboundProxies.disabled")})`}`,
+        // 已停用的代理必须不可选：后端 OutboundProxyService.Exists 对 !Enabled 直接返回
+        // ErrValidation，选中后保存必然 400。既然 label 已经标注「已停用」，
+        // 就不该让用户选出这个必然失败的配置。
+        disabled: !p.enabled,
       });
     }
     return base;
