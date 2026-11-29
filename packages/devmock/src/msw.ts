@@ -2639,7 +2639,11 @@ export const handlers = [
       return proxyInvalid;
     }
     // 更新路径允许 -1（恢复继承），这是 proxy 独有的哨兵值（#B5-8）。
-    const ttlInvalid = validateRepoNegativeCacheTtl(existing.type, body.negativeCacheTtlSeconds, true);
+    const ttlInvalid = validateRepoNegativeCacheTtl(
+      existing.type,
+      body.negativeCacheTtlSeconds,
+      true,
+    );
     if (ttlInvalid) {
       return ttlInvalid;
     }

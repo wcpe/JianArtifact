@@ -2002,7 +2002,12 @@ describe("devmock 维护域：Maven 清理", () => {
     const hostedWithProxy = await fetch("http://localhost/api/v1/repositories", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...auth },
-      body: JSON.stringify({ name: "hosted-with-proxy", format: "maven", type: "hosted", outboundProxyId: 1 }),
+      body: JSON.stringify({
+        name: "hosted-with-proxy",
+        format: "maven",
+        type: "hosted",
+        outboundProxyId: 1,
+      }),
     });
     expect(hostedWithProxy.status).toBe(400);
 
@@ -2051,7 +2056,9 @@ describe("devmock 维护域：Maven 清理", () => {
       body: JSON.stringify({ negativeCacheTtlSeconds: 30 }),
     });
     expect(setTtl.status).toBe(200);
-    expect(((await setTtl.json()) as { negativeCacheTtlSeconds?: number }).negativeCacheTtlSeconds).toBe(30);
+    expect(
+      ((await setTtl.json()) as { negativeCacheTtlSeconds?: number }).negativeCacheTtlSeconds,
+    ).toBe(30);
 
     const cleared = await fetch("http://localhost/api/v1/repositories/npm-proxy", {
       method: "PATCH",
@@ -2059,7 +2066,9 @@ describe("devmock 维护域：Maven 清理", () => {
       body: JSON.stringify({ negativeCacheTtlSeconds: -1 }),
     });
     expect(cleared.status).toBe(200);
-    expect(((await cleared.json()) as { negativeCacheTtlSeconds?: number }).negativeCacheTtlSeconds).toBeUndefined();
+    expect(
+      ((await cleared.json()) as { negativeCacheTtlSeconds?: number }).negativeCacheTtlSeconds,
+    ).toBeUndefined();
 
     // 创建路径不接受 -1：继承是更新独有的语义。
     const createInherit = await fetch("http://localhost/api/v1/repositories", {
