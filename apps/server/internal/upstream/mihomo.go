@@ -158,7 +158,7 @@ var allowedMihomoNodeKeys = map[string]bool{
 	"heartbeat-interval":    true,
 	// 以下为各协议必需凭据字段：缺了它们，节点能通过校验却在 mihomo 启动阶段失败。
 	"psk":            true, // wireguard / snell
-	"private-key":    true, // wireguard
+	"private-key":    true, // wireguard / ssh
 	"public-key":     true, // wireguard
 	"pre-shared-key": true, // wireguard
 	"preshared-key":  true,
@@ -166,6 +166,8 @@ var allowedMihomoNodeKeys = map[string]bool{
 	"reserved":       true, // wireguard
 	"mtu":            true, // wireguard
 	"allowed-ips":    true,
+	"host-key":       true, // ssh：服务器主机密钥校验，缺了 ssh 节点无法完成握手
+	"encryption":     true, // vless：parseVLESSURI 会按分享链接写入，不在白名单即被静默剥掉
 	"key":            true, // mieru / sudoku 类
 }
 

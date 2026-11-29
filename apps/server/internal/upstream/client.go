@@ -269,6 +269,12 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 		if err != nil {
 			return nil, err
 		}
+		// resolver 返回 nil 传输层（typed nil 或实现缺陷给 (nil, nil)）时必须快速失败：
+		// http.Client 对 nil Transport 会退回 http.DefaultTransport，即静默直连，
+		// 且绕过本客户端注入的 SSRF dial 校验——与「绝不静默降级直连」的契约相反。
+		if rt == nil {
+			return nil, ErrProxyUnavailable
+		}
 		proxied := &http.Client{
 			Timeout:       timeout,
 			Transport:     rt,

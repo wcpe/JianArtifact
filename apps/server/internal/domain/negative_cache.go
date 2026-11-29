@@ -194,11 +194,15 @@ func (c *negativeCache) addEntry(repoID int64, path string, customTTL time.Durat
 			c.evictOldestLocked()
 		}
 	}
-	c.m[key] = negCacheEntry{
-		writtenAt: time.Now(),
-		customTTL: customTTL,
-		hasCustom: hasCustom,
+	// 存**钳制后**的 TTL，而不是调用方给的原始值。
+	// 否则 add 算出的 effectiveTTL 只用于 <=0 判断，写入的条目仍记着超长 customTTL：
+	// 读侧虽然还能靠 entryTTLLocked 取全局更短者兜住，但条目自身的字段与实际生效口径不一致，
+	// 任何直接读 customTTL 的地方（诊断快照、未来新增的读路径）都会看到与全局口径矛盾的数值。
+	entry := negCacheEntry{writtenAt: time.Now()}
+	if hasCustom {
+		entry.customTTL, entry.hasCustom = effectiveTTL, true
 	}
+	c.m[key] = entry
 }
 
 // remove 失效 (repoID, path) 的负缓存（写路径 Put/Delete/回源缓存成功时调用）。

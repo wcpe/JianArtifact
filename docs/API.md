@@ -186,6 +186,9 @@
   - `mihomo` 类型接受分享链接（`vless://` `vmess://` `trojan://` `ss://` `hysteria2://` `hy2://` `tuic://` `anytls://`）
     或 Clash/Mihomo 节点 YAML。**节点配置按字段白名单透传**：未知键（如 `dialer-proxy`、`interface-name`、
     `routing-mark`）会被丢弃而不是报错，避免分享链接夹带的客户端专属字段扩展出与产品语义无关的网络能力。
+    白名单**必须覆盖每种已声明协议的必需凭据字段**（`username`/`password`、`uuid`、wireguard 的
+    `private-key`/`peers`、ssh 的 `host-key`、vless 的 `encryption` 等）：少一个字段就会产出
+    「通过校验但缺凭据」的节点，症状是回源全部认证失败而预览与 YAML 表面看不出原因。
   - 凭据与节点配置以 AES-256-GCM 密文落库，主密钥来自 `JIAN_OUTBOUND_PROXY_KEY` 或数据目录下的
     `outbound-proxy.key`（0600，首次自动生成）。**该密钥不在备份包内**，见 [`OPERATIONS.md`](OPERATIONS.md)。
   - **仍被仓库引用的代理不可删除**（返回 `409`），先解绑再删。

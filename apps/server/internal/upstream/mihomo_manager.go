@@ -173,7 +173,13 @@ func (m *MihomoManager) probeCapabilities(ctx context.Context) MihomoCapabilitie
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(probeCtx, bin, "-v").CombinedOutput()
+	// 与环境变量策略保持一致：探测同样是派生第三方二进制，
+	// 不能让它继承 JIAN_JWT_SECRET / JIAN_OUTBOUND_PROXY_KEY / JIAN_UPSTREAM_CREDENTIAL_*
+	// 等本进程密钥（可经 /proc/<pid>/environ 或核心转储带出）。
+	// 探测本身不读节点配置，工作目录用系统临时目录即可。
+	cmd := exec.CommandContext(probeCtx, bin, "-v")
+	cmd.Env = minimalMihomoEnv(os.TempDir())
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		// 找到文件不等于能跑：架构不符、缺动态库、无执行位都会在这一步失败。
 		// 此时若仍报 Available=true，前端会把「可用」显示给运维，而实际每次回源都会失败。

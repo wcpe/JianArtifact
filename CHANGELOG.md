@@ -10,6 +10,9 @@
 
 ### 修复
 
+- **受管 Mihomo 的 `-v` 探测不再继承本进程密钥**：启动子进程早已改为最小环境变量集合，但 `Capabilities` 里的 `mihomo -v` 探测仍让第三方二进制继承完整 `os.Environ()`，其中含 `JIAN_JWT_SECRET` / `JIAN_OUTBOUND_PROXY_KEY` / `JIAN_UPSTREAM_CREDENTIAL_*`，可经 `/proc/<pid>/environ` 或核心转储带出。现与启动路径共用同一集合。
+- **代理传输层解析失败不再静默降级直连**：`resolver` 返回 nil 传输层时 `http.Client` 会退回 `http.DefaultTransport`——那是直连，且绕过本客户端注入的 SSRF dial 校验。现与「未注入 resolver」同样快速失败为 `ErrProxyUnavailable`。
+- **Mihomo 节点白名单补齐 `host-key` 与 `encryption`**：白名单必须覆盖每种已声明协议的必需凭据字段，否则节点通过校验却被静默剥掉字段——`ssh` 节点缺 `host-key` 无法完成主机密钥校验；`vless` 分享链接里的 `encryption` 由解析器写入后又被丢弃，节点字段与解析结果不一致。另把「负缓存条目存原始仓库级 TTL」改为存**钳制后**的有效值，使条目字段与 `entryTTLLocked` 的生效口径一致（命中判定本来已取全局更短者，此项是消除诊断快照与未来读路径看到矛盾数值的隐患）。
 - **出站代理绑定校验不再放行已停用代理，且不再把「保存」变成锁死**：`RepositoryService.validateConfig` 对 `outboundProxyId` 原先只要求代理**存在**，绑定一个已停用的代理能保存成功、运行时该仓库全部回源才 502，运维要跨两个页面才能定位；现在 `OutboundProxyService.Exists` 同时看 `enabled`，保存阶段即 `400`。反向影响也一并处理：仓库先前绑定的代理若**事后**被停用，无条件提交 `outboundProxyId` 会让改描述、改保留天数甚至不做改动直接保存都收到 `400`，只能切成「直连」才能保存（而那会实际改变回源走向）——前端因此只在用户真的改动下拉时才提交该字段。仓库列表与详情页的出站代理名称（`outboundProxyName`）在查询失败时降级为只回 `outboundProxyId` 并记服务端日志，不再静默缺失。
 - **负缓存 TTL 的 `-1`（恢复继承）只对 proxy 的更新生效**：`-1` 归一成 nil 后对 hosted/group 也会静默成功——域层 `validateConfig` 只能通过「字段非 nil」判定用户动过该字段，归一后它看不到这次修改，请求返回 `200` 并写出一条与实际不符的 `negativeCacheTtlSeconds=(inherit)` 审计（这两类仓库根本没有可继承的覆盖值）。现在只有 proxy 允许 `-1`，其余类型原样交给域层按「该字段必须为空」拒绝为 `400`；`-5` 这类非法负值同样不再被静默当成继承。
 - **Maven「有 pom 无 jar」负缓存中毒修复**：线上表现为构建能解析 `.pom`、同坐标 `.jar` 却永远 404，模块元数据一旦被解析就钉死、构建死锁（`com.mojang:logging`、`ink.ptms.core:v12004` 等）。根因是上游一次瞬时 404 被写成「该路径确认不存在」的负缓存，而 Maven 生态的 `.pom` 与 `.jar` 分两次发布，POM 命中恰恰证明同坐标应有 JAR。现在写入负缓存前会检查同坐标 POM 是否已本地缓存且 `packaging` 非 `pom`，命中则不写；查找范围**包含父 group**（POM 常被 group 里别的成员先拉走——只看本 proxy 会让守护对兄弟成员失效），SNAPSHOT 时间戳文件名（协议层会把 `foo-1.0-SNAPSHOT.jar` 改写成 `foo-1.0-<ts>-<n>.jar`）单独处理，`-sources.jar` / `-javadoc.jar` 等可选附件与 `packaging=pom` 模块仍正常负缓存。**这直接修掉了「pom 能拿到、jar 永久 404」这一族症状**。

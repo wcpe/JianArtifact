@@ -65,6 +65,49 @@ func TestGlobalTTLDisableExpiresCustomEntries(t *testing.T) {
 	}
 }
 
+// TestCustomTTLIsClampedOnWrite 是 CU-11 回归测试。
+//
+// addEntry 内部算出 effectiveTTL（仓库级 TTL 钳到全局上限）却只用来做 <=0 判断，
+// 写入条目时存的仍是调用方给的原始 customTTL。读侧 entryTTLLocked 虽然还能靠
+// 「取全局更短者」兜住命中判定，但条目字段本身与生效口径不一致——诊断快照与
+// 任何新增的直接读 customTTL 路径都会看到与全局口径矛盾的数值。
+// 本用例直接断言存储值已被钳制。
+func TestCustomTTLIsClampedOnWrite(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	srv := newNotFoundServer(t, &hits)
+	defer srv.Close()
+
+	svc, repos := newAssetService(t)
+	// 仓库级 3600s，全局只有 60s。
+	customTTL := 3600
+	cfg := repository.RepositoryConfig{RemoteURL: srv.URL, NegativeCacheTTLSeconds: &customTTL}
+	encoded, err := repository.EncodeRepositoryConfig(cfg)
+	if err != nil {
+		t.Fatalf("编码配置失败：%v", err)
+	}
+	repoID, err := repos.Create("clamp-proxy", "raw", "proxy", "public", encoded)
+	if err != nil {
+		t.Fatalf("创建 proxy：%v", err)
+	}
+	svc.SetNegativeCacheTTL(60 * time.Second)
+
+	if _, _, err := svc.Resolve(context.Background(), "clamp-proxy", "a/b.bin"); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("首次应 404，得 %v", err)
+	}
+
+	snap, err := svc.NegativeCacheSnapshot(domain.NegativeCacheFilter{RepositoryID: repoID})
+	if err != nil {
+		t.Fatalf("取快照失败：%v", err)
+	}
+	if len(snap.Items) != 1 {
+		t.Fatalf("应写入 1 条负缓存，实际 %d", len(snap.Items))
+	}
+	if got, want := snap.Items[0].Remaining, 60*time.Second; got > want {
+		t.Fatalf("条目剩余有效期 %v 超过全局上限 %v：仓库级 TTL 未被钳制（存了原始 3600s）", got, want)
+	}
+}
+
 // TestGroupSelfReferenceViaAliasRejected 是 B1-2 回归测试。
 //
 // 成环判定若只比字面名，`A 的成员写成 A 自己的别名` 这种自引用就能通过校验

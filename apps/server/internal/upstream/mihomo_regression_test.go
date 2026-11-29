@@ -86,6 +86,48 @@ func TestNetworkValueIsWhitelistedBeforePreview(t *testing.T) {
 	}
 }
 
+// TestNodeWhitelistKeepsSSHKeyAndVLESSEncryption 是 CU-4 回归测试。
+//
+// 一致性要求：allowedMihomoNodeKeys 必须覆盖 allowedMihomoProxyTypes 里每种协议的
+// **必需凭据字段**，否则节点通过校验却构造出缺凭据的配置，症状是回源全部认证失败、
+// 而预览与 YAML 表面看不出原因。
+//   - ssh 节点的 host-key 是主机密钥校验依据，缺了握手无法完成；
+//   - vless 的 encryption 由 parseVLESSURI 从分享链接写入（encryption=none 时不写），
+//     不在白名单就会被静默剥掉，节点字段与解析结果不一致。
+func TestNodeWhitelistKeepsSSHKeyAndVLESSEncryption(t *testing.T) {
+	sshNode, _, err := validateAndNormalizeMihomoNode(map[string]any{
+		"type":        "ssh",
+		"server":      "bastion.example.com",
+		"port":        22,
+		"username":    "jump",
+		"private-key": "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----",
+		"host-key":    []any{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfake"},
+	})
+	if err != nil {
+		t.Fatalf("合法 ssh 节点构造失败：%v", err)
+	}
+	if sshNode["host-key"] == nil {
+		t.Fatal("host-key 必须保留（否则 ssh 主机密钥校验无法完成）")
+	}
+	if sshNode["private-key"] == nil {
+		t.Fatal("private-key 必须保留（否则 ssh 无法认证）")
+	}
+
+	vlessNode, _, err := validateAndNormalizeMihomoNode(map[string]any{
+		"type":       "vless",
+		"server":     "hk.example.com",
+		"port":       443,
+		"uuid":       "11111111-1111-1111-1111-111111111111",
+		"encryption": "mlkem768x25519plus",
+	})
+	if err != nil {
+		t.Fatalf("合法 vless 节点构造失败：%v", err)
+	}
+	if vlessNode["encryption"] != "mlkem768x25519plus" {
+		t.Fatalf("encryption 必须保留（parseVLESSURI 会写入该字段），得 %v", vlessNode["encryption"])
+	}
+}
+
 // TestSocks5TransportRequiresContextDialer 是 #5 回归测试。
 //
 // 原实现有一条「裸 Dial + goroutine 竞速」的兜底：ctx 先返回后，

@@ -94,6 +94,18 @@ func TestClientDoRoutesViaHTTPProxyAndPreservesSSRFGuard(t *testing.T) {
 	if _, _, err := c.Fetch(missingCtx, "http://libraries.minecraft.example", "/a"); !errors.Is(err, ErrProxyUnavailable) {
 		t.Fatalf("未知 proxyID 应返回 ErrProxyUnavailable，得 %v", err)
 	}
+
+	// 4) resolver 返回 nil 传输层（typed nil 或实现缺陷给 (nil, nil)）同样不得静默降级：
+	// http.Client 对 nil Transport 会退回 http.DefaultTransport，那是直连且绕过本客户端的
+	// SSRF dial 校验。必须与「resolver==nil」同样快速失败。
+	nilTransport := NewClient(5 * time.Second)
+	nilTransport.SetProxyResolver(func(_ context.Context, _ int64) (http.RoundTripper, error) {
+		return nil, nil
+	})
+	nilCtx := WithOutboundProxyID(context.Background(), 42)
+	if _, _, err := nilTransport.Fetch(nilCtx, "http://libraries.minecraft.example", "/a"); !errors.Is(err, ErrProxyUnavailable) {
+		t.Fatalf("resolver 返回 nil 传输层应返回 ErrProxyUnavailable（不得回退 DefaultTransport 直连），得 %v", err)
+	}
 }
 
 func TestParseMihomoConfigShareURIsAndYAML(t *testing.T) {
