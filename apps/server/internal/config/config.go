@@ -27,6 +27,8 @@ const (
 	EnvJWTSecret              = "JIAN_JWT_SECRET"
 	EnvMigrationCredentialKey = "JIAN_MIGRATION_CREDENTIAL_KEY"
 	EnvMfaFactorKey           = "JIAN_MFA_FACTOR_KEY"
+	EnvOutboundProxyKey       = "JIAN_OUTBOUND_PROXY_KEY"   // 出站代理节点凭据/配置 AES-256-GCM 专用密钥
+	EnvMihomoBin              = "JIAN_MIHOMO_BIN"           // 可选：mihomo 可执行文件路径；空则按 DataDir/bin 与 PATH 自动发现
 	EnvUpstreamTimeout        = "JIAN_UPSTREAM_TIMEOUT"     // proxy 回源整体超时，单位秒
 	EnvPublicURL              = "JIAN_PUBLIC_URL"           // 对外基础 URL；CDN 域名，隐藏源站 IP
 	EnvEnabledFormats         = "JIAN_ENABLED_FORMATS"      // 启用的协议格式，逗号分隔
@@ -219,6 +221,7 @@ const (
 	secretFileName                   = "jwt.secret"
 	migrationCredentialKeyFileName   = "migration-credential.key"
 	mfaFactorKeyFileName             = "mfa-factor.key"
+	outboundProxyKeyFileName         = "outbound-proxy.key"
 	replicationCredentialKeyFileName = "replication-credential.key"
 )
 
@@ -232,6 +235,8 @@ type Config struct {
 	JWTSecret              []byte          // JWT HS256 签名密钥（不入库、不打印）
 	MigrationCredentialKey []byte          // 在线迁移凭据 AES-256-GCM 专用密钥（不入库、不打印）
 	MfaFactorKey           []byte          // 强认证因子种子 AES-256-GCM 专用密钥（不入库、不打印、不复用 JWT 密钥）
+	OutboundProxyKey       []byte          // 出站代理节点配置 AES-256-GCM 专用密钥（不入库、不打印）
+	MihomoBin              string          // 可选：mihomo 可执行文件路径（空则自动发现）
 	UpstreamTimeout        time.Duration   // proxy 回源整体超时
 	// AutoBlockBaseSeconds 是 proxy 上游 auto-block 退避起始时长：
 	// 首次失败的阻止窗口，之后每档翻倍。非正数（含非法值）已在解析期回落默认值。
@@ -416,6 +421,10 @@ func Load() (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	outboundProxyKey, err := loadOrCreateNamedKey(absData, EnvOutboundProxyKey, outboundProxyKeyFileName, "出站代理配置")
+	if err != nil {
+		return nil, err
+	}
 	enabledFormats, err := enabledFormats()
 	if err != nil {
 		return nil, err
@@ -439,6 +448,8 @@ func Load() (*Config, error) {
 		JWTSecret:                   secret,
 		MigrationCredentialKey:      migrationCredentialKey,
 		MfaFactorKey:                mfaFactorKey,
+		OutboundProxyKey:            outboundProxyKey,
+		MihomoBin:                   strings.TrimSpace(os.Getenv(EnvMihomoBin)),
 		UpstreamTimeout:             upstreamTimeout(),
 		AutoBlockBaseSeconds:        autoBlockBase(),
 		PublicURL:                   os.Getenv(EnvPublicURL),
@@ -974,19 +985,37 @@ func loadOrCreateNamedKey(dataDir, envName, fileName, label string) ([]byte, err
 		return key, nil
 	}
 	keyPath := filepath.Join(dataDir, fileName)
-	if key, err := os.ReadFile(keyPath); err == nil {
-		if len(key) != 32 {
-			return nil, fmt.Errorf("读取%s密钥：长度必须为 32 字节", label)
-		}
-		return key, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("读取%s密钥：%w", label, err)
-	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, fmt.Errorf("生成%s密钥：%w", label, err)
 	}
-	if err := os.WriteFile(keyPath, key, 0o600); err != nil {
+	// 原子创建：CLI 与服务共享同一 DataDir 时可能并发首次启动。
+	// 若用「ReadFile 判不存在 → 生成 → WriteFile 覆盖」，两进程会各自生成一份，
+	// 后写者覆盖先写者，而先启动的进程内存里持有的是旧密钥——之后重启读到新密钥，
+	// 已落库的密文（出站代理配置、迁移凭据）全部解密失败且只能重录。
+	// O_CREATE|O_EXCL 保证只有一个赢家：赢家写入自己的密钥，输家回读赢家写的文件。
+	f, err := os.OpenFile(keyPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			// 输家：回读既有密钥，保证同一数据目录只有一份权威密钥。
+			existing, readErr := os.ReadFile(keyPath)
+			if readErr != nil {
+				return nil, fmt.Errorf("读取%s密钥：%w", label, readErr)
+			}
+			if len(existing) != 32 {
+				// 可能是赢家尚未写完；这是启动期竞态窗口，按「需人工处理」失败更安全，
+				// 避免用残缺密钥加密后写进数据库。
+				return nil, fmt.Errorf("读取%s密钥：长度必须为 32 字节", label)
+			}
+			return existing, nil
+		}
+		return nil, fmt.Errorf("持久化%s密钥：%w", label, err)
+	}
+	if _, err := f.Write(key); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("持久化%s密钥：%w", label, err)
+	}
+	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("持久化%s密钥：%w", label, err)
 	}
 	fmt.Fprintf(os.Stderr, "警告：未设置 %s，已在 %s 生成并持久化随机%s密钥；生产环境建议显式配置。\n", envName, keyPath, label)

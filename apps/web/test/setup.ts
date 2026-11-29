@@ -4,7 +4,12 @@ import { Blob as NodeBlob, File as NodeFile } from "node:buffer";
 
 import { configure } from "@testing-library/react";
 import { server } from "@jianartifact/devmock/node";
-import { resetDevMockScenario, resetStore, resetMockBackups } from "@jianartifact/devmock";
+import {
+  resetDevMockScenario,
+  resetStore,
+  resetMockBackups,
+  resetMockOutboundProxies,
+} from "@jianartifact/devmock";
 
 import { clearAsyncCache } from "../src/hooks/useAsync";
 import i18n from "../src/i18n";
@@ -166,6 +171,8 @@ afterEach(() => {
   resetStore();
   // 备份包 mock 状态是独立内存态，不随 resetStore 复位，需单独清理。
   resetMockBackups();
+  // 出站代理池同样是模块级内存态（新建/删除会持续累积），也要复位。
+  resetMockOutboundProxies();
   localStorage.clear();
   // 语言是全局单例状态，用例后复位到基线，避免泄漏到下一用例（偏好由 localStorage 承载，
   // 上面已清空；这里复位 i18next 实例本身）。已经是基线时跳过，省掉一次多余的异步切换。

@@ -56,6 +56,77 @@ function err(code: string, message: string, status: number) {
   return HttpResponse.json({ error: { code, message } }, { status });
 }
 
+/**
+ * validateRepoOutboundProxy 按真实后端契约校验仓库的 outboundProxyId。
+ *
+ * 后端 `RepositoryService.validateConfig` 的规则：
+ * - hosted / group 不得携带该字段（任何非 0 值都 400）；
+ * - proxy 上该字段必须指向**存在且启用**的代理（`OutboundProxyService.Exists`）。
+ *
+ * 少了这层校验，mock 会把任意 id（含不存在、已停用）直接落库，
+ * 于是「绑定不存在的代理应 400」「停用代理不可绑定」这两条前端错误分支在 mock 下永远测不到（#3）。
+ *
+ * 返回 null 表示通过，否则返回应回给调用方的 400 响应。
+ */
+function validateRepoOutboundProxy(
+  type: Repository["type"],
+  outboundProxyId: number | undefined,
+): ReturnType<typeof err> | null {
+  if (!outboundProxyId) {
+    return null;
+  }
+  if (type !== "proxy") {
+    return err("bad_request", "仅 proxy 仓库可绑定出站代理", 400);
+  }
+  const proxy = mockOutboundProxies.find((p) => p.id === outboundProxyId);
+  if (!proxy) {
+    return err("bad_request", "指定的出站代理不存在", 400);
+  }
+  if (!proxy.enabled) {
+    return err("bad_request", "指定的出站代理已停用", 400);
+  }
+  return null;
+}
+
+/**
+ * validateRepoNegativeCacheTtl 校验负缓存 TTL 的三态语义。
+ *
+ * 真实后端 `validateConfig` 的规则：0..3600 合法、越界 400；
+ * -1 只在**更新 proxy** 时表示「恢复继承」，是其独有的哨兵值（创建路径不接受负数）；
+ * hosted / group 完全不得携带该字段。
+ *
+ * 原先 store 用一个 undefined 同时承载「不设置」和「非法值」，
+ * 越界值被静默吞掉（创建变成隐式继承、更新变成静默重置为继承），
+ * 把前端的错误分支变成了假通过（#4 / #B5-8）。
+ *
+ * 返回 null 表示通过，否则返回应回给调用方的 400 响应。
+ */
+function validateRepoNegativeCacheTtl(
+  type: Repository["type"],
+  value: number | undefined,
+  allowInherit: boolean,
+): ReturnType<typeof err> | null {
+  if (value === undefined) {
+    return null;
+  }
+  if (!Number.isFinite(value)) {
+    return err("bad_request", "负缓存 TTL 须为整数", 400);
+  }
+  if (value === -1) {
+    if (!allowInherit || type !== "proxy") {
+      return err("bad_request", "仅 proxy 仓库在更新时可恢复继承负缓存 TTL", 400);
+    }
+    return null;
+  }
+  if (value < 0 || value > 3600) {
+    return err("bad_request", "负缓存 TTL 须在 0-3600 秒之间", 400);
+  }
+  if (type !== "proxy") {
+    return err("bad_request", "仅 proxy 仓库可设置负缓存 TTL", 400);
+  }
+  return null;
+}
+
 /** 后端 `CleanupKind*` 常量：未知类别必须 400，不能静默返回空清单。 */
 const KNOWN_CLEANUP_KINDS = new Set(["empty_dirs", "stale_uploads", "pre_restore", "quarantine"]);
 
@@ -1124,6 +1195,8 @@ interface CreateRepoBody {
   quotaAssets?: number;
   /** 代理缓存保留天数（0/缺省 = 关闭；仅 proxy 有语义）。 */
   cacheRetentionDays?: number;
+  outboundProxyId?: number;
+  negativeCacheTtlSeconds?: number;
 }
 
 interface AssetOperationBody {
@@ -1757,8 +1830,11 @@ export const handlers = [
       userId === MOCK_ADMIN_ID
         ? store.listRepositories(1, 100_000).items
         : store.listAccessibleRepositories(userId, 1, 100_000).items;
+    // 列表出口同样要补 outboundProxyName：真实后端在列表里按 NameMap() 批量补全，
+    // 只在 create/update 装饰会让 mock 下「绑定代理名称」在列表/详情页始终缺失。
+    // 必须在排序前装饰——sortRepoItems 接受的是精简的 RepoLike。
     const sorted = sortRepoItems(
-      source,
+      source.map(decorateRepoOutboundProxyName),
       url.searchParams.get("sort"),
       url.searchParams.get("order") === "desc",
     );
@@ -2494,6 +2570,16 @@ export const handlers = [
     if (!body.name || !body.format || !body.type) {
       return err("bad_request", "名称 / 格式 / 类型必填", 400);
     }
+    // 与真实后端 validateConfig 对齐：创建路径不接受 -1（继承是更新独有的语义），
+    // 且代理绑定须存在、启用，hosted/group 不得携带代理与 TTL（#3 / #B5-8）。
+    const proxyInvalid = validateRepoOutboundProxy(body.type, body.outboundProxyId);
+    if (proxyInvalid) {
+      return proxyInvalid;
+    }
+    const ttlInvalid = validateRepoNegativeCacheTtl(body.type, body.negativeCacheTtlSeconds, false);
+    if (ttlInvalid) {
+      return ttlInvalid;
+    }
     const repo = store.createRepository({
       name: body.name,
       format: body.format,
@@ -2506,11 +2592,13 @@ export const handlers = [
       quotaBytes: body.quotaBytes,
       quotaAssets: body.quotaAssets,
       cacheRetentionDays: body.cacheRetentionDays,
+      outboundProxyId: body.outboundProxyId,
+      negativeCacheTtlSeconds: body.negativeCacheTtlSeconds,
     });
     if (!repo) {
       return err("conflict", "仓库名已存在", 409);
     }
-    return HttpResponse.json(repo, { status: 201 });
+    return HttpResponse.json(decorateRepoOutboundProxyName(repo), { status: 201 });
   }),
 
   // 开发态返回当前实例启动时启用的格式。
@@ -2531,6 +2619,8 @@ export const handlers = [
       visibility?: Repository["visibility"];
       description?: string;
       remoteUrl?: string;
+      outboundProxyId?: number;
+      negativeCacheTtlSeconds?: number;
       members?: string[];
       aliases?: string[];
       /** 存储配额局部补丁（缺省 = 不修改，0 = 改为不限）。 */
@@ -2539,8 +2629,28 @@ export const handlers = [
       /** 代理缓存保留天数局部补丁（缺省 = 不修改，0 = 关闭）。 */
       cacheRetentionDays?: number;
     };
+    // 类型从既有仓库读取：代理绑定与 TTL 的合法性都取决于仓库类型。
+    const existing = store.findRepository(String(params.name));
+    if (!existing) {
+      return err("not_found", "仓库不存在", 404);
+    }
+    const proxyInvalid = validateRepoOutboundProxy(existing.type, body.outboundProxyId);
+    if (proxyInvalid) {
+      return proxyInvalid;
+    }
+    // 更新路径允许 -1（恢复继承），这是 proxy 独有的哨兵值（#B5-8）。
+    const ttlInvalid = validateRepoNegativeCacheTtl(
+      existing.type,
+      body.negativeCacheTtlSeconds,
+      true,
+    );
+    if (ttlInvalid) {
+      return ttlInvalid;
+    }
     const repo = store.updateRepository(String(params.name), body);
-    return repo ? HttpResponse.json(repo) : err("not_found", "仓库不存在", 404);
+    return repo
+      ? HttpResponse.json(decorateRepoOutboundProxyName(repo))
+      : err("not_found", "仓库不存在", 404);
   }),
 
   // 仓库重命名（仅管理员）：旧名自动转为别名，仍可通过旧名解析到该仓库。
@@ -4302,4 +4412,251 @@ export const handlers = [
       assets,
     });
   }),
+
+  // —— 全局出站代理池（含 Mihomo 协议） ——
+  http.get("*/api/v1/outbound-proxies", ({ request }) => {
+    const denied = adminUnauthorized(request);
+    if (denied) {
+      return denied;
+    }
+    return HttpResponse.json({
+      // 每次响应都实时反查绑定，避免列表页「绑定仓库」列永远为空（#8）。
+      items: mockOutboundProxies.map((p) => ({
+        ...p,
+        boundRepositories: boundRepositoriesOf(p.id),
+      })),
+      mihomoAvailable: true,
+      mihomoVersion: "Mihomo Meta v1.19.0 linux amd64",
+      mihomoBinary: "/usr/local/bin/mihomo",
+    });
+  }),
+
+  http.post("*/api/v1/outbound-proxies", async ({ request }) => {
+    const denied = adminUnauthorized(request);
+    if (denied) {
+      return denied;
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      name?: string;
+      kind?: "http" | "socks5" | "mihomo";
+      description?: string;
+      config?: string;
+      enabled?: boolean;
+    };
+    if (!body.name?.trim() || !body.kind || !body.config?.trim()) {
+      return err("bad_request", "名称、协议类型与配置必填", 400);
+    }
+    if (mockOutboundProxies.some((p) => p.name === body.name!.trim())) {
+      return err("conflict", "代理名称已存在", 409);
+    }
+    const now = new Date().toISOString();
+    const created: MockOutboundProxy = {
+      id: ++mockOutboundProxySeq,
+      name: body.name.trim(),
+      kind: body.kind,
+      description: body.description?.trim() ?? "",
+      endpointPreview: maskProxyEndpoint(body.kind, body.config),
+      enabled: body.enabled ?? true,
+      boundRepositories: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    mockOutboundProxies.push(created);
+    return HttpResponse.json(created, { status: 201 });
+  }),
+
+  http.put("*/api/v1/outbound-proxies/:id", async ({ request, params }) => {
+    const denied = adminUnauthorized(request);
+    if (denied) {
+      return denied;
+    }
+    const id = Number(params.id);
+    const target = mockOutboundProxies.find((p) => p.id === id);
+    if (!target) {
+      return err("not_found", "出站代理不存在", 404);
+    }
+    const body = (await request.json().catch(() => ({}))) as {
+      name?: string;
+      kind?: "http" | "socks5" | "mihomo";
+      description?: string;
+      config?: string;
+      enabled?: boolean;
+    };
+    // PUT 必须补齐 POST 已有的校验，否则前端错误分支无法验证（#9）：
+    // 空名 400、重名 409、切换协议类型但不重传 config 400（真实 API 行为）。
+    // 用可选链判空：请求体传 null 时 `null !== undefined` 成立，直接 .trim() 会抛
+    // TypeError 让 MSW 回 500，而真实 API 对这种输入回 400。
+    if (body.name !== undefined && !body.name?.trim()) {
+      return err("bad_request", "代理名称不能为空", 400);
+    }
+    if (body.name !== undefined) {
+      const nextName = body.name.trim();
+      if (mockOutboundProxies.some((p) => p.id !== id && p.name === nextName)) {
+        return err("conflict", "代理名称已存在", 409);
+      }
+      target.name = nextName;
+    }
+    if (body.kind !== undefined && body.kind !== target.kind && !body.config?.trim()) {
+      return err("bad_request", "切换代理协议类型时必须提供新的代理配置", 400);
+    }
+    if (body.kind !== undefined) target.kind = body.kind;
+    if (body.description !== undefined) target.description = body.description?.trim() ?? "";
+    if (body.enabled !== undefined) target.enabled = body.enabled;
+    if (body.config?.trim()) {
+      target.endpointPreview = maskProxyEndpoint(target.kind, body.config);
+    }
+    target.updatedAt = new Date().toISOString();
+    return HttpResponse.json(target);
+  }),
+
+  http.delete("*/api/v1/outbound-proxies/:id", ({ request, params }) => {
+    const denied = adminUnauthorized(request);
+    if (denied) {
+      return denied;
+    }
+    const id = Number(params.id);
+    const idx = mockOutboundProxies.findIndex((p) => p.id === id);
+    const target = idx >= 0 ? mockOutboundProxies[idx] : undefined;
+    if (!target) {
+      return err("not_found", "出站代理不存在", 404);
+    }
+    // 实时反查仓库绑定，而不是读硬编码的 boundRepositories（#8）。
+    const bound = boundRepositoriesOf(id);
+    if (bound.length > 0) {
+      return err("conflict", `代理仍被以下仓库使用，请先解除绑定：${bound.join(", ")}`, 409);
+    }
+    mockOutboundProxies.splice(idx, 1);
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  http.post("*/api/v1/outbound-proxies/:id/test", ({ request, params }) => {
+    const denied = adminUnauthorized(request);
+    if (denied) {
+      return denied;
+    }
+    const id = Number(params.id);
+    const target = mockOutboundProxies.find((p) => p.id === id);
+    if (!target) {
+      return err("not_found", "出站代理不存在", 404);
+    }
+    return HttpResponse.json({
+      ok: true,
+      statusCode: 200,
+      latencyMs: 86,
+      message: "上游响应 HTTP 200",
+    });
+  }),
 ];
+
+interface MockOutboundProxy {
+  id: number;
+  name: string;
+  kind: "http" | "socks5" | "mihomo";
+  description: string;
+  endpointPreview: string;
+  enabled: boolean;
+  boundRepositories: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+const MOCK_MIHOMO_PREVIEW = "vless://hk.example.com:443 (reality)";
+
+// maskProxyEndpoint 生成与真实实现等价的脱敏预览：
+// 标准代理地址剥离 userinfo（密码绝不出现在设置页列表与网络面板），
+// mihomo 节点固定用一条脱敏样例串。真实 API 走 upstream.ValidateStandardProxyURL，
+// 这里做等价收敛，避免 mock 把明文凭据渲染到界面上（#7）。
+function maskProxyEndpoint(kind: string, config: string): string {
+  if (kind === "mihomo") {
+    return MOCK_MIHOMO_PREVIEW;
+  }
+  const raw = (config ?? "").trim();
+  if (!raw) {
+    return "";
+  }
+  try {
+    const u = new URL(raw);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    // 解析不了就不回显原文：宁可空串，也不把可能的凭据漏到界面。
+    return "";
+  }
+}
+
+// boundRepositoriesOf 从仓库 store 实时反查绑定关系。
+// 原实现给每个代理硬编码 `boundRepositories: []` 且全仓无写入点，
+// 导致「代理仍被引用」的 409 约束永远测不到、删除后还会留下悬空引用（#8）。
+function boundRepositoriesOf(id: number): string[] {
+  return store
+    .listRepositories(1, 10000)
+    .items.filter((r) => r.type === "proxy" && r.outboundProxyId === id)
+    .map((r) => r.name);
+}
+
+// decorateRepoOutboundProxyName 补全仓库的只读展示字段 outboundProxyName。
+//
+// 该字段由真实后端按 NameByID 批量补全，mock 的 store 看不到代理池（那是本文件的模块级状态），
+// 所以在响应出口统一装饰，让 create/update/list 各路径行为一致（#2）。
+// 入参用泛型而非具体 Repository：列表端点返回的是精简的 RepoLike，
+// 而装饰只依赖 outboundProxyId 一个字段，泛型可让列表与单条响应共用同一个装饰器。
+// 返回类型用交叉类型补上只读字段，调用方才能在类型层面看到 outboundProxyName；
+// 只写 T 会把装饰出来的字段抹掉，容易误以为响应里没有名称（#5）。
+function decorateRepoOutboundProxyName<T extends { outboundProxyId?: number }>(
+  repo: T,
+): T & { outboundProxyName?: string } {
+  if (!repo.outboundProxyId) {
+    return repo;
+  }
+  const proxy = mockOutboundProxies.find((p) => p.id === repo.outboundProxyId);
+  return proxy ? { ...repo, outboundProxyName: proxy.name } : repo;
+}
+
+let mockOutboundProxySeq = 0;
+const mockOutboundProxies: MockOutboundProxy[] = [];
+
+// mockOutboundProxiesSeed 返回种子代理池的**新副本**。
+// 每次返回新对象，避免 reset 后残留上一条用例的字段改动。
+function mockOutboundProxiesSeed(): MockOutboundProxy[] {
+  return [
+    {
+      id: 1,
+      name: "local-mihomo-mixed",
+      kind: "socks5",
+      description: "本机 Mihomo mixed-port 出口",
+      endpointPreview: "socks5h://127.0.0.1:7890",
+      enabled: true,
+      boundRepositories: [],
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: 2,
+      name: "hk-reality",
+      kind: "mihomo",
+      description: "香港 VLESS Reality 节点（托管 Mihomo）",
+      endpointPreview: MOCK_MIHOMO_PREVIEW,
+      enabled: true,
+      boundRepositories: [],
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+}
+
+// 初始化：种子灌入 + 序号由**当前最大 id** 推导。
+// 按条数推导会隐式假设种子 id 恰为 1..n 连续，一旦种子改为非连续 id（如 [1, 2, 5]），
+// 新建会先产出 4 再产出 5，第二次即与种子撞 id（#10 / #B5-6）。
+mockOutboundProxies.push(...mockOutboundProxiesSeed());
+mockOutboundProxySeq = maxOutboundProxyId();
+
+// maxOutboundProxyId 返回当前代理池的最大 id（空池为 0），作为自增序号的起点。
+function maxOutboundProxyId(): number {
+  return mockOutboundProxies.reduce((max, proxy) => Math.max(max, proxy.id), 0);
+}
+
+// resetMockOutboundProxies 复位代理池与序号（对比同文件的 resetMockBackups）。
+// 少了它，测试用例间新建/删除的代理会互相污染（#10）。
+export function resetMockOutboundProxies(): void {
+  mockOutboundProxies.splice(0, mockOutboundProxies.length, ...mockOutboundProxiesSeed());
+  mockOutboundProxySeq = maxOutboundProxyId();
+}

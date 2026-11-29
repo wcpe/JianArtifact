@@ -49,6 +49,14 @@ type RepositoryService struct {
 	// 降级为播种初值），写入发生在 HTTP 处理 goroutine、读取发生在并发的搜索请求里。
 	// 普通字段就是数据竞态——-race 会抓到，生产上则表现为"偶发读到半个值"这种更难查的形态。
 	searchTimeoutNanos atomic.Int64
+	// outboundProxyExists 校验出站代理 ID 是否存在（wiring 注入 OutboundProxyService.Exists；nil 表示不做存在性校验）。
+	outboundProxyExists func(int64) (bool, error)
+	// negCacheInvalidator 在仓库配置更新或重新上线时级联失效本仓及父级 group 的 404 负缓存。
+	negCacheInvalidator func(int64)
+	// groupGraphInvalidator 在仓库增删改（成员/别名/类型）后丢弃父 group 图缓存。
+	// 与 negCacheInvalidator 分开：后者按 ID 定向失效负缓存条目，前者只清结构快照，
+	// 两者触发点不同（创建/删除/重命名不涉及负缓存条目，但都会改变成员图）。
+	groupGraphInvalidator func()
 }
 
 // NewRepositoryService 构造 RepositoryService。settings 与 users 供匿名判定
@@ -57,6 +65,28 @@ func NewRepositoryService(repos *repository.RepoRepo, acls *repository.AclRepo, 
 	s := &RepositoryService{repos: repos, acls: acls, assets: assets, settings: settings, users: users, enabled: formats.Default()}
 	s.searchTimeoutNanos.Store(int64(searchTimeoutDefault))
 	return s
+}
+
+// SetOutboundProxyValidator 注入出站代理存在性校验回调。
+func (s *RepositoryService) SetOutboundProxyValidator(fn func(int64) (bool, error)) {
+	s.outboundProxyExists = fn
+}
+
+// SetNegativeCacheInvalidator 注入仓库负缓存级联失效回调（配置变更/重新上线时触发）。
+func (s *RepositoryService) SetNegativeCacheInvalidator(fn func(int64)) {
+	s.negCacheInvalidator = fn
+}
+
+// SetGroupGraphInvalidator 注入父 group 图缓存失效回调（仓库增删改、成员/别名变化时触发）。
+func (s *RepositoryService) SetGroupGraphInvalidator(fn func()) {
+	s.groupGraphInvalidator = fn
+}
+
+// invalidateGroupGraph 在仓库结构变化后通知图缓存失效；未注入时为无操作。
+func (s *RepositoryService) invalidateGroupGraph() {
+	if s != nil && s.groupGraphInvalidator != nil {
+		s.groupGraphInvalidator()
+	}
 }
 
 // SetSearchTimeout 注入检索语句的预算上限（覆盖范围见 searchContext）。
@@ -380,6 +410,8 @@ func (s *RepositoryService) Create(name, format, typ, visibility, description st
 		Name: name, Format: repo.Format, Type: repo.Type,
 		Visibility: repo.Visibility, Description: repo.Description, Config: repo.Config,
 	})
+	// 新仓库可能被后续创建的 group 引用；旧图不含它，必须重建。
+	s.invalidateGroupGraph()
 	return repo, nil
 }
 
@@ -421,6 +453,11 @@ func (s *RepositoryService) Update(name, visibility string, description *string,
 		if err := s.repos.UpdateConfig(repo.Name, configJSON); err != nil {
 			return nil, mapNotFound(err)
 		}
+		if s.negCacheInvalidator != nil {
+			s.negCacheInvalidator(repo.ID)
+		}
+		// 配置可能改了 members，父 group 图的边随之变化。
+		s.invalidateGroupGraph()
 	}
 	if description != nil {
 		if err := s.repos.UpdateDescription(repo.Name, *description); err != nil {
@@ -509,6 +546,8 @@ func (s *RepositoryService) Rename(name, newName string) (*repository.Repository
 		Name: renamed.Name, Format: renamed.Format, Type: renamed.Type,
 		Visibility: renamed.Visibility, Description: renamed.Description, Config: renamed.Config,
 	})
+	// 重命名把旧名登记为别名：图里按名字建边，旧边会指到已失效的名字，必须重建。
+	s.invalidateGroupGraph()
 	return renamed, nil
 }
 
@@ -527,13 +566,19 @@ func (s *RepositoryService) SetOnline(name string, online bool) error {
 	if err := s.repos.SetOnline(repo.Name, online); err != nil {
 		return mapNotFound(err)
 	}
+	if online && s.negCacheInvalidator != nil {
+		s.negCacheInvalidator(repo.ID)
+	}
 	return nil
 }
 
 // validateConfig 校验仓库配置，按仓库类型校验结构化配置：
-//   - hosted：remoteUrl、credentialRef 与 members 均须为空；
-//   - proxy：remoteUrl 必填且为合法 http/https 绝对地址，members 与 immutableRelease 须为空或 false，credentialRef 可选且必须是环境变量引用名；
-//   - group：members 必填（≥1），每个成员须存在、与本仓 format 一致且非自引用，remoteUrl、credentialRef 与 immutableRelease 须为空或 false。
+//   - hosted：remoteUrl、credentialRef、outboundProxyId、negativeCacheTtlSeconds 与 members 均须为空；
+//   - proxy：remoteUrl 必填且为合法 http/https 绝对地址，members 与 immutableRelease 须为空或 false，
+//     credentialRef 可选且必须是环境变量引用名，outboundProxyId 可选且必须指向已存在的出站代理，
+//     negativeCacheTtlSeconds 可选（0=关闭，1..3600=自定义秒数）；
+//   - group：members 必填（≥1），每个成员须存在、与本仓 format 一致且非自引用，
+//     remoteUrl、credentialRef、outboundProxyId、negativeCacheTtlSeconds 与 immutableRelease 须为空或 false。
 //
 // cacheRetentionDays（代理缓存保留）只对 proxy 有意义，hosted/group 必须为 0，
 // proxy 上 0 = 关闭（默认）且不接受负数；存储配额 quotaBytes/quotaAssets 为仓库级上限，
@@ -545,9 +590,15 @@ func (s *RepositoryService) validateConfig(name, format, typ string, cfg reposit
 	if cfg.QuotaBytes < 0 || cfg.QuotaAssets < 0 {
 		return fmt.Errorf("%w: 存储配额不能为负数", ErrValidation)
 	}
+	if cfg.OutboundProxyID < 0 {
+		return fmt.Errorf("%w: 出站代理 ID 非法", ErrValidation)
+	}
+	if cfg.NegativeCacheTTLSeconds != nil && (*cfg.NegativeCacheTTLSeconds < 0 || *cfg.NegativeCacheTTLSeconds > 3600) {
+		return fmt.Errorf("%w: 负缓存 TTL 须在 0-3600 秒之间", ErrValidation)
+	}
 	switch typ {
 	case "hosted":
-		if cfg.RemoteURL != "" || cfg.CredentialRef != "" || len(cfg.Members) > 0 || cfg.CacheRetentionDays != 0 {
+		if cfg.RemoteURL != "" || cfg.CredentialRef != "" || cfg.OutboundProxyID != 0 || cfg.NegativeCacheTTLSeconds != nil || len(cfg.Members) > 0 || cfg.CacheRetentionDays != 0 {
 			return ErrValidation
 		}
 	case "proxy":
@@ -568,8 +619,17 @@ func (s *RepositoryService) validateConfig(name, format, typ string, cfg reposit
 		if cfg.CredentialRef != "" && !validCredentialRef(cfg.CredentialRef) {
 			return ErrValidation
 		}
+		if cfg.OutboundProxyID > 0 && s.outboundProxyExists != nil {
+			exists, err := s.outboundProxyExists(cfg.OutboundProxyID)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return fmt.Errorf("%w: 指定的出站代理不存在", ErrValidation)
+			}
+		}
 	case "group":
-		if cfg.RemoteURL != "" || cfg.CredentialRef != "" || cfg.ImmutableRelease || len(cfg.Members) == 0 || cfg.CacheRetentionDays != 0 {
+		if cfg.RemoteURL != "" || cfg.CredentialRef != "" || cfg.OutboundProxyID != 0 || cfg.NegativeCacheTTLSeconds != nil || cfg.ImmutableRelease || len(cfg.Members) == 0 || cfg.CacheRetentionDays != 0 {
 			return ErrValidation
 		}
 		if cfg.QuotaBytes != 0 || cfg.QuotaAssets != 0 {
@@ -588,6 +648,13 @@ func (s *RepositoryService) validateConfig(name, format, typ string, cfg reposit
 				return ErrValidation
 			}
 		}
+		// 成环检测：group 允许嵌套 group，读路径会按成员递归下发回源。
+		// 若允许 A→B 与 B→A 共存，单个请求就会按分支因子在 16 层深度内指数放大
+		// （2-环约 2^16 个 goroutine 与同量级本地查询），构成可被配置触发的自我 DoS。
+		// 这里在写入侧拒绝，读路径另带 visited 兜底（防止历史脏数据）。
+		if err := s.validateGroupAcyclic(name, cfg.Members); err != nil {
+			return err
+		}
 	default:
 		// 未知类型交由持久化层的 CHECK 约束拒绝（返回后映射为内部错误）。
 	}
@@ -597,6 +664,73 @@ func (s *RepositoryService) validateConfig(name, format, typ string, cfg reposit
 func validateFormatType(format, typ string) error {
 	if format == "gomod" && typ != "proxy" {
 		return ErrValidation
+	}
+	return nil
+}
+
+// maxGroupMembershipDepth 限制 group 嵌套的可达深度，与读路径的 maxResolveDepth 对齐：
+// 写入侧若允许更深的结构，读路径会在超深处直接判「不存在」，把结构错误伪装成 404。
+const maxGroupMembershipDepth = maxResolveDepth
+
+// validateGroupAcyclic 判定「把 members 挂到名为 groupName 的 group 上」之后是否会形成环。
+//
+// 判定方式是沿 members 向下的现有多层 group 做 DFS，只要触及 groupName 本身就成环。
+// 之所以不能只看直接成员：A→B→C 之后再把 C 的成员加回 A 是合法的两步操作，
+// 只有沿成员链走到底才能发现。
+//
+// 未建成的仓库（成员名解析不到）不参与判定——它们在后续步骤里自己会被创建，
+// 且届时各自的 validateConfig 会重新校验，这里不抢先报错。
+func (s *RepositoryService) validateGroupAcyclic(groupName string, members []string) error {
+	// 目标 group 的 ID 才是判环的正确依据：成员允许写别名（GetByName 会解析到主名仓库），
+	// 若只比字面名，`A 的成员写成 A 自己的别名` 这种自引用就能通过校验。
+	// 读路径的 visited 会把该 group 的任意路径收口成 404，运维看到「整个聚合仓全 404」
+	// 而配置页毫无提示——所以必须在写入侧按 ID 拦住。
+	targetID := int64(0)
+	if target, err := s.repos.GetByName(groupName); err == nil && target != nil {
+		targetID = target.ID
+	}
+	// visited 记录本次已经展开过的 group，避免菱形成员结构被重复展开成指数遍历。
+	// 它只做剪枝，不参与「是否成环」判定。
+	visited := map[int64]bool{}
+	var walk func(name string, depth int) error
+	walk = func(name string, depth int) error {
+		if depth > maxGroupMembershipDepth {
+			return fmt.Errorf("%w: group 嵌套层级超过 %d 层", ErrValidation, maxGroupMembershipDepth)
+		}
+		repo, err := s.repos.GetByName(name)
+		if err != nil || repo == nil {
+			// 未建成的仓库不参与判定（创建时成员可能尚不存在）。
+			return nil
+		}
+		// 命中目标自身即闭环：按 ID 比较，别名与主名都能拦住。
+		if targetID > 0 && repo.ID == targetID {
+			return fmt.Errorf("%w: group 成员存在循环引用", ErrValidation)
+		}
+		if repo.Type != "group" {
+			return nil
+		}
+		if visited[repo.ID] {
+			return nil
+		}
+		visited[repo.ID] = true
+		cfg, decErr := repo.DecodeConfig()
+		if decErr != nil {
+			return nil
+		}
+		for _, child := range cfg.Members {
+			if child == "" {
+				continue
+			}
+			if err := walk(child, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, m := range members {
+		if err := walk(m, 1); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -778,6 +912,8 @@ func (s *RepositoryService) Delete(name string) error {
 		return mapNotFound(err)
 	}
 	s.recordChange(EntityRepository, RepoKey(repo.Name), OpDelete, TombstoneData{Deleted: true})
+	// 被删仓库可能曾是某些 group 的成员，旧图里的边已失效，必须重建。
+	s.invalidateGroupGraph()
 	return nil
 }
 

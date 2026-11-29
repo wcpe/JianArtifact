@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/metrics"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 	"github.com/wcpe/jianartifact/apps/server/internal/scheduler"
+	"github.com/wcpe/jianartifact/apps/server/internal/upstream"
 )
 
 // Deps 汇集 Handlers 的依赖。健康 / 就绪端点仅用 Version 与 Checks，
@@ -78,6 +80,8 @@ type Deps struct {
 	CleanTasks                 CleanTaskController                     // 清理任务队列只读查询
 	Trash                      TrashController                         // 回收站（恢复 / 彻底删除 / 清空）
 	UpstreamHealth             *repository.UpstreamHealthRepo          // 上游健康历史读写（nil 时端点返回 503）
+	OutboundProxies            *domain.OutboundProxyService            // 全局出站代理池（nil 时端点返回 503）
+	UpstreamClient             *upstream.Client                        // 回源客户端（供出站代理连通性测试复用）
 }
 
 // RestartController 是接口层对一键重启能力的最小依赖：同步预检、延迟触发重启动作。
@@ -183,6 +187,8 @@ type Handlers struct {
 	cleanTasks            CleanTaskController            // 清理任务队列
 	trash                 TrashController                // 回收站
 	upstreamHealth        *repository.UpstreamHealthRepo // 上游健康历史
+	outboundProxies       *domain.OutboundProxyService   // 全局出站代理池
+	upstreamClient        *upstream.Client               // 回源客户端
 }
 
 // StorageHealthController 提供存储体检快照（只读，不做任何清理）。
@@ -247,6 +253,8 @@ func NewHandlers(d Deps) *Handlers {
 		cleanTasks:                 d.CleanTasks,
 		trash:                      d.Trash,
 		upstreamHealth:             d.UpstreamHealth,
+		outboundProxies:            d.OutboundProxies,
+		upstreamClient:             d.UpstreamClient,
 	}
 }
 
@@ -502,9 +510,13 @@ func writeDomainErrWithOperationID(c *gin.Context, err error, operationID string
 	// 必须在 ErrValidation 之前单独列出以获得更精确的 code，
 	// 否则会落到下面 ErrValidation 分支给出一句泛化的「参数校验失败」。
 	case errors.Is(err, domain.ErrMavenBatchEmpty):
-		write(http.StatusBadRequest, "validation_error", err.Error())
+		write(http.StatusBadRequest, "validation_error", redactErrorForLog(err))
 	case errors.Is(err, domain.ErrValidation):
-		write(http.StatusBadRequest, "validation_error", err.Error())
+		// 校验失败的消息来自领域层，可能内嵌用户提交的配置片段：
+		// 出站代理节点解析失败会经 validateAndBuildProxySecret 把 ParseMihomoConfig 的
+		// YAML 库错误（%w 包装）原样带到这里，而其中可能含 password/uuid 等字段行。
+		// 因此校验类分支与 500 兜底同样要过脱敏。
+		write(http.StatusBadRequest, "validation_error", redactErrorForLog(err))
 	case errors.Is(err, domain.ErrUpstream):
 		write(http.StatusBadGateway, "upstream_error", "上游不可达或返回错误")
 	case errors.Is(err, domain.ErrUpstreamTimeout):
@@ -551,20 +563,66 @@ func writeDomainErrWithOperationID(c *gin.Context, err error, operationID string
 		// 若不加区分地回显，驱动原文（库名、表名、SQL 片段）就泄漏给了匿名用户——
 		// 这是可达的对外信息泄漏路径，不是理论风险。
 		//
-		// 因此：原始错误一律先写服务端日志（中文前缀，错误来自本系统的领域逻辑与驱动，
-		// 不含凭据）；响应体只对管理员附带细节，其余主体（含匿名）得到固定文案。
-		// 日志带上请求方法与路径，否则一句「内部错误：…」在日志里无法定位到端点。
+		// 因此：原始错误一律先写服务端日志（中文前缀），响应体只对管理员附带细节，
+		// 其余主体（含匿名）得到固定文案。日志带上请求方法与路径，否则一句
+		// 「内部错误：…」在日志里无法定位到端点。
+		//
+		// 日志文本必须经 redactErrorForLog 脱敏：错误来自本系统的领域逻辑与驱动，
+		// 而其中**确有可能**夹带凭据——出站代理的节点解析错误、上游 URL 解析错误
+		// 都会把含 userinfo 的地址或节点字段带进 err（如 `password: hunter2`）。
+		// 日志会落到 stdout / journald / 容器日志，属于会长期留存的位置。
 		var method, path string
 		if c.Request != nil {
 			method, path = c.Request.Method, c.Request.URL.Path
 		}
-		log.Printf("内部错误：%v（%s %s）", err, method, path)
+		log.Printf("内部错误：%s（%s %s）", redactErrorForLog(err), method, path)
 		if p, ok := auth.PrincipalFrom(c); ok && p != nil && p.IsAdmin() {
-			write(http.StatusInternalServerError, "internal_error", "内部错误："+err.Error())
+			write(http.StatusInternalServerError, "internal_error", "内部错误："+redactErrorForLog(err))
 			return
 		}
 		write(http.StatusInternalServerError, "internal_error", "内部错误")
 	}
+}
+
+// credentialHeaderPattern 匹配 `Authorization: Bearer <token>` / `Basic <b64>` 这类
+// 「键 + 认证方案 + 令牌」三段式。必须单独处理：通用键值正则会在空格处截断，
+// 只抹掉 scheme 而把真正的令牌留下——那等于没脱敏。
+var credentialHeaderPattern = regexp.MustCompile(
+	`(?i)\b(authorization|proxy-authorization)\b\s*[:=]\s*(basic|bearer|digest|token)?\s*[^\s,;}\]]+`,
+)
+
+// credentialLikePattern 匹配错误文本里「键: 值」形式的凭据字段。
+//
+// 覆盖本系统会出现的几种写法：YAML 的 `password: xxx`、JSON 的 `"password":"xxx"`，
+// 以及常见的下划线参数名（access_token / api_key / refresh_token 等）。
+// 注意不能只写 `\btoken\b`：下划线属于单词字符，`access_token=` 里 token 前面是 `_`，
+// 单词边界不成立，那些值会原样漏进日志。故参数名用 `\w*` 前缀匹配。
+var credentialLikePattern = regexp.MustCompile(
+	`(?i)("?)\b(\w*(?:password|passwd|pwd|secret|token|key|signature|sig|uuid|pbk|auth)\w*)("?)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s&,;}\]]+)`,
+)
+
+// urlUserinfoPattern 匹配 URL 里的 userinfo 段。
+// 口令部分必须可选：`https://<token>@host` 这类只有令牌没有冒号的写法同样要遮蔽。
+var urlUserinfoPattern = regexp.MustCompile(`://[^/\s@:]+(?::[^/\s@]+)?@`)
+
+// redactErrorForLog 在错误文本进入日志或响应前抹掉疑似凭据。
+//
+// 为什么必须做：兜底分支会把 err 原文写进服务端日志与管理员响应，
+// 而出站代理（节点分享链接解析、URL userinfo）与上游地址解析都可能让凭据进入 err。
+// 这里做的是**保守脱敏**：宁可多抹掉一些诊断细节，也不让密钥落到日志里；
+// 需要完整上下文时按端点 + 服务端其它日志定位。
+// err 为 nil 时返回空串（log.Printf 的 %s 对 nil error 会 panic）。
+func redactErrorForLog(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := err.Error()
+	msg = urlUserinfoPattern.ReplaceAllString(msg, "://***@")
+	// 先处理三段式认证头，再处理通用键值：反过来通用正则会把
+	// `Authorization: Bearer <token>` 截成 `Authorization: *** <token>`。
+	msg = credentialHeaderPattern.ReplaceAllString(msg, "$1: ***")
+	msg = credentialLikePattern.ReplaceAllString(msg, "$1$2$3: ***")
+	return msg
 }
 
 // bindJSON 解析请求体；失败写 400 并返回 false。
@@ -637,6 +695,14 @@ func toAPIRepository(r *repository.Repository, stats *domain.RepoStats) Reposito
 		if cfg.CredentialRef != "" {
 			out.CredentialRef = &cfg.CredentialRef
 		}
+		if cfg.OutboundProxyID > 0 {
+			pid := cfg.OutboundProxyID
+			out.OutboundProxyId = &pid
+		}
+		if cfg.NegativeCacheTTLSeconds != nil {
+			ttl := *cfg.NegativeCacheTTLSeconds
+			out.NegativeCacheTtlSeconds = &ttl
+		}
 		if len(cfg.Members) > 0 {
 			members := cfg.Members
 			out.Members = &members
@@ -672,10 +738,17 @@ func safeRemoteURLForResponse(raw string) bool {
 	return err == nil && u.IsAbs() && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
 }
 
-// toRepo 把行模型转为契约 Repository，并按 MD-2 规则填充连接状态。
+// toRepo 把行模型转为契约 Repository，并按 MD-2 规则填充连接状态与出站代理名。
 func (h *Handlers) toRepo(r *repository.Repository, stats *domain.RepoStats) Repository {
 	out := toAPIRepository(r, stats)
 	out.ConnectionStatus = h.connectionStatus(r)
+	if out.OutboundProxyId != nil && *out.OutboundProxyId > 0 && h.outboundProxies != nil {
+		// 用 NameByID 而不是 Get：Get 会扫描整张 repository 表统计绑定仓库，
+		// 而这里只要一个名称（Create/Update/Rename/SetOnline 都会走到这里）。
+		if name, ok := h.outboundProxies.NameByID(*out.OutboundProxyId); ok {
+			out.OutboundProxyName = &name
+		}
+	}
 	return out
 }
 

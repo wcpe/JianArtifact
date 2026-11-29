@@ -216,6 +216,58 @@ func withCacheOutcome(c *gin.Context) {
 	c.Request = c.Request.WithContext(domain.WithCacheOutcome(c.Request.Context()))
 }
 
+// withNegativeCacheBypass 尊重客户端显式强刷信号（Cache-Control: no-cache / max-age=0 或 Pragma: no-cache），
+// 让 Gradle --refresh-dependencies / mvn -U 等强制重验请求穿透 404 负缓存直连上游。
+//
+// 只在**已认证主体**上生效（调用方传入是否已认证）：该头零成本、可任意构造，
+// 而制品读路径没有独立限流；若匿名请求也能触发，任何对不同 path 反复带该头的客户端
+// 都能让每次读穿透 group 全部成员回源，把负缓存这道唯一的减速带关掉。
+// 匿名读仍按普通路径走负缓存，行为与未接入本特性时一致。
+// 调用顺序因此固定为「先鉴权、再调用本函数」，不能提前到 authorize 之前。
+func withNegativeCacheBypass(c *gin.Context, authenticated bool) {
+	if !authenticated {
+		return
+	}
+	if clientRequestsRevalidation(c.GetHeader("Cache-Control"), c.GetHeader("Pragma")) {
+		c.Request = c.Request.WithContext(domain.WithBypassNegativeCache(c.Request.Context()))
+	}
+}
+
+// clientRequestsRevalidation 判定客户端是否要求绕过缓存重新验证。
+//
+// 按逗号拆分后逐条比较指令，而不是对整串做子串包含：
+// 子串判断会把 `max-age=060`（RFC 9111 的 delta-seconds 允许前导 0，实际 60 秒）、
+// `s-maxage=0`、`max-age=00` 都误判成强刷信号，让这些客户端每次读都跳过负缓存回源，
+// 对 proxy/group 就是一次多余的上级探测。
+func clientRequestsRevalidation(cacheControl, pragma string) bool {
+	if hasDirective(pragma, "no-cache", "") {
+		return true
+	}
+	return hasDirective(cacheControl, "no-cache", "") || hasDirective(cacheControl, "max-age", "0")
+}
+
+// hasDirective 在逗号分隔的指令列表里查找指定指令；wantValue 非空时还要求值完全相等。
+// 指令名与值都按大小写不敏感比较（HTTP 头字段值不区分大小写）。
+func hasDirective(header, name, wantValue string) bool {
+	for _, part := range strings.Split(strings.ToLower(header), ",") {
+		directive := strings.TrimSpace(part)
+		if directive == "" {
+			continue
+		}
+		key, value, hasValue := strings.Cut(directive, "=")
+		if strings.TrimSpace(key) != name {
+			continue
+		}
+		if wantValue == "" {
+			return true
+		}
+		if hasValue && strings.Trim(strings.TrimSpace(value), `"`) == wantValue {
+			return true
+		}
+	}
+	return false
+}
+
 // markCacheResult 读取本次请求的缓存来源，仅当请求命中代理仓库且来源可判定（hit/miss）时写入上下文键。
 // hosted/group 一律保持缺省：group 的首个命中成员无法在此层可靠判定，宁可未知也不猜。
 func (h *RawHandler) markCacheResult(c *gin.Context, repoName string) {
@@ -239,6 +291,9 @@ func (h *RawHandler) Get(c *gin.Context) {
 	if !h.authorize(c, repo, "read") {
 		return
 	}
+	// 必须在鉴权之后：匿名请求不得凭一个请求头绕开负缓存（见 withNegativeCacheBypass）。
+	_, hasPrincipal := auth.PrincipalFrom(c)
+	withNegativeCacheBypass(c, hasPrincipal)
 	if h.tryBrowse(c) {
 		return
 	}

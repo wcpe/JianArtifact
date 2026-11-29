@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -87,13 +88,17 @@ type appServices struct {
 	upstreamHealthSvc   *domain.UpstreamHealthService  // 上游健康历史采样
 	upstreamHealthRepo  *repository.UpstreamHealthRepo // 上游健康历史读写（查询端点 + 保留清理）
 	upstreamProbeSvc    *domain.UpstreamProbeService   // upstream-probe 调度作业
+	outboundProxySvc    *domain.OutboundProxyService   // 全局出站代理池与受管 Mihomo 生命周期
 	oidcDeps            *api.OIDCDeps                  // OIDC 登录端点依赖（nil = 未启用）
 	ldapAuth            api.LDAPAuthenticator          // LDAP 目录侧校验（nil = 未启用）
 }
 
 // openServices 打开数据库、执行迁移并装配领域服务。调用方负责在返回的 db 上 Close。
 // serviceOptions 是 openServices 的可选装配开关。
-type serviceOptions struct{ freezePersistence bool }
+type serviceOptions struct {
+	freezePersistence bool
+	staleWorkDirGC    bool
+}
 
 // serviceOption 调整 openServices 的装配行为。
 type serviceOption func(*serviceOptions)
@@ -104,6 +109,18 @@ type serviceOption func(*serviceOptions)
 // 若也被冻结文件挡住，运维在「无有效管理员 + 冻结未解」时会彻底锁死。
 func withFreezePersistence() serviceOption {
 	return func(o *serviceOptions) { o.freezePersistence = true }
+}
+
+// withStaleWorkDirCleanup 启用 mihomo 遗留工作目录清扫。仅 serve 路径使用。
+//
+// 清扫的前提是「本进程是数据目录的唯一主人」，这个前提只在 serve 启动时成立。
+// openServices 同时被 CLI 子命令复用（backup create/list、admin *、status 等），
+// 而运维文档明确支持 CLI 对着**正在运行的实例**执行（如 backup create --mode hot 热备份）。
+// 那些子命令若也清扫，会删掉服务进程存活 mihomo 实例的 dataDir/tmp/mihomo/proxy-<id>——
+// 那正是子进程的 -d 与 HOME/TMPDIR，删除后运行中的代理写缓存/日志失败，
+// 并发写 config.yaml 还可能让新实例读到不存在的配置。
+func withStaleWorkDirCleanup() serviceOption {
+	return func(o *serviceOptions) { o.staleWorkDirGC = true }
 }
 
 func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, error) {
@@ -178,6 +195,29 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	// 装配层从未调用，负缓存 TTL 实际是一个运行时改不了的常量，这里是它第一次真正接线。
 	assetSvc.SetNegativeCacheTTL(cfg.NegativeCacheTTL)
 	repoSvc.SetMutationCoordinator(assetSvc.MutationCoordinator())
+	repoSvc.SetNegativeCacheInvalidator(func(repoID int64) {
+		assetSvc.InvalidateRepoNegativeCache(repoID)
+	})
+	// 父 group 图缓存：仓库增删改（成员/别名/类型）后必须重建，否则级联失效沿旧关系走。
+	repoSvc.SetGroupGraphInvalidator(assetSvc.InvalidateGroupGraph)
+	outboundProxyRepo := repository.NewOutboundProxyRepo(db)
+	mihomoMgr := upstream.NewMihomoManager(cfg.MihomoBin, cfg.DataDir)
+	// 启动期清扫上次运行遗留的 mihomo 工作目录（含明文节点配置）：
+	// 正常关停会删，但 SIGKILL/panic/断电会留下 config.yaml，且不在 storage-cleanup 的扫描范围内。
+	// 仅在 serve 路径执行（withStaleWorkDirCleanup）：CLI 子命令可能对着正在运行的实例跑，
+	// 那时目录里的内容属于**存活**实例，删除会破坏运行中的代理。
+	if sopts.staleWorkDirGC {
+		if removed := mihomoMgr.CleanupStaleWorkDirs(); removed > 0 {
+			fmt.Fprintf(os.Stderr, "已清理 %d 个遗留的 mihomo 工作目录（含节点配置副本）。\n", removed)
+		}
+	}
+	outboundProxySvc, err := domain.NewOutboundProxyService(outboundProxyRepo, repoRepo, cfg.OutboundProxyKey, mihomoMgr)
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("初始化出站代理服务：%w", err)
+	}
+	upstreamClient.SetProxyResolver(outboundProxySvc.ResolveTransport)
+	repoSvc.SetOutboundProxyValidator(outboundProxySvc.Exists)
 	// 全局共享的冻结控制器。复制退役后不再有角色派生的静态只读栅栏，
 	// 底座传 nil；冻结窗口（搬迁切换用）由该实例统一承载。
 	// 所有写栅栏必须装同一个 freeze 实例：只要有一个服务仍挂静态栅栏，冻结期间就
@@ -194,6 +234,7 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	settingSvc.SetBusinessWriteGate(freeze)
 	repoSvc.SetBusinessWriteGate(freeze)
 	assetSvc.SetBusinessWriteGate(freeze)
+	outboundProxySvc.SetBusinessWriteGate(freeze)
 	// 导入编排（校验 → 合并 blob → 暂存 db → 写 restore.pending）；
 	// 真正的数据库替换由启动期 ApplyPendingRestore 在 persistence.Open 之前完成。
 	restoreSvc := domain.NewRestoreService(db, cfg.DataDir, cfg.DBPath, cfg.BlobDir)
@@ -658,6 +699,7 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 		upstreamHealthSvc:   upstreamHealthSvc,
 		upstreamHealthRepo:  upstreamHealthRepo,
 		upstreamProbeSvc:    upstreamProbeSvc,
+		outboundProxySvc:    outboundProxySvc,
 		assetSvc:            assetSvc,
 		migrationSvc:        migrationSvc,
 		settingSvc:          settingSvc,
@@ -983,6 +1025,8 @@ func (s *appServices) handlers(version string, checks []func() error) *api.Handl
 		CleanTasks:              s.cleanTaskRepo,      // 清理任务队列只读查询
 		Trash:                   s.trashSvc,           // 回收站（恢复 / 彻底删除 / 清空）
 		UpstreamHealth:          s.upstreamHealthRepo, // 上游健康历史查询
+		OutboundProxies:         s.outboundProxySvc,   // 全局出站代理池与受管 Mihomo
+		UpstreamClient:          s.upstreamClient,     // 回源客户端（供代理连通性探测复用）
 		MaintenanceJobs:         s.scheduler,          // 维护作业清单与手动触发
 		Restart:                 s.restartSvc,         // 一键重启（先回响应，再重启）
 		OnUpstreamTimeoutChange: func(d time.Duration) {
