@@ -137,30 +137,17 @@ func NewProxyTransport(kind, rawProxyURL string) (*http.Transport, error) {
 		if err != nil {
 			return nil, fmt.Errorf("upstream: 初始化 SOCKS5 代理失败：%w", err)
 		}
-		var dialCtx func(context.Context, string, string) (net.Conn, error)
-		if cd, ok := socksDialer.(proxy.ContextDialer); ok {
-			dialCtx = cd.DialContext
-		} else {
-			dialCtx = func(ctx context.Context, network, addr string) (net.Conn, error) {
-				type result struct {
-					conn net.Conn
-					err  error
-				}
-				ch := make(chan result, 1)
-				go func() {
-					c, dErr := socksDialer.Dial(network, addr)
-					ch <- result{c, dErr}
-				}()
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case res := <-ch:
-					return res.conn, res.err
-				}
-			}
+		// 必须拿到 ContextDialer：只有它能保证 ctx 取消时拨号一并中止。
+		// 不用「裸 Dial + goroutine 竞速」的兜底——那样 ctx 先返回后，
+		// 后台 goroutine 拨通的 net.Conn 会写进无人读取的 channel 且永不被关闭，
+		// 形成连接泄漏（#5）。x/net 的 *socks.Dialer 实现了 DialContext，
+		// 这里作为显式前置条件断言，未来换实现时会在构造期就失败而不是静默泄漏。
+		cd, ok := socksDialer.(proxy.ContextDialer)
+		if !ok {
+			return nil, fmt.Errorf("upstream: SOCKS5 拨号器不支持上下文取消")
 		}
 		return &http.Transport{
-			DialContext:           dialCtx,
+			DialContext:           cd.DialContext,
 			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          64,
 			MaxIdleConnsPerHost:   8,

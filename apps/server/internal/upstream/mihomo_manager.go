@@ -99,9 +99,25 @@ type MihomoManager struct {
 	instances     map[int64]*managedMihomo
 	// backoff 记录每个代理 ID 的启动失败冷却状态（见 mihomoStartupBackoffBase）。
 	backoff map[int64]*mihomoBackoff
-	// startMu 按代理 ID 串行化启动过程：启动含进程派生与最长 5s 端口等待，
-	// 不能放在 mu 里做——那会让任一代理启动期间所有代理的回源全部阻塞。
-	startMu sync.Mutex
+	// startLocks 按代理 ID 提供启动互斥：启动含进程派生与最长 5s 端口等待，
+	// 必须按代理分锁而不是全局一把——全局锁会让 N 个代理首次回源时串行等待 5N 秒，
+	// 可能超过回源超时（#12）。
+	startLocks map[int64]*sync.Mutex
+}
+
+// startLockFor 返回某个代理 ID 的启动互斥锁（惰性创建）。
+func (m *MihomoManager) startLockFor(proxyID int64) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.startLocks == nil {
+		m.startLocks = make(map[int64]*sync.Mutex)
+	}
+	lock, ok := m.startLocks[proxyID]
+	if !ok {
+		lock = &sync.Mutex{}
+		m.startLocks[proxyID] = lock
+	}
+	return lock
 }
 
 type mihomoBackoff struct {
@@ -186,20 +202,25 @@ func (m *MihomoManager) resolveBinary() (string, error) {
 // 崩溃重启期间，所有其它代理的回源一起阻塞最长 7s，形成整站尾延迟。
 func (m *MihomoManager) TransportFor(ctx context.Context, proxyID int64, configHash string, node map[string]any) (*http.Transport, error) {
 	// 快路径：已就绪且配置未变，直接复用（只在 mu 内做一次 map 查找）。
-	if tr, ok := m.reuseTransport(proxyID, configHash); ok {
+	if tr, ok, stale := m.reuseTransport(proxyID, configHash); ok {
 		return tr, nil
+	} else if stale != nil {
+		m.stopInstance(stale)
 	}
 	if err := m.checkBackoff(proxyID); err != nil {
 		return nil, err
 	}
 
-	// 同一代理的启动串行化：不同代理互不阻塞。
-	m.startMu.Lock()
-	defer m.startMu.Unlock()
+	// 同一代理的启动串行化：按 proxyID 分锁，不同代理互不阻塞（#12）。
+	startLock := m.startLockFor(proxyID)
+	startLock.Lock()
+	defer startLock.Unlock()
 
 	// 二次检查：等锁期间可能已被别的请求启动完成（或配置又被改回去）。
-	if tr, ok := m.reuseTransport(proxyID, configHash); ok {
+	if tr, ok, stale := m.reuseTransport(proxyID, configHash); ok {
 		return tr, nil
+	} else if stale != nil {
+		m.stopInstance(stale)
 	}
 	if err := m.checkBackoff(proxyID); err != nil {
 		return nil, err
@@ -214,25 +235,31 @@ func (m *MihomoManager) TransportFor(ctx context.Context, proxyID int64, configH
 	return tr, nil
 }
 
-// reuseTransport 在实例已就绪且配置未变时返回其传输层；否则清理掉过期实例。
-func (m *MihomoManager) reuseTransport(proxyID int64, configHash string) (*http.Transport, bool) {
+// reuseTransport 在实例已就绪且配置未变时返回其传输层；否则摘除过期实例。
+//
+// 返回的 stale 由调用方在**解锁后**停止：清理含 Kill + 最长 2s 等待 + RemoveAll，
+// 在 m.mu 内执行会阻塞所有代理的快路径（#13）。
+func (m *MihomoManager) reuseTransport(proxyID int64, configHash string) (*http.Transport, bool, *managedMihomo) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	existing, ok := m.instances[proxyID]
 	if !ok {
-		return nil, false
+		m.mu.Unlock()
+		return nil, false, nil
 	}
 	select {
 	case <-existing.done:
-		// 子进程已异常退出：清理后由调用方重建。
-		m.cleanupLocked(proxyID)
-		return nil, false
+		// 子进程已异常退出：摘除后由调用方重建。
+		delete(m.instances, proxyID)
+		m.mu.Unlock()
+		return nil, false, existing
 	default:
 		if existing.configHash == configHash {
-			return existing.transport, true
+			m.mu.Unlock()
+			return existing.transport, true, nil
 		}
-		m.cleanupLocked(proxyID)
-		return nil, false
+		delete(m.instances, proxyID)
+		m.mu.Unlock()
+		return nil, false, existing
 	}
 }
 
@@ -352,13 +379,16 @@ func (m *MihomoManager) start(ctx context.Context, proxyID int64, configHash str
 		return nil, err
 	}
 	inst.transport = tr
+	// 锁内只做 map 替换并摘出旧实例，解锁后再停止它。
+	// stopInstance 内含 Kill + 最长 2s 等待 + RemoveAll，持 m.mu 执行会让
+	// 所有代理的 reuseTransport / checkBackoff 快路径一起阻塞（#13）。
 	m.mu.Lock()
-	// 覆盖前先回收旧实例（并发下可能已被其它路径启动）。
-	if old, ok := m.instances[proxyID]; ok {
-		m.stopInstance(old)
-	}
+	old := m.instances[proxyID]
 	m.instances[proxyID] = inst
 	m.mu.Unlock()
+	if old != nil {
+		m.stopInstance(old)
+	}
 	return tr, nil
 }
 
@@ -402,14 +432,18 @@ func sanitizeMihomoStderr(raw string) string {
 	return cleaned
 }
 
-// Invalidate 停止指定代理 ID 的受管 mihomo 子进程并删除其临时配置目录。
+// Invalidate 停止指定代理 ID 的受管 mihomo 子进程、删除其临时配置目录，并清空启动退避。
+//
+// 清退避是必需的：管理端修正节点配置后走的就是这条路（OutboundProxyService.Update →
+// invalidateTransport → Invalidate）。若不清 backoff，刚修好的配置仍会在最长 60s 的
+// 冷却窗口内被 checkBackoff 直接拒绝，看起来像「改了也没用」（#14）。
 func (m *MihomoManager) Invalidate(proxyID int64) {
 	if m == nil {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.cleanupLocked(proxyID)
+	inst := m.takeInstance(proxyID)
+	m.clearBackoff(proxyID)
+	m.stopInstance(inst)
 }
 
 // Close 停止全部受管 mihomo 子进程并清理临时配置目录（优雅停机调用）。
@@ -417,11 +451,30 @@ func (m *MihomoManager) Close() {
 	if m == nil {
 		return
 	}
+	// 锁内只摘取全部实例并清空 map，解锁后再逐个停止：
+	// 停机路径同样不能用「持锁 Kill + 等待 2s × N」把关停时间拖长（#13）。
+	m.mu.Lock()
+	pending := make([]*managedMihomo, 0, len(m.instances))
+	for id, inst := range m.instances {
+		pending = append(pending, inst)
+		delete(m.instances, id)
+	}
+	m.mu.Unlock()
+	for _, inst := range pending {
+		m.stopInstance(inst)
+	}
+}
+
+// takeInstance 在锁内摘除并返回指定代理的实例；不存在返回 nil。
+func (m *MihomoManager) takeInstance(proxyID int64) *managedMihomo {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for id := range m.instances {
-		m.cleanupLocked(id)
+	inst, ok := m.instances[proxyID]
+	if !ok {
+		return nil
 	}
+	delete(m.instances, proxyID)
+	return inst
 }
 
 // CleanupStaleWorkDirs 删除上次运行遗留的 mihomo 工作目录（含明文节点配置）。
@@ -455,16 +508,13 @@ func (m *MihomoManager) CleanupStaleWorkDirs() int {
 	return removed
 }
 
-func (m *MihomoManager) cleanupLocked(proxyID int64) {
-	inst, ok := m.instances[proxyID]
-	if !ok {
+// stopInstance 停止子进程并清理其工作目录。
+// 会阻塞最长约 2s，**调用方必须已释放 mu**（见 Invalidate / Close / reuseTransport）。
+// nil 安全：调用方常直接传入「可能不存在的旧实例」。
+func (m *MihomoManager) stopInstance(inst *managedMihomo) {
+	if inst == nil {
 		return
 	}
-	delete(m.instances, proxyID)
-	m.stopInstance(inst)
-}
-
-func (m *MihomoManager) stopInstance(inst *managedMihomo) {
 	if inst.transport != nil {
 		inst.transport.CloseIdleConnections()
 	}

@@ -2426,5 +2426,9 @@ export function testOutboundProxy(
   return request<TestOutboundProxyResult>(`/outbound-proxies/${id}/test`, {
     method: "POST",
     body: input,
+    // 服务端本就有 12s 探测上限（含 mihomo 冷启动最长 5s 端口等待），
+    // 用默认 15s 只剩 3s 余量：弱网/冷启动下会出现「服务端已成功、前端先超时报失败」。
+    // 显式放宽到 30s，让客户端只在服务端真正超时之后才放弃（#1）。
+    timeoutMs: 30_000,
   });
 }

@@ -113,12 +113,19 @@ func parseMihomoYAMLNode(raw string) (map[string]any, error) {
 // 而 dialer-proxy / interface-name / routing-mark / tun 之类字段能改变进程的网络行为，
 // 甚至反向借用本机其它接口或代理组。本项目只承诺「把用户给的节点连出去」，
 // 不允许通过节点配置扩展出与产品语义无关的能力面。新增协议字段时同步维护此表。
+//
+// 一致性要求：白名单必须覆盖 `allowedMihomoProxyTypes` 里每种协议的**必需凭据字段**。
+// 少一个字段就会构造出「通过校验但缺凭据」的节点，症状是回源全部认证失败、
+// 而预览与 YAML 表面看不出原因（#16）。因此两表要成对维护。
 var allowedMihomoNodeKeys = map[string]bool{
-	"name":                  true,
-	"type":                  true,
-	"server":                true,
-	"port":                  true,
-	"uuid":                  true,
+	"name":   true,
+	"type":   true,
+	"server": true,
+	"port":   true,
+	"uuid":   true,
+	// username 必须与 password 成对：socks5/http 的认证是「用户名 + 口令」，
+	// 只放行 password 会生成「有口令无用户名」的节点，认证必然失败。
+	"username":              true,
 	"password":              true,
 	"cipher":                true,
 	"alterId":               true,
@@ -149,6 +156,43 @@ var allowedMihomoNodeKeys = map[string]bool{
 	"udp-relay-mode":        true,
 	"reduce-rtt":            true,
 	"heartbeat-interval":    true,
+	// 以下为各协议必需凭据字段：缺了它们，节点能通过校验却在 mihomo 启动阶段失败。
+	"psk":            true, // wireguard / snell
+	"private-key":    true, // wireguard
+	"public-key":     true, // wireguard
+	"pre-shared-key": true, // wireguard
+	"preshared-key":  true,
+	"peers":          true, // wireguard
+	"reserved":       true, // wireguard
+	"mtu":            true, // wireguard
+	"allowed-ips":    true,
+	"key":            true, // mieru / sudoku 类
+}
+
+// allowedMihomoNetworks 是 mihomo 支持的传输层取值白名单。
+// 用白名单而不是「只过滤控制字符」：后者仍会放过 mihomo 不认识的取值，
+// 节点能通过校验却在启动阶段失败，运维只能去翻子进程日志。
+var allowedMihomoNetworks = map[string]bool{
+	"tcp":   true,
+	"ws":    true,
+	"grpc":  true,
+	"h2":    true,
+	"http":  true,
+	"quic":  true,
+	"http2": true,
+}
+
+// normalizeMihomoNetwork 把用户给的 network 归一为白名单内的小写取值。
+// 空值按 tcp 处理（mihomo 的缺省）；不在白名单内返回 false。
+func normalizeMihomoNetwork(raw string) (string, bool) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" {
+		return "tcp", true
+	}
+	if !allowedMihomoNetworks[v] {
+		return "", false
+	}
+	return v, true
 }
 
 func validateAndNormalizeMihomoNode(in map[string]any) (map[string]any, string, error) {
@@ -187,6 +231,18 @@ func validateAndNormalizeMihomoNode(in map[string]any) (map[string]any, string, 
 
 	// 强制改写节点名为固定受控值，避免任意字符进入代理组引用。
 	node["name"] = "upstream-node"
+
+	// network 必须先归一到白名单再进预览：该值来自用户配置，未经校验就拼进预览串时，
+	// 一个 `ws\nFORGED-LOG-LINE` 会把伪造行写进审计日志（preview 会经 AuditLog 落库并
+	// 原样返回 API），也能把超长值写进审计记录。同时非法 network 本身会让 mihomo 启动失败，
+	// 提前归一比让运维去查子进程日志更直接。
+	if raw, exists := node["network"]; exists {
+		normalized, ok := normalizeMihomoNetwork(asString(raw))
+		if !ok {
+			return nil, "", fmt.Errorf("不支持的 Mihomo 传输层 network 取值 %q", asString(raw))
+		}
+		node["network"] = normalized
+	}
 
 	// 生成脱敏预览：仅包含协议、服务器、端口与非敏感传输/安全特征，绝不回显密码/UUID/密钥。
 	preview := typ + "://" + net.JoinHostPort(server, strconv.Itoa(port))

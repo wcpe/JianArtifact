@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"sort"
@@ -74,6 +75,9 @@ type OutboundProxyTestResult struct {
 type cachedProxyTransport struct {
 	hash      string
 	transport *http.Transport
+	// mihomoNode 缓存解析后的节点，避免每个回源请求都重新解析一遍 YAML。
+	// 只在 Kind=mihomo 时非 nil；与 transport 同生命周期，hash 变化即失效。
+	mihomoNode map[string]any
 }
 
 // OutboundProxyService 管理全局出站代理池、凭据加解密与运行期传输层缓存。
@@ -132,7 +136,10 @@ func (s *OutboundProxyService) List() ([]OutboundProxyView, error) {
 	if err != nil {
 		return nil, err
 	}
-	boundMap := s.boundRepositoriesByProxy()
+	boundMap, err := s.boundRepositoriesByProxy()
+	if err != nil {
+		return nil, err
+	}
 	out := make([]OutboundProxyView, 0, len(items))
 	for i := range items {
 		out = append(out, toOutboundProxyView(&items[i], boundMap[items[i].ID]))
@@ -146,7 +153,10 @@ func (s *OutboundProxyService) Get(id int64) (*OutboundProxyView, error) {
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
-	boundMap := s.boundRepositoriesByProxy()
+	boundMap, err := s.boundRepositoriesByProxy()
+	if err != nil {
+		return nil, err
+	}
 	view := toOutboundProxyView(p, boundMap[p.ID])
 	return &view, nil
 }
@@ -289,8 +299,13 @@ func (s *OutboundProxyService) Delete(id int64) error {
 	if _, err := s.proxies.GetByID(id); err != nil {
 		return mapNotFound(err)
 	}
-	bound := s.boundRepositoriesByProxy()[id]
-	if len(bound) > 0 {
+	// 反查失败必须中止删除：把「查不出来」当成「没有绑定」会删掉仍在使用的代理，
+	// 留下悬空 outboundProxyId，那些仓库之后每次回源都 502 且无从排查。
+	boundMap, err := s.boundRepositoriesByProxy()
+	if err != nil {
+		return fmt.Errorf("%w: 无法确认代理是否仍被仓库引用：%v", ErrUpstream, err)
+	}
+	if bound := boundMap[id]; len(bound) > 0 {
 		return fmt.Errorf("%w: 代理仍被以下仓库使用，请先解除绑定：%s", ErrConflict, strings.Join(bound, ", "))
 	}
 	if err := s.proxies.Delete(id); err != nil {
@@ -311,6 +326,9 @@ func (s *OutboundProxyService) ResolveTransport(ctx context.Context, proxyID int
 	}
 	secret, err := s.openSecret(row.Kind, row.ConfigCiphertext)
 	if err != nil {
+		// 必须落日志：对外只回固定文案，若不记底层原因，
+		// 「密钥不一致 / 备份恢复后缺 outbound-proxy.key」这类问题永远查不出来。
+		log.Printf("出站代理 %d 配置解密失败：%v", proxyID, err)
 		return nil, fmt.Errorf("%w: 解密代理配置失败", upstream.ErrProxyUnavailable)
 	}
 	sum := sha256.Sum256(row.ConfigCiphertext)
@@ -341,11 +359,26 @@ func (s *OutboundProxyService) ResolveTransport(ctx context.Context, proxyID int
 		if s.mihomo == nil {
 			return nil, upstream.ErrMihomoNotInstalled
 		}
+		// 节点解析（YAML 反序列化 + 白名单校验）按 hash 缓存：这是每条经该代理
+		// 回源的请求都会走的路径，无条件重解析等于给热路径加一次固定开销（#6）。
+		s.mu.Lock()
+		cachedNode := s.transportCache[proxyID]
+		s.mu.Unlock()
+		if cachedNode.hash == hashHex && cachedNode.mihomoNode != nil {
+			return s.mihomo.TransportFor(ctx, proxyID, hashHex, cachedNode.mihomoNode)
+		}
 		node, _, parseErr := upstream.ParseMihomoConfig(secret.MihomoConfig)
 		if parseErr != nil {
 			return nil, fmt.Errorf("%w: %v", upstream.ErrProxyUnavailable, parseErr)
 		}
-		return s.mihomo.TransportFor(ctx, proxyID, hashHex, node)
+		tr, err := s.mihomo.TransportFor(ctx, proxyID, hashHex, node)
+		if err != nil {
+			return nil, err
+		}
+		s.mu.Lock()
+		s.transportCache[proxyID] = cachedProxyTransport{hash: hashHex, transport: tr, mihomoNode: node}
+		s.mu.Unlock()
+		return tr, nil
 
 	default:
 		return nil, upstream.ErrProxyUnavailable
@@ -378,7 +411,9 @@ func (s *OutboundProxyService) TestConnectivity(ctx context.Context, proxyID int
 		// 不回传原始错误文本：它可能内嵌 mihomo 子进程 stderr 的片段
 		// （启动期解析错误常回显 proxies[0].password 之类的配置行），
 		// 而本响应会把 Message 原样返给前端。这里按错误类别给固定文案，
-		// 具体原因留在服务端日志里排障。
+		// 底层原因写服务端日志——否则运维只能看到一句套话，无法区分
+		// 「Mihomo 启动失败」「解密失败」还是「目标不可达」（#15）。
+		log.Printf("出站代理 %d 连通性测试失败（目标 %s）：%v", proxyID, target, probeErr)
 		return OutboundProxyTestResult{
 			OK:        false,
 			LatencyMs: latencyMs,
@@ -447,23 +482,35 @@ func (s *OutboundProxyService) invalidateTransport(proxyID int64) {
 	}
 }
 
-func (s *OutboundProxyService) boundRepositoriesByProxy() map[int64][]string {
+// boundRepositoriesByProxy 返回「代理 ID → 挂载它的仓库名列表」。
+//
+// 返回 error 而不是静默返回半份结果：本函数的唯一用途是**阻止删除仍被引用的代理**。
+// 把查询失败吞掉会让调用方把「查不出来」误读成「没有仓库在用」，
+// 于是删掉代理却留下悬空 outboundProxyId——那些仓库之后每次回源都拿到
+// ErrProxyUnavailable(502)，而配置面看不出任何异常（#17）。
+func (s *OutboundProxyService) boundRepositoriesByProxy() (map[int64][]string, error) {
 	out := make(map[int64][]string)
 	if s.repos == nil {
-		return out
+		return out, nil
 	}
 	const pageSize = 200
 	for offset := 0; ; offset += pageSize {
 		repos, err := s.repos.List(pageSize, offset)
 		if err != nil {
-			break
+			return nil, err
 		}
 		for i := range repos {
 			if repos[i].Type != "proxy" {
 				continue
 			}
-			cfg, err := repos[i].DecodeConfig()
-			if err != nil || cfg.OutboundProxyID <= 0 {
+			cfg, cfgErr := repos[i].DecodeConfig()
+			if cfgErr != nil {
+				// 单仓配置解析失败不影响其余仓库的绑定判定，但必须留痕：
+				// 它可能是「这个仓库其实绑着某个代理，只是我们读不出来」。
+				log.Printf("出站代理绑定反查：仓库 %s 的配置无法解析，可能漏判绑定：%v", repos[i].Name, cfgErr)
+				continue
+			}
+			if cfg.OutboundProxyID <= 0 {
 				continue
 			}
 			out[cfg.OutboundProxyID] = append(out[cfg.OutboundProxyID], repos[i].Name)
@@ -472,10 +519,11 @@ func (s *OutboundProxyService) boundRepositoriesByProxy() map[int64][]string {
 			break
 		}
 	}
+	// 绑定仓库名按字典序输出，避免 409 提示里的顺序随分页查询抖动。
 	for id := range out {
 		sort.Strings(out[id])
 	}
-	return out
+	return out, nil
 }
 
 func validateAndBuildProxySecret(kind, raw string) (string, outboundProxySecret, error) {

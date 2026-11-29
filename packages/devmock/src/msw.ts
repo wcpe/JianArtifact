@@ -2514,7 +2514,7 @@ export const handlers = [
     if (!repo) {
       return err("conflict", "仓库名已存在", 409);
     }
-    return HttpResponse.json(repo, { status: 201 });
+    return HttpResponse.json(decorateRepoOutboundProxyName(repo), { status: 201 });
   }),
 
   // 开发态返回当前实例启动时启用的格式。
@@ -2546,7 +2546,9 @@ export const handlers = [
       cacheRetentionDays?: number;
     };
     const repo = store.updateRepository(String(params.name), body);
-    return repo ? HttpResponse.json(repo) : err("not_found", "仓库不存在", 404);
+    return repo
+      ? HttpResponse.json(decorateRepoOutboundProxyName(repo))
+      : err("not_found", "仓库不存在", 404);
   }),
 
   // 仓库重命名（仅管理员）：旧名自动转为别名，仍可通过旧名解析到该仓库。
@@ -4316,7 +4318,11 @@ export const handlers = [
       return denied;
     }
     return HttpResponse.json({
-      items: mockOutboundProxies,
+      // 每次响应都实时反查绑定，避免列表页「绑定仓库」列永远为空（#8）。
+      items: mockOutboundProxies.map((p) => ({
+        ...p,
+        boundRepositories: boundRepositoriesOf(p.id),
+      })),
       mihomoAvailable: true,
       mihomoVersion: "Mihomo Meta v1.19.0 linux amd64",
       mihomoBinary: "/usr/local/bin/mihomo",
@@ -4347,8 +4353,7 @@ export const handlers = [
       name: body.name.trim(),
       kind: body.kind,
       description: body.description?.trim() ?? "",
-      endpointPreview:
-        body.kind === "mihomo" ? "vless://hk.example.com:443 (reality)" : body.config.trim(),
+      endpointPreview: maskProxyEndpoint(body.kind, body.config),
       enabled: body.enabled ?? true,
       boundRepositories: [],
       createdAt: now,
@@ -4375,13 +4380,26 @@ export const handlers = [
       config?: string;
       enabled?: boolean;
     };
-    if (body.name !== undefined) target.name = body.name.trim();
+    // PUT 必须补齐 POST 已有的校验，否则前端错误分支无法验证（#9）：
+    // 空名 400、重名 409、切换协议类型但不重传 config 400（真实 API 行为）。
+    if (body.name !== undefined && !body.name.trim()) {
+      return err("bad_request", "代理名称不能为空", 400);
+    }
+    if (body.name !== undefined) {
+      const nextName = body.name.trim();
+      if (mockOutboundProxies.some((p) => p.id !== id && p.name === nextName)) {
+        return err("conflict", "代理名称已存在", 409);
+      }
+      target.name = nextName;
+    }
+    if (body.kind !== undefined && body.kind !== target.kind && !body.config?.trim()) {
+      return err("bad_request", "切换代理协议类型时必须提供新的代理配置", 400);
+    }
     if (body.kind !== undefined) target.kind = body.kind;
     if (body.description !== undefined) target.description = body.description.trim();
     if (body.enabled !== undefined) target.enabled = body.enabled;
     if (body.config?.trim()) {
-      target.endpointPreview =
-        target.kind === "mihomo" ? "vless://hk.example.com:443 (reality)" : body.config.trim();
+      target.endpointPreview = maskProxyEndpoint(target.kind, body.config);
     }
     target.updatedAt = new Date().toISOString();
     return HttpResponse.json(target);
@@ -4398,8 +4416,10 @@ export const handlers = [
     if (!target) {
       return err("not_found", "出站代理不存在", 404);
     }
-    if (target.boundRepositories.length > 0) {
-      return err("conflict", "代理仍被仓库引用", 409);
+    // 实时反查仓库绑定，而不是读硬编码的 boundRepositories（#8）。
+    const bound = boundRepositoriesOf(id);
+    if (bound.length > 0) {
+      return err("conflict", `代理仍被以下仓库使用，请先解除绑定：${bound.join(", ")}`, 409);
     }
     mockOutboundProxies.splice(idx, 1);
     return new HttpResponse(null, { status: 204 });
@@ -4436,28 +4456,91 @@ interface MockOutboundProxy {
   updatedAt: string;
 }
 
-let mockOutboundProxySeq = 2;
-const mockOutboundProxies: MockOutboundProxy[] = [
-  {
-    id: 1,
-    name: "local-mihomo-mixed",
-    kind: "socks5",
-    description: "本机 Mihomo mixed-port 出口",
-    endpointPreview: "socks5h://127.0.0.1:7890",
-    enabled: true,
-    boundRepositories: [],
-    createdAt: "2026-01-01T00:00:00Z",
-    updatedAt: "2026-01-01T00:00:00Z",
-  },
-  {
-    id: 2,
-    name: "hk-reality",
-    kind: "mihomo",
-    description: "香港 VLESS Reality 节点（托管 Mihomo）",
-    endpointPreview: "vless://hk.example.com:443 (reality)",
-    enabled: true,
-    boundRepositories: [],
-    createdAt: "2026-01-01T00:00:00Z",
-    updatedAt: "2026-01-01T00:00:00Z",
-  },
-];
+const MOCK_MIHOMO_PREVIEW = "vless://hk.example.com:443 (reality)";
+
+// maskProxyEndpoint 生成与真实实现等价的脱敏预览：
+// 标准代理地址剥离 userinfo（密码绝不出现在设置页列表与网络面板），
+// mihomo 节点固定用一条脱敏样例串。真实 API 走 upstream.ValidateStandardProxyURL，
+// 这里做等价收敛，避免 mock 把明文凭据渲染到界面上（#7）。
+function maskProxyEndpoint(kind: string, config: string): string {
+  if (kind === "mihomo") {
+    return MOCK_MIHOMO_PREVIEW;
+  }
+  const raw = (config ?? "").trim();
+  if (!raw) {
+    return "";
+  }
+  try {
+    const u = new URL(raw);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    // 解析不了就不回显原文：宁可空串，也不把可能的凭据漏到界面。
+    return "";
+  }
+}
+
+// boundRepositoriesOf 从仓库 store 实时反查绑定关系。
+// 原实现给每个代理硬编码 `boundRepositories: []` 且全仓无写入点，
+// 导致「代理仍被引用」的 409 约束永远测不到、删除后还会留下悬空引用（#8）。
+function boundRepositoriesOf(id: number): string[] {
+  return store
+    .listRepositories(1, 10000)
+    .items.filter((r) => r.type === "proxy" && r.outboundProxyId === id)
+    .map((r) => r.name);
+}
+
+// decorateRepoOutboundProxyName 补全仓库的只读展示字段 outboundProxyName。
+//
+// 该字段由真实后端按 NameByID 批量补全，mock 的 store 看不到代理池（那是本文件的模块级状态），
+// 所以在响应出口统一装饰，让 create/update/list 各路径行为一致（#2）。
+function decorateRepoOutboundProxyName(repo: Repository): Repository {
+  if (!repo.outboundProxyId) {
+    return repo;
+  }
+  const proxy = mockOutboundProxies.find((p) => p.id === repo.outboundProxyId);
+  return proxy ? { ...repo, outboundProxyName: proxy.name } : repo;
+}
+
+let mockOutboundProxySeq = 0;
+const mockOutboundProxies: MockOutboundProxy[] = [];
+
+// mockOutboundProxiesSeed 返回种子代理池的**新副本**。
+// 每次返回新对象，避免 reset 后残留上一条用例的字段改动。
+function mockOutboundProxiesSeed(): MockOutboundProxy[] {
+  return [
+    {
+      id: 1,
+      name: "local-mihomo-mixed",
+      kind: "socks5",
+      description: "本机 Mihomo mixed-port 出口",
+      endpointPreview: "socks5h://127.0.0.1:7890",
+      enabled: true,
+      boundRepositories: [],
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+    {
+      id: 2,
+      name: "hk-reality",
+      kind: "mihomo",
+      description: "香港 VLESS Reality 节点（托管 Mihomo）",
+      endpointPreview: MOCK_MIHOMO_PREVIEW,
+      enabled: true,
+      boundRepositories: [],
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+}
+
+// 初始化：种子灌入 + 序号由种子长度推导
+// （避免「seq 与种子 id 强耦合」，后续追加种子会撞 id，#10）。
+mockOutboundProxies.push(...mockOutboundProxiesSeed());
+mockOutboundProxySeq = mockOutboundProxies.length;
+
+// resetMockOutboundProxies 复位代理池与序号（对比同文件的 resetMockBackups）。
+// 少了它，测试用例间新建/删除的代理会互相污染（#10）。
+export function resetMockOutboundProxies(): void {
+  mockOutboundProxies.splice(0, mockOutboundProxies.length, ...mockOutboundProxiesSeed());
+  mockOutboundProxySeq = mockOutboundProxies.length;
+}

@@ -1209,6 +1209,25 @@ function statusFor(repo: Repository): ConnectionStatus | undefined {
   return state.connStatus[repo.name] ?? { status: "READY", description: "尚未探测" };
 }
 
+/**
+ * normalizeNegativeCacheTtl 统一负缓存 TTL 的归一化口径。
+ *
+ * 契约里创建路径是 0..3600、更新路径允许 -1 表示「恢复继承」。
+ * 原先创建与更新各写一套判断（创建只查 >=0 无上界，更新单独处理 -1），
+ * 越界值会被静默接受、掩盖前端传参问题（#4）。此函数是唯一口径。
+ *
+ * 返回 undefined 表示「不设该字段」（继承全局）。
+ */
+function normalizeNegativeCacheTtl(value: number | undefined): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Number.isFinite(value) || value < 0 || value > 3600) {
+    return undefined;
+  }
+  return value;
+}
+
 /** 为仓库响应附加连接状态（不修改内部数据）。 */
 function decorate(repo: Repository): Repository {
   const status = statusFor(repo);
@@ -1704,9 +1723,13 @@ export const store = {
     }
     if (input.outboundProxyId !== undefined && input.outboundProxyId > 0) {
       repo.outboundProxyId = input.outboundProxyId;
+      // outboundProxyName 不在这里赋值：代理池是 msw.ts 的模块级状态，
+      // store 看不到它。名称由 msw 的仓库响应装饰阶段统一补全（见 msw.ts 的 decorateRepoOutboundProxyName），
+      // 这样 create/update/list 各路径都能拿到一致的只读展示字段（#2）。
     }
-    if (input.negativeCacheTtlSeconds !== undefined && input.negativeCacheTtlSeconds >= 0) {
-      repo.negativeCacheTtlSeconds = input.negativeCacheTtlSeconds;
+    const createdTtl = normalizeNegativeCacheTtl(input.negativeCacheTtlSeconds);
+    if (createdTtl !== undefined) {
+      repo.negativeCacheTtlSeconds = createdTtl;
     }
     if (input.members && input.members.length > 0) {
       repo.members = input.members;
@@ -1767,10 +1790,12 @@ export const store = {
       }
     }
     if (patch.negativeCacheTtlSeconds !== undefined) {
-      if (patch.negativeCacheTtlSeconds < 0) {
+      const patchTtl = normalizeNegativeCacheTtl(patch.negativeCacheTtlSeconds);
+      if (patchTtl === undefined) {
+        // -1（或其它负数）= 恢复继承全局：删除键，与后端 Update 语义一致。
         delete repo.negativeCacheTtlSeconds;
       } else {
-        repo.negativeCacheTtlSeconds = patch.negativeCacheTtlSeconds;
+        repo.negativeCacheTtlSeconds = patchTtl;
       }
     }
     if (patch.members !== undefined) {
