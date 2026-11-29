@@ -357,7 +357,7 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	migrationSvc.SetBusinessWriteGate(freeze)
 
 	// 进程崩溃回收：残留 running → failed，等人 resume（ADR-0012）。
-	if _, err := migrationSvc.FailInterruptedRunning(); err != nil {
+	if _, err := migrationSvc.RecoverInterruptedOnStartup(); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("回收中断的迁移任务：%w", err)
 	}

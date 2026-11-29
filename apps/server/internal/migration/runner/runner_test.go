@@ -359,7 +359,7 @@ func TestFailInterruptedNoAutoResume(t *testing.T) {
 	if err := taskRepo.UpdateStatus(result.Task.ID, repository.MigrationStatusRunning, nil, true, false); err != nil {
 		t.Fatal(err)
 	}
-	n, err := mig.FailInterruptedRunning()
+	n, err := mig.RecoverInterruptedOnStartup()
 	if err != nil || n != 1 {
 		t.Fatalf("n=%d err=%v", n, err)
 	}

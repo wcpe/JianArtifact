@@ -424,11 +424,27 @@ func (s *MigrationService) Resume(id int64) (*repository.MigrationTask, error) {
 	return s.Get(id)
 }
 
-// FailInterruptedRunning 启动回收：running → failed。
-func (s *MigrationService) FailInterruptedRunning() (int64, error) {
-	if err := requireBusinessWrite(s.writeGate); err != nil {
-		return 0, err
-	}
+// RecoverInterruptedOnStartup 启动回收：把上个进程遗留的 running 任务标为 failed。
+//
+// **仅供启动装配调用（cmd/jianartifact 的 openServices），禁止从任何请求路径调用。**
+// 方法名里的 OnStartup 就是这条约束的载体：本文件其余导出写方法（Create / Start /
+// Cancel / Resume）一律先过 requireBusinessWrite，唯有本方法刻意豁免——它一旦被 HTTP
+// handler 或新 CLI 子命令调用，冻结期的「停写」语义就会被静默绕过。
+//
+// **刻意不受写入冻结闸门约束**，尽管它确实会改库。理由：这是**启动自愈**，不是业务写。
+//
+// 冻结的语义是「搬迁窗口期停掉对外业务的写」，它约束的是**用户发起**的写入。而本方法
+// 只在进程启动时执行一次，把上个进程崩溃留下的 running 任务标成 failed，等人工 resume。
+// 它不产生任何业务数据变更，只把「一个已经不存在的进程声称仍在跑」的状态纠正为真相。
+//
+// 先前的实现（原名 FailInterruptedRunning）先过 requireBusinessWrite，在冻结状态持久化
+// （write-freeze.json）落地后构成**启动死锁**：冻结中重启 → 回读到 frozen=true →
+// 启动自愈被自己挡下 → openServices 返回错误 → 进程退出 → systemd 重启 → 再次回读
+// 同一份文件……无限循环，服务再也起不来。而「冻结 → 备份 → 重启 → 解冻」恰恰是搬迁的
+// 标准流程，重启是正常步骤，不是异常路径——把自愈挡在冻结之后，等于让正常流程把服务锁死。
+//
+// 若将来确需在请求期回收中断任务，必须另起一个走闸门的公开方法，不要放宽本方法。
+func (s *MigrationService) RecoverInterruptedOnStartup() (int64, error) {
 	return s.tasks.FailInterruptedRunning("进程中断，请 resume")
 }
 
