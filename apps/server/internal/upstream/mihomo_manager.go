@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -45,6 +46,19 @@ type managedMihomo struct {
 // 持续写入，用 bytes.Buffer 时一个反复告警/崩溃重启的 mihomo 可以让它无限增长直到 OOM。
 // 只保留尾部是因为启动失败的诊断信息（解析错误、端口占用）总在最后几行。
 const mihomoStderrTailBytes = 4096
+
+// instExited 报告子进程是否已退出（done 只由等待 goroutine 关闭一次）。
+func instExited(inst *managedMihomo) bool {
+	if inst == nil {
+		return true
+	}
+	select {
+	case <-inst.done:
+		return true
+	default:
+		return false
+	}
+}
 
 // mihomoStartupBackoffBase / Max 控制「启动失败后的冷却窗口」。
 //
@@ -356,24 +370,55 @@ func (m *MihomoManager) clearBackoff(proxyID int64) {
 	delete(m.backoff, proxyID)
 }
 
+// mihomoStartAttempts 是一次启动内允许的端口重试次数。
+//
+// 只针对「端口被别的进程抢占」这一类失败重试：pickFreeLoopbackPort 拿到端口后立即
+// Close，到 mihomo 真正 bind 之间存在 TOCTOU 窗口。抢占者会让真实握手探测失败
+// （见 socks5HandshakeProbe），此时换一个端口重来是唯一能自愈的做法。
+// 取 3 次是因为连续三次都撞车已属异常，继续重试只会拉长启动路径。
+const mihomoStartAttempts = 3
+
 // start 实际派生 mihomo 子进程。调用方必须已持有 startMu（保证同一代理只有一个启动在跑）。
 func (m *MihomoManager) start(ctx context.Context, proxyID int64, configHash string, node map[string]any) (*http.Transport, error) {
 	bin, err := m.resolveBinary()
 	if err != nil {
 		return nil, err
 	}
+	var lastErr error
+	for attempt := 1; attempt <= mihomoStartAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, err
+		}
+		tr, retryable, err := m.startOnce(ctx, bin, proxyID, configHash, node)
+		if err == nil {
+			return tr, nil
+		}
+		lastErr = err
+		if !retryable {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+// startOnce 用一个新端口尝试启动一次。retryable 表示失败属于「端口被抢占」，
+// 换端口重试有意义；其余失败（二进制缺失、配置非法、进程退出）重试也不会变好。
+func (m *MihomoManager) startOnce(ctx context.Context, bin string, proxyID int64, configHash string, node map[string]any) (tr *http.Transport, retryable bool, err error) {
 	port, err := pickFreeLoopbackPort()
 	if err != nil {
-		return nil, fmt.Errorf("upstream: 分配 Mihomo 本地端口失败：%w", err)
+		return nil, false, fmt.Errorf("upstream: 分配 Mihomo 本地端口失败：%w", err)
 	}
 	authUser := "jian"
 	authPass, err := randomHexSecret(16)
 	if err != nil {
-		return nil, fmt.Errorf("upstream: 生成 Mihomo 本地认证口令失败：%w", err)
+		return nil, false, fmt.Errorf("upstream: 生成 Mihomo 本地认证口令失败：%w", err)
 	}
 	yamlBytes, err := RenderMihomoRuntimeYAML(node, port, authUser, authPass)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	baseTmp := filepath.Join(os.TempDir(), "jianartifact-mihomo")
 	if m.dataDir != "" {
@@ -381,11 +426,11 @@ func (m *MihomoManager) start(ctx context.Context, proxyID int64, configHash str
 	}
 	workDir := filepath.Join(baseTmp, fmt.Sprintf("proxy-%d", proxyID))
 	if err := os.MkdirAll(workDir, 0o700); err != nil {
-		return nil, fmt.Errorf("upstream: 创建 Mihomo 工作目录失败：%w", err)
+		return nil, false, fmt.Errorf("upstream: 创建 Mihomo 工作目录失败：%w", err)
 	}
 	cfgPath := filepath.Join(workDir, "config.yaml")
 	if err := os.WriteFile(cfgPath, yamlBytes, 0o600); err != nil {
-		return nil, fmt.Errorf("upstream: 写入 Mihomo 配置失败：%w", err)
+		return nil, false, fmt.Errorf("upstream: 写入 Mihomo 配置失败：%w", err)
 	}
 
 	stderr := newTailBuffer(mihomoStderrTailBytes)
@@ -398,7 +443,7 @@ func (m *MihomoManager) start(ctx context.Context, proxyID int64, configHash str
 	cmd.Env = minimalMihomoEnv(workDir)
 	if err := cmd.Start(); err != nil {
 		_ = os.RemoveAll(workDir)
-		return nil, fmt.Errorf("upstream: 启动 mihomo 进程失败：%w", err)
+		return nil, false, fmt.Errorf("upstream: 启动 mihomo 进程失败：%w", err)
 	}
 	inst := &managedMihomo{
 		configHash: configHash,
@@ -417,9 +462,25 @@ func (m *MihomoManager) start(ctx context.Context, proxyID int64, configHash str
 		detail := sanitizeMihomoStderr(stderr.String())
 		m.stopInstance(inst)
 		if detail != "" {
-			return nil, fmt.Errorf("upstream: mihomo 本地代理未能就绪（%s）：%w", detail, err)
+			return nil, false, fmt.Errorf("upstream: mihomo 本地代理未能就绪（%s）：%w", detail, err)
 		}
-		return nil, fmt.Errorf("upstream: mihomo 本地代理未能就绪：%w", err)
+		return nil, false, fmt.Errorf("upstream: mihomo 本地代理未能就绪：%w", err)
+	}
+
+	// 端口探测只证明了「有人在监听」，没证明「监听者是我们刚派生的子进程」。
+	// 补一次真实带认证的 SOCKS5 握手；失败即说明端口被抢，换端口重试（CU-3）。
+	if err := socks5HandshakeProbe(ctx, port, authUser, authPass); err != nil {
+		detail := sanitizeMihomoStderr(stderr.String())
+		// 必须在 stopInstance 之前判定：停掉之后再问「是否已退出」永远为真。
+		// 只在「子进程本来仍活着、却拒绝了我们自己的口令」时重试——那是端口被抢的特征。
+		// 若子进程已经退出，说明是配置或启动错误，换端口重来只会把同一个错误再演三遍。
+		aliveWhenProbed := !instExited(inst)
+		m.stopInstance(inst)
+		msg := fmt.Sprintf("upstream: 本地代理端口 %d 的监听者未通过认证（疑似被其它进程占用）：%v", port, err)
+		if detail != "" {
+			msg = fmt.Sprintf("%s（%s）", msg, detail)
+		}
+		return nil, aliveWhenProbed, errors.New(msg)
 	}
 
 	socksURL := (&url.URL{
@@ -427,10 +488,10 @@ func (m *MihomoManager) start(ctx context.Context, proxyID int64, configHash str
 		User:   url.UserPassword(authUser, authPass),
 		Host:   fmt.Sprintf("127.0.0.1:%d", port),
 	}).String()
-	tr, err := NewProxyTransport("socks5", socksURL)
+	tr, err = NewProxyTransport("socks5", socksURL)
 	if err != nil {
 		m.stopInstance(inst)
-		return nil, err
+		return nil, false, err
 	}
 	inst.transport = tr
 	// 锁内只做 map 替换并摘出旧实例，解锁后再停止它。
@@ -443,7 +504,7 @@ func (m *MihomoManager) start(ctx context.Context, proxyID int64, configHash str
 	if old != nil {
 		m.stopInstance(old)
 	}
-	return tr, nil
+	return tr, false, nil
 }
 
 // minimalMihomoEnv 构造交给 mihomo 的最小环境变量集合。
@@ -654,4 +715,73 @@ func waitPortReady(ctx context.Context, port int, done <-chan struct{}) error {
 		}
 	}
 	return errors.New("等待本地监听端口超时")
+}
+
+// socks5HandshakeProbe 对本地监听端口做一次**真实带认证的 SOCKS5 握手**。
+//
+// 为什么需要它：pickFreeLoopbackPort 拿到端口后立即 Close，到 mihomo 真正 bind 之间
+// 存在 TOCTOU 窗口。若该端口在这段时间被其它本地进程抢占，waitPortReady 的裸 TCP
+// 探测（以及 waitPortReady 本身）都会「拨通」——连到的是别人，判定照样「就绪」。
+// 之后经该代理的回源会把目标 URL 与随机认证口令发给那个陌生进程，对方返回的内容
+// 还可能被写进制品缓存。裸 TCP 探测无法区分「是我的 mihomo」与「是别人」，
+// 只有要求对方按 RFC 1929 校验我们的随机口令，才能证明监听者确实是本次派生的子进程。
+//
+// 口令是每次启动新生成的 16 字节随机串，其它进程不可能预先知道，因此
+// 「认证通过」等价于「对方就是本次启动的 mihomo」。
+func socks5HandshakeProbe(ctx context.Context, port int, user, pass string) error {
+	deadline := time.Now().Add(2 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	dialer := &net.Dialer{Timeout: 500 * time.Millisecond}
+	conn, err := dialer.DialContext(ctx, "tcp4", addr)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	// 握手本身必须受 deadline 约束：对端可能接受连接后什么都不回（抢占端口的
+	// 陌生进程最常见的表现），不设超时会让启动路径无限挂住。
+	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+
+	// ① 问候：只声明用户名/口令认证，让对端无法降级成「无需认证」蒙混过关。
+	if _, err := conn.Write([]byte{0x05, 0x01, 0x02}); err != nil {
+		return err
+	}
+	var greet [2]byte
+	if _, err := io.ReadFull(conn, greet[:]); err != nil {
+		return err
+	}
+	if greet[0] != 0x05 {
+		return errors.New("对端不是 SOCKS5 服务")
+	}
+	if greet[1] != 0x02 {
+		// 0x00 = 无需认证，0xFF = 不接受我们的方法。两种情况都说明对方不是本次启动的
+		// mihomo（它对每个实例都用随机口令并要求认证）。
+		return fmt.Errorf("对端未要求用户名口令认证（方法字节 0x%02x）", greet[1])
+	}
+
+	// ② 认证：用户名口令按 RFC 1929 编码，长度均为 1 字节。
+	if len(user) > 255 || len(pass) > 255 {
+		return errors.New("SOCKS5 凭据超长")
+	}
+	authReq := make([]byte, 0, 3+len(user)+len(pass))
+	authReq = append(authReq, 0x01, byte(len(user)))
+	authReq = append(authReq, user...)
+	authReq = append(authReq, byte(len(pass)))
+	authReq = append(authReq, pass...)
+	if _, err := conn.Write(authReq); err != nil {
+		return err
+	}
+	var authResp [2]byte
+	if _, err := io.ReadFull(conn, authResp[:]); err != nil {
+		return err
+	}
+	if authResp[1] != 0x00 {
+		// 关键判据：陌生进程（或另一实例的 mihomo）不知道本轮随机口令，这里必然失败。
+		return errors.New("SOCKS5 认证被拒绝")
+	}
+	return nil
 }

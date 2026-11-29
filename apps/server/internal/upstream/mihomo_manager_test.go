@@ -3,6 +3,8 @@ package upstream
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -231,6 +233,137 @@ func TestMihomoManagerStartSemRespectsContext(t *testing.T) {
 		t.Fatalf("释放后应可重新获取启动权，得 %v", err)
 	}
 	again()
+}
+
+// TestSocks5HandshakeProbeRejectsImpostor 是 CU-3 回归测试。
+//
+// pickFreeLoopbackPort 拿到端口后立即 Close，到 mihomo 真正 bind 之间存在 TOCTOU
+// 窗口。若端口被别的本地进程抢占，裸 TCP 探测同样会「拨通」并判定就绪，之后经该代理
+// 的回源（目标 URL + 随机认证口令）会发给那个陌生进程。真实握手探测必须拒绝它。
+func TestSocks5HandshakeProbeRejectsImpostor(t *testing.T) {
+	t.Parallel()
+
+	impostors := []struct {
+		name string
+		// serve 模拟抢占端口的不同形态；返回后连接关闭。
+		serve func(net.Conn)
+	}{
+		{
+			// 最朴素：只接受 TCP 连接，什么都不回 —— 裸探测会当成「就绪」。
+			name:  "接受连接但静默",
+			serve: func(net.Conn) {},
+		},
+		{
+			// 假冒 SOCKS5 但声明「无需认证」，想让我们跳过口令校验。
+			name: "声称无需认证",
+			serve: func(c net.Conn) {
+				_, _ = io.ReadFull(c, make([]byte, 3))
+				_, _ = c.Write([]byte{0x05, 0x00})
+			},
+		},
+		{
+			// 假冒 SOCKS5 且声称支持口令认证，但口令必然不匹配。
+			name: "认证返回失败",
+			serve: func(c net.Conn) {
+				_, _ = io.ReadFull(c, make([]byte, 3))
+				_, _ = c.Write([]byte{0x05, 0x02})
+				_, _ = io.ReadFull(c, make([]byte, 2))
+				_, _ = c.Write([]byte{0x01, 0x01})
+			},
+		},
+	}
+
+	for _, tc := range impostors {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, err := net.Listen("tcp4", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("监听失败：%v", err)
+			}
+			defer func() { _ = srv.Close() }()
+			go func() {
+				for {
+					conn, acceptErr := srv.Accept()
+					if acceptErr != nil {
+						return
+					}
+					go func(c net.Conn) {
+						defer func() { _ = c.Close() }()
+						tc.serve(c)
+					}(conn)
+				}
+			}()
+
+			port := srv.Addr().(*net.TCPAddr).Port
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := socks5HandshakeProbe(ctx, port, "jian", "unknown-secret"); err == nil {
+				t.Fatal("抢占端口的陌生进程必须被握手探测拒绝，否则回源流量会发给它")
+			}
+		})
+	}
+}
+
+// TestSocks5HandshakeProbeAcceptsMatchingAuth 确认探测本身不会误杀真正的 mihomo：
+// 一个按 RFC 1929 校验口令的 SOCKS5 服务端应通过，而口令不匹配必须被拒绝。
+func TestSocks5HandshakeProbeAcceptsMatchingAuth(t *testing.T) {
+	t.Parallel()
+	const wantUser, wantPass = "jian", "correct-horse"
+
+	srv, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("监听失败：%v", err)
+	}
+	defer func() { _ = srv.Close() }()
+	go func() {
+		for {
+			conn, acceptErr := srv.Accept()
+			if acceptErr != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				if _, err := io.ReadFull(c, make([]byte, 3)); err != nil {
+					return
+				}
+				if _, err := c.Write([]byte{0x05, 0x02}); err != nil {
+					return
+				}
+				head := make([]byte, 2)
+				if _, err := io.ReadFull(c, head); err != nil {
+					return
+				}
+				user := make([]byte, int(head[1]))
+				if _, err := io.ReadFull(c, user); err != nil {
+					return
+				}
+				plen := make([]byte, 1)
+				if _, err := io.ReadFull(c, plen); err != nil {
+					return
+				}
+				pass := make([]byte, int(plen[0]))
+				if _, err := io.ReadFull(c, pass); err != nil {
+					return
+				}
+				if string(user) == wantUser && string(pass) == wantPass {
+					_, _ = c.Write([]byte{0x01, 0x00})
+					return
+				}
+				_, _ = c.Write([]byte{0x01, 0x01})
+			}(conn)
+		}
+	}()
+
+	port := srv.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := socks5HandshakeProbe(ctx, port, wantUser, wantPass); err != nil {
+		t.Fatalf("口令正确的 SOCKS5 服务端不应被拒绝，得 %v", err)
+	}
+	// 口令不匹配必须拒绝：证明我们确实校验了口令，而不是只看方法协商。
+	if err := socks5HandshakeProbe(ctx, port, wantUser, "wrong"); err == nil {
+		t.Fatal("口令不匹配时必须拒绝")
+	}
 }
 
 // TestMihomoManagerBackoffGrowsExponentially 验证退避时长按失败次数递增且有上限。
