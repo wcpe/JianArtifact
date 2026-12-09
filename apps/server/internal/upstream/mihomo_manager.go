@@ -658,9 +658,9 @@ func (m *MihomoManager) StopAllInstances() {
 		return
 	}
 	pending := m.sweepInstances()
-	for _, inst := range pending {
-		m.stopInstance(inst)
-	}
+	// 并发停止：钩子在设置写入的请求路径上同步执行，串行「每个最多等 2s」会把
+	// 设置保存拖成 N×2s 直到请求超时。并发后最坏只等一个实例的退出窗口（OCR 回归）。
+	m.stopInstancesConcurrently(pending, mihomoShutdownBudget)
 }
 
 // sweepInstances 锁内摘取全部实例并清空 map；调用方负责在解锁后停止它们。
@@ -687,6 +687,14 @@ func (m *MihomoManager) Close() {
 	// 串行停止在代理多时会把关停拖过编排器的 TimeoutStopSec——一旦被 SIGKILL，
 	// 恰好留下本段要避免的孤儿 mihomo 与含明文配置的工作目录。
 	// 整段回收因此必须有自己的预算，宁可放弃清理也要让关停走完。
+	m.stopInstancesConcurrently(pending, mihomoShutdownBudget)
+}
+
+// stopInstancesConcurrently 并发停止一批实例，总耗时以 budget 为上限。
+func (m *MihomoManager) stopInstancesConcurrently(pending []*managedMihomo, budget time.Duration) {
+	if len(pending) == 0 {
+		return
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -702,9 +710,9 @@ func (m *MihomoManager) Close() {
 	}()
 	select {
 	case <-done:
-	case <-time.After(mihomoShutdownBudget):
-		log.Printf("mihomo 停机回收超出 %s 预算，仍有 %d 个实例未确认退出；下次启动会清扫其工作目录",
-			mihomoShutdownBudget, len(pending))
+	case <-time.After(budget):
+		log.Printf("mihomo 实例回收超出 %s 预算，仍有 %d 个实例未确认退出；下次启动会清扫其工作目录",
+			budget, len(pending))
 	}
 }
 
