@@ -56,6 +56,7 @@ import { BrandLogo } from "../components/BrandLogo";
 import { AccountMenu } from "../components/account/AccountMenu";
 import { RouteErrorBoundary } from "../components/RouteErrorBoundary";
 import { RouteFallback } from "../components/RouteFallback";
+import { UpgradeWizardHost } from "../components/upgrade/UpgradeWizardHost";
 import { REFRESH_EVENT } from "../hooks/useAsync";
 import { density } from "../theme/density";
 import { preloadRoute } from "./preloadRoute";
@@ -624,6 +625,8 @@ export function AppLayout() {
                 user={user}
                 roleLabel={roleLabel}
                 accountLabel={t("nav.accountLabel")}
+                securityLabel={t("account.menuEntry")}
+                onOpenSecurity={() => navigate("/account")}
                 logoutLabel={t("common.logout")}
                 loggingOutLabel={t("nav.loggingOut")}
                 loggingOut={loggingOut}
@@ -804,6 +807,9 @@ export function AppLayout() {
       </AppShell.Navbar>
 
       <AppShell.Main>
+        {/* 升级向导宿主（FR-180）：无升级 pending 或未登录时渲染 null，不占布局；
+            有 pending 时顶部常驻黄色 Banner + 登录后自动弹一次向导 Modal。 */}
+        <UpgradeWizardHost />
         {/* 内容容器：铺满可用宽度并紧贴侧栏左缘，不做居中、不设上限。
             此前这里是 `maxWidth: density.contentMaxWidth` + `marginInline: "auto"`，
             在宽屏下把内容收成一条居中窄带、两侧留大片空白，表格与日志类页面尤其浪费空间。

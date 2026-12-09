@@ -15,9 +15,31 @@ import type { ReactNode } from "react";
 import * as api from "../api/endpoints";
 import { AUTH_EXPIRED_EVENT, setToken } from "../api/client";
 import { clearAsyncCache } from "../hooks/useAsync";
+import { UPGRADE_CHECKLIST_IDS } from "../components/upgrade/checklist";
+import { detectVersionChange, emitUpgradePendingChanged } from "../components/upgrade/store";
 import type { LoginResponse, User } from "../api/types";
 
 const USER_KEY = "jianartifact.user";
+
+/**
+ * 升级检测（FR-180 S4）：登录成功后的唯一探测点。
+ * fire-and-forget——getStatus 失败静默，绝不阻断登录本身；
+ * pending 写盘后广播事件，已挂载的向导宿主据此弹出。
+ * 整个登录期只在这里请求一次（AppLayout 的版本号展示是其自身职责，不复用）。
+ */
+function detectUpgradeAfterLogin(): void {
+  api
+    .getStatus()
+    .then((info) => {
+      const result = detectVersionChange(localStorage, info.version ?? "", UPGRADE_CHECKLIST_IDS);
+      if (result.kind === "changed") {
+        emitUpgradePendingChanged();
+      }
+    })
+    .catch(() => {
+      /* 静默：状态端点不可达不影响登录 */
+    });
+}
 
 function readStoredUser(): User | null {
   try {
@@ -44,7 +66,7 @@ export interface AuthContextValue {
   user: User | null;
   isAuthenticated: boolean;
   login: (username: string, password: string) => Promise<LoginResponse>;
-  bootstrap: (username: string, password: string, claimTicket?: string) => Promise<LoginResponse>;
+  bootstrap: (username: string, password: string) => Promise<LoginResponse>;
   /** 挑战流完成后的会话落库（mfa 验证/认领登记等拿到的令牌）。 */
   persistSession: (token: string, user: User) => void;
   logout: () => Promise<void>;
@@ -90,6 +112,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(token);
     writeStoredUser(nextUser);
     setUser(nextUser);
+    detectUpgradeAfterLogin();
   }, []);
 
   const login = useCallback(
@@ -105,8 +128,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const bootstrap = useCallback(
-    async (username: string, password: string, claimTicket?: string) => {
-      const res = await api.bootstrap(username, password, claimTicket);
+    async (username: string, password: string) => {
+      const res = await api.bootstrap(username, password);
       if (res.next === "authenticated" && res.token) {
         persist(res.token, res.user);
       }
@@ -157,14 +180,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     api
       .currentUser()
       .then((snapshot) => {
-        writeStoredUser(snapshot);
-        setUser(snapshot);
+        // 走 persist 统一登录漏斗：升级版本检测等登录后动作只有一处接入点。
+        persist(token, snapshot);
       })
       .catch(() => {
         setToken(null);
         setOidcError(oidcErrorKey("verify_failed"));
       });
-  }, []);
+  }, [persist]);
 
   const clearOidcError = useCallback(() => setOidcError(null), []);
 

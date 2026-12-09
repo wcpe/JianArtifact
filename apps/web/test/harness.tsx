@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { AuthProvider } from "../src/auth/AuthContext";
 import { LoginModalProvider } from "../src/auth/LoginModal";
+import { StepUpModalProvider } from "../src/auth/StepUpModal";
 import { setToken } from "../src/api/client";
 import type { User } from "../src/api/types";
 import "../src/i18n";
@@ -42,7 +43,9 @@ function Providers({ children, route }: { children: ReactNode; route: string }) 
               // 这类失效不会被类型检查拦住）。
               useTransitions={false}
             >
-              {children}
+              {/* 与 App.tsx 一致：升舱模态 Provider 挂在路由内（其引导跳转依赖 useNavigate），
+                  UsersPage 等页面经的 withStepUp 接线依赖它在树上。 */}
+              <StepUpModalProvider>{children}</StepUpModalProvider>
             </MemoryRouter>
           </LoginModalProvider>
         </AuthProvider>

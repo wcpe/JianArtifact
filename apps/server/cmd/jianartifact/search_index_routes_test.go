@@ -73,7 +73,7 @@ func TestSearchIndexRoutesRegisteredThroughProductionRouter(t *testing.T) {
 		t.Fatalf("匿名触发重建 = %d，期望 401", code)
 	}
 
-	// 管理员：装配强认证后须走 claim_install 安装流取会话。
+	// 管理员：无票自举直签会话（安装认领票机制已移除，MFA 自助可选）。
 	req := func(method, path, token string, body, out any) int {
 		code, raw := request(method, path, token, body, out)
 		_ = raw

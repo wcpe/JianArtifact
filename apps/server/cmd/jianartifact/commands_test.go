@@ -485,7 +485,7 @@ func TestApplicationHandlerLoginJWTAuthenticatesManagementWrite(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	// 装配强认证后首管理员须走 claim_install 安装流取会话。
+	// 首管理员无票自举直签会话（安装认领票机制已移除，MFA 自助可选）。
 	token := cmdInstallAdmin(t, server, svc, "admin", "admin-pass-123", request)
 	format := api.CreateRepositoryRequestFormat("raw")
 	repoType := api.CreateRepositoryRequestType("hosted")

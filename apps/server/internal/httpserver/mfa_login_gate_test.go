@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/api"
+	"github.com/wcpe/jianartifact/apps/server/internal/auth"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
@@ -80,34 +81,61 @@ func totpSecretFromURI(t *testing.T, uri string) string {
 	return s
 }
 
-// installAdmin 走完整 claim_install 安装流（票据→自举→持票确认→登录→OTP 兑现），
-// 返回已认证会话令牌、TOTP 种子与恢复码批次；等价于 CLI 发票 + 管理员完成引导。
+// sessionIDFromToken 解析会话 JWT 的 sid 声明（与协议环境同一固定测试密钥）。
+// 清水位类用例据此精确锁定 token 对应会话，避免同账号多会话（直签会话 +
+// 兑现会话的 expires_at 秒级同值）按序查库选错目标。
+func sessionIDFromToken(t *testing.T, token string) string {
+	t.Helper()
+	claims, err := auth.NewJWTManager([]byte("integration-test-secret-key-32byte!!")).Parse(token)
+	if err != nil {
+		t.Fatalf("解析会话令牌：%v", err)
+	}
+	if claims.SessionID == "" {
+		t.Fatal("会话令牌缺 sid 声明")
+	}
+	return claims.SessionID
+}
+
+// installAdmin 走无票自举直签 + 会话内自助登记链路：空库 bootstrap 直接签发会话，
+// 再由 enrollSelfMfa 完成因子登记与 MFA 门兑现。
+// 返回带 MFA 水位的会话令牌、TOTP 种子与恢复码批次。
 func installAdmin(t *testing.T, e *protocolEnv, username, password string) (string, string, []string) {
 	t.Helper()
-	ticket, err := e.mfaSvc.IssueInstallClaimTicket(t.Context(), "test", "install")
-	if err != nil {
-		t.Fatalf("出具安装票：%v", err)
-	}
 	var boot api.LoginResponse
 	if code := e.jsonReq(t, http.MethodPost, "/api/v1/auth/bootstrap", "",
-		api.BootstrapRequest{Username: username, Password: password, ClaimTicket: &ticket.Ticket}, &boot); code != http.StatusCreated {
-		t.Fatalf("受控自举状态码 = %d，期望 201", code)
+		api.BootstrapRequest{Username: username, Password: password}, &boot); code != http.StatusCreated {
+		t.Fatalf("首管理员自举状态码 = %d，期望 201", code)
 	}
-	secret := totpSecretFromURI(t, *boot.EnrollmentUri)
+	if boot.Token == "" || boot.Next != api.Authenticated {
+		t.Fatalf("自举裁决 = %q token 空=%v，期望 authenticated 且直签会话", boot.Next, boot.Token == "")
+	}
+	return enrollSelfMfa(t, e, boot.Token, username, password)
+}
+
+// enrollSelfMfa 持会话自助登记 TOTP 因子并确认激活（MFA 自助可选的登记路径），
+// 随后重新登录走 mfa_required 门 OTP 兑现，
+// 返回带 MFA 水位的新会话令牌、TOTP 种子与恢复码批次。
+func enrollSelfMfa(t *testing.T, e *protocolEnv, token, username, password string) (string, string, []string) {
+	t.Helper()
+	var en api.MfaEnrollResponse
+	if code := e.jsonReq(t, http.MethodPost, "/api/v1/auth/mfa/enroll", token, nil, &en); code != http.StatusOK || en.EnrollmentUri == "" {
+		t.Fatalf("会话内登记状态码 = %d，期望 200 且返回登记 URI", code)
+	}
+	secret := totpSecretFromURI(t, en.EnrollmentUri)
 	var codes api.MfaRecoveryCodes
-	if code := e.jsonReq(t, http.MethodPost, "/api/v1/auth/mfa/enroll/confirm", "",
-		api.MfaConfirmRequest{ChallengeToken: *boot.ChallengeToken, Otp: testTotp(t, secret, time.Now()), ClaimTicket: &ticket.Ticket}, &codes); code != http.StatusOK {
-		t.Fatalf("安装确认状态码 = %d，期望 200", code)
+	if code := e.jsonReq(t, http.MethodPost, "/api/v1/auth/mfa/enroll/confirm", token,
+		api.MfaConfirmRequest{ChallengeToken: en.ChallengeToken, Otp: testTotp(t, secret, time.Now())}, &codes); code != http.StatusOK {
+		t.Fatalf("登记确认状态码 = %d，期望 200", code)
 	}
 	var gated api.LoginResponse
 	if code := e.jsonReq(t, http.MethodPost, "/api/v1/auth/login", "",
 		api.LoginRequest{Username: username, Password: password}, &gated); code != http.StatusOK || gated.Next != api.MfaRequired {
-		t.Fatalf("安装后登录状态码 = %d 裁决 = %q，期望 mfa_required", code, gated.Next)
+		t.Fatalf("登记后登录状态码 = %d 裁决 = %q，期望 mfa_required", code, gated.Next)
 	}
 	var done api.LoginResponse
 	if code := e.jsonReq(t, http.MethodPost, "/api/v1/auth/mfa/verify", "",
 		api.MfaVerifyRequest{ChallengeToken: *gated.ChallengeToken, Otp: nextStepOtp(t, e, username, secret)}, &done); code != http.StatusOK || done.Token == "" {
-		t.Fatalf("安装后兑现状态码 = %d，期望 200 且签发会话", code)
+		t.Fatalf("登记后兑现状态码 = %d，期望 200 且签发会话", code)
 	}
 	return done.Token, secret, codes.RecoveryCodes
 }
@@ -115,13 +143,18 @@ func installAdmin(t *testing.T, e *protocolEnv, username, password string) (stri
 func TestMfaLoginGateEndToEnd(t *testing.T) {
 	e := newProtocolEnv(t)
 
-	// 空库自举须持票：缺票 → 401；持票安装后即带激活因子。
+	// 空库自举无票直签：0.12.0 起安装认领票机制已移除，首管理员创建即签发完整会话，
+	// MFA 转为自助可选——本测试直接在该会话内完成登记，随后验证登录门。
 	var bad map[string]any
+	var boot0 api.LoginResponse
 	if code := e.jsonReq(t, http.MethodPost, "/api/v1/auth/bootstrap", "",
-		api.BootstrapRequest{Username: "admin", Password: "admin-pass-123"}, &bad); code != http.StatusUnauthorized {
-		t.Fatalf("缺票自举状态码 = %d，期望 401", code)
+		api.BootstrapRequest{Username: "admin", Password: "admin-pass-123"}, &boot0); code != http.StatusCreated {
+		t.Fatalf("无票自举状态码 = %d，期望 201", code)
 	}
-	_, secret, codes := installAdmin(t, e, "admin", "admin-pass-123")
+	if boot0.Next != api.Authenticated || boot0.Token == "" {
+		t.Fatalf("无票自举裁决 = %q token 空=%v，期望 authenticated 且直签会话", boot0.Next, boot0.Token == "")
+	}
+	_, secret, codes := enrollSelfMfa(t, e, boot0.Token, "admin", "admin-pass-123")
 
 	// 登录门：同账号再登录必须得到 mfa_required + 挑战，不签会话。
 	var gated api.LoginResponse
@@ -192,7 +225,8 @@ func TestMfaLoginGateEndToEnd(t *testing.T) {
 		t.Fatalf("恢复后兑现状态码 = %d，期望 200 且签发会话", code)
 	}
 
-	// ── 受控认领：未登记管理员登录只得 claim_required，须持票完成认领。 ──
+	// ── 受控认领（恢复通道）：未登记管理员登录即直签会话（MFA 自助可选）；
+	// 认领票仅服务于「已登记后丢失因子」的重绑恢复，这里走一遍持票重绑链路。 ──
 	adminRole := api.CreateUserRequestRoleAdmin
 	var admin2 api.User
 	// done 会话已被恢复流程的账号代次提升撤销，使用恢复后的会话。
@@ -205,8 +239,8 @@ func TestMfaLoginGateEndToEnd(t *testing.T) {
 		api.LoginRequest{Username: "admin-claim", Password: "claim-pass-123"}, &noFactor); code != http.StatusOK {
 		t.Fatalf("未登记管理员登录状态码 = %d，期望 200", code)
 	}
-	if noFactor.Next != api.ClaimRequired || noFactor.Token != "" {
-		t.Fatalf("未登记管理员裁决 = %q，期望 claim_required 且无会话令牌", noFactor.Next)
+	if noFactor.Next != api.Authenticated || noFactor.Token == "" {
+		t.Fatalf("未登记管理员裁决 = %q，期望 authenticated 且直签会话令牌", noFactor.Next)
 	}
 
 	// 本机受控 CLI 出具 claim_admin 票（测试直连领域服务，等价 admin mfa-claim 命令）。
@@ -253,10 +287,10 @@ func TestMfaLoginGateEndToEnd(t *testing.T) {
 
 	// ── step_up：水位过期会话做敏感写入被 403 拦截，step-up 兑现后放行。 ──
 	// cdone 由 OTP 兑现签发，自带水位；清库水位模拟窗口过期（不可时间旅行）。
-	var sessID string
-	if err := e.db.Get(&sessID,
-		`SELECT session_id FROM credential_session WHERE user_id=? ORDER BY expires_at DESC LIMIT 1`, admin2.Id); err != nil {
-		t.Fatalf("查会话：%v", err)
+	// 直接解析令牌 sid 锁定兑现会话：同账号另有直签会话，按序查库选会话不确定。
+	sessID := sessionIDFromToken(t, cdone.Token)
+	if _, err := e.db.Exec(`UPDATE credential_session SET mfa_verified_at=NULL WHERE session_id=?`, sessID); err != nil {
+		t.Fatalf("清水位：%v", err)
 	}
 	if _, err := e.db.Exec(`UPDATE credential_session SET mfa_verified_at=NULL WHERE session_id=?`, sessID); err != nil {
 		t.Fatalf("清水位：%v", err)

@@ -8,6 +8,7 @@ import { BrowserRouter } from "react-router-dom";
 import { AppRoutes } from "./app/router";
 import { AuthProvider } from "./auth/AuthContext";
 import { LoginModalProvider } from "./auth/LoginModal";
+import { StepUpModalProvider } from "./auth/StepUpModal";
 
 // 开发态 Mock 控制台（悬浮球）：懒加载 + DEV 条件，生产构建不会请求该 chunk。
 const DevMockConsole = lazy(() =>
@@ -31,7 +32,10 @@ export function App() {
               // 把骨架窗口压到最短。
               useTransitions={false}
             >
-              <AppRoutes />
+              {/* StepUpModalProvider 必须在 BrowserRouter 内：升舱引导跳转 /account 依赖 useNavigate。 */}
+              <StepUpModalProvider>
+                <AppRoutes />
+              </StepUpModalProvider>
             </BrowserRouter>
             {import.meta.env.DEV ? (
               <Suspense fallback={null}>

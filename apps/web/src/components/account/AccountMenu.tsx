@@ -1,6 +1,6 @@
-// 页眉账户菜单：只展示当前会话已有的用户名与角色，并提供唯一的退出动作。
+// 页眉账户菜单：展示当前会话已有的用户名与角色，提供账号安全入口与退出动作。
 import { Avatar, Badge, Button, Group, Menu, Stack, Text } from "@mantine/core";
-import { IconChevronDown, IconLogout } from "@tabler/icons-react";
+import { IconChevronDown, IconLogout, IconShieldLock } from "@tabler/icons-react";
 
 import type { User } from "../../api/types";
 
@@ -8,6 +8,9 @@ interface AccountMenuProps {
   user: User;
   roleLabel: string;
   accountLabel: string;
+  /** 「账号安全」菜单项文案与跳转回调（/account，普通用户也需要登记自己的因子）。 */
+  securityLabel: string;
+  onOpenSecurity: () => void;
   logoutLabel: string;
   loggingOutLabel: string;
   loggingOut: boolean;
@@ -49,6 +52,8 @@ export function AccountMenu({
   user,
   roleLabel,
   accountLabel,
+  securityLabel,
+  onOpenSecurity,
   logoutLabel,
   loggingOutLabel,
   loggingOut,
@@ -78,6 +83,9 @@ export function AccountMenu({
       <Menu.Dropdown>
         <AccountIdentity user={user} roleLabel={roleLabel} accountLabel={accountLabel} />
         <Menu.Divider />
+        <Menu.Item leftSection={<IconShieldLock size={16} />} onClick={onOpenSecurity}>
+          {securityLabel}
+        </Menu.Item>
         <Menu.Item
           color="red"
           leftSection={<IconLogout size={16} />}

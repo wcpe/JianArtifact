@@ -1,11 +1,13 @@
 // 访问令牌：列表 + 新建（明文仅回显一次）+ 吊销。
 import {
   Alert,
+  Badge,
   Box,
   Button,
   Code,
   Group,
   Modal,
+  Select,
   Stack,
   Table,
   Text,
@@ -26,7 +28,41 @@ import { createToken, deleteToken, listTokens } from "../api/endpoints";
 import type { TokenCreated } from "../api/types";
 import { useAsync } from "../hooks/useAsync";
 import { confirmDanger, notifyError, notifySuccess } from "../lib/feedback";
-import { formatUtcToLocal, formatUtcToLocalDate } from "../lib/timeFormat";
+import { formatUtcToLocal, formatUtcToLocalDate, parseUtc } from "../lib/timeFormat";
+
+/** 过期提醒阈值：距过期不足 7 天（含）视为「即将过期」，与契约默认 30 天有效期配套。 */
+const EXPIRY_SOON_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 令牌有效期可选档位（天）；契约上限 90，默认 30。 */
+const EXPIRES_DAY_OPTIONS = [7, 30, 60, 90] as const;
+
+/** 过期状态：never = 无过期时间（旧凭据未设有效期）；soon = 7 天内过期；expired = 已过期。 */
+export type TokenExpiryState = "never" | "valid" | "soon" | "expired";
+
+/**
+ * 依据过期时间判定令牌过期状态。
+ * 时间比较基于毫秒时间戳，与具体时区无关——expiresAt 一律按 UTC 解析，
+ * 与 now 的差值即为真实剩余时长，不受浏览器本地时区影响。
+ */
+export function tokenExpiryState(
+  expiresAt: string | null | undefined,
+  now: Date,
+): TokenExpiryState {
+  if (!expiresAt) return "never";
+  const date = parseUtc(expiresAt);
+  if (!date) return "valid";
+  const diff = date.getTime() - now.getTime();
+  if (diff < 0) return "expired";
+  if (diff <= EXPIRY_SOON_THRESHOLD_MS) return "soon";
+  return "valid";
+}
+
+/** 距过期剩余天数（向下取整），供「N 天内过期」文案使用。 */
+export function daysUntilExpiry(expiresAt: string, now: Date): number {
+  const date = parseUtc(expiresAt);
+  if (!date) return 0;
+  return Math.max(0, Math.floor((date.getTime() - now.getTime()) / (24 * 60 * 60 * 1000)));
+}
 
 export function TokensPage() {
   const { t } = useTranslation();
@@ -53,13 +89,16 @@ export function TokensPage() {
   const [created, setCreated] = useState<TokenCreated | null>(null);
 
   const form = useForm({
-    initialValues: { name: "" },
+    // 有效期默认 30 天，与契约默认口径一致；用户可改选 7/60/90。
+    initialValues: { name: "", expiresDays: "30" },
     validate: { name: (v) => (v.trim() ? null : t("tokens.name")) },
   });
 
   const handleCreate = form.onSubmit((values) => {
     setCreating(true);
-    createToken(values.name)
+    // Select 的取值恒为有限档位之一；解析失败时回退 undefined，后端按契约默认 30 天。
+    const parsedDays = Number.parseInt(values.expiresDays, 10);
+    createToken(values.name, Number.isNaN(parsedDays) ? undefined : parsedDays)
       .then((token) => {
         createModal.close();
         form.reset();
@@ -173,11 +212,35 @@ export function TokensPage() {
                         {isNarrow ? null : <Table.Th>{t("tokens.id")}</Table.Th>}
                         <Table.Th>{t("tokens.name")}</Table.Th>
                         {isNarrow ? null : <Table.Th>{t("tokens.createdAt")}</Table.Th>}
+                        {isNarrow ? null : <Table.Th>{t("tokens.expiresAt")}</Table.Th>}
                         {isNarrow ? null : <Table.Th>{t("common.actions")}</Table.Th>}
                       </Table.Tr>
                     </Table.Thead>
                     <Table.Tbody>
                       {list.items.map((token) => {
+                        // 过期状态在行渲染内就地判定：now 取渲染时刻一次即可，
+                        // 页面非实时刷新，与 createdAt 列的口径一致。
+                        const now = new Date();
+                        const expiry = tokenExpiryState(token.expiresAt, now);
+                        // 状态徽标：仅「即将过期 / 已过期」需要警示，其余状态不额外着色。
+                        const expiryBadge =
+                          expiry === "expired" ? (
+                            <Badge color="red" variant="light" size="sm">
+                              {t("tokens.expiredBadge")}
+                            </Badge>
+                          ) : expiry === "soon" ? (
+                            <Badge color="yellow" variant="light" size="sm">
+                              {t("tokens.expirySoonBadge", {
+                                days: daysUntilExpiry(token.expiresAt ?? "", now),
+                              })}
+                            </Badge>
+                          ) : null;
+                        // 过期时间的文本展示：未设有效期（过渡期旧凭据）显示「永不过期」。
+                        const expiryText = token.expiresAt
+                          ? isNarrow
+                            ? formatUtcToLocalDate(token.expiresAt)
+                            : formatUtcToLocal(token.expiresAt)
+                          : t("tokens.neverExpires");
                         const revoke = (
                           <Button
                             size={isNarrow ? "xs" : "compact-xs"}
@@ -201,6 +264,16 @@ export function TokensPage() {
                                     #{token.id} · {formatUtcToLocal(token.createdAt)}
                                   </Text>
                                 ) : null}
+                                {/* 窄屏折叠：过期时间与状态徽标并入名称下方副文本，
+                                    避免在 390px 宽度下为单列信息再占一整列。 */}
+                                {isNarrow ? (
+                                  <Group gap={6} wrap="nowrap">
+                                    <Text size="xs" c="dimmed" truncate>
+                                      {t("tokens.expiresAtShort")} {expiryText}
+                                    </Text>
+                                    {expiryBadge}
+                                  </Group>
+                                ) : null}
                                 {/* 操作按钮必须包在 Group 里：Stack 默认 align="stretch" 会把按钮
                                     拉满整行、文字居中，看起来像一条居中的空按钮。 */}
                                 {isNarrow ? <Group gap={8}>{revoke}</Group> : null}
@@ -208,6 +281,14 @@ export function TokensPage() {
                             </Table.Td>
                             {isNarrow ? null : (
                               <Table.Td>{formatUtcToLocal(token.createdAt)}</Table.Td>
+                            )}
+                            {isNarrow ? null : (
+                              <Table.Td>
+                                <Group gap={6} wrap="nowrap">
+                                  <Text size="sm">{expiryText}</Text>
+                                  {expiryBadge}
+                                </Group>
+                              </Table.Td>
                             )}
                             {isNarrow ? null : <Table.Td>{revoke}</Table.Td>}
                           </Table.Tr>
@@ -225,6 +306,18 @@ export function TokensPage() {
       <Modal opened={createOpened} onClose={createModal.close} title={t("tokens.create")}>
         <form onSubmit={handleCreate}>
           <TextInput label={t("tokens.name")} withAsterisk {...form.getInputProps("name")} />
+          {/* 有效期档位取自契约约束（默认 30、上限 90），allowDeselect=false 保证恒有取值，
+              不会产生 undefined 落回默认档之外的歧义。 */}
+          <Select
+            mt="sm"
+            label={t("tokens.expiresDaysLabel")}
+            data={EXPIRES_DAY_OPTIONS.map((days) => ({
+              value: String(days),
+              label: t("tokens.expiresDaysOption", { days }),
+            }))}
+            allowDeselect={false}
+            {...form.getInputProps("expiresDays")}
+          />
           <Group justify="flex-end" mt="md">
             <Button variant="default" onClick={createModal.close}>
               {t("common.cancel")}
@@ -248,6 +341,13 @@ export function TokensPage() {
           <Code style={{ wordBreak: "break-all" }}>{created?.token}</Code>
           <CopyTextButton value={created?.token ?? ""} />
         </Group>
+        {/* 回显过期时间：明文关闭后无法再看令牌，但过期时间是列表可查的非敏感信息，
+            此处一并展示便于当场核对所选有效期是否生效。 */}
+        {created?.expiresAt ? (
+          <Text size="sm" c="dimmed" mt="sm">
+            {t("tokens.plaintextExpiresAt", { at: formatUtcToLocal(created.expiresAt) })}
+          </Text>
+        ) : null}
         <Group justify="flex-end" mt="md">
           <Button onClick={() => setCreated(null)}>{t("common.close")}</Button>
         </Group>

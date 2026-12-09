@@ -6,7 +6,7 @@ import { http, HttpResponse } from "msw";
 import { mockAuditLogList, mockMetrics, mockUser } from "./handlers";
 import { securityAuditHandlers } from "./securityAudit";
 import { securityCaseHandlers } from "./securityCases";
-import { securityOpsHandlers, mfaEnrollChallenge } from "./securityOps";
+import { securityOpsHandlers } from "./securityOps";
 import {
   observabilityStore,
   type AuditCategory,
@@ -1157,7 +1157,6 @@ function rawProtocolTarget(request: Request): { repository: string; path: string
 interface BootstrapBody {
   username?: string;
   password?: string;
-  claimTicket?: string;
 }
 interface CreateUserBody {
   username?: string;
@@ -1477,10 +1476,8 @@ export const handlers = [
     if (!user) {
       return err("already_initialized", "实例已初始化，自举关闭", 409);
     }
-    if (body.claimTicket) {
-      // 持安装认领票：不直签会话，返回因子登记挑战（受控安装契约）。
-      return HttpResponse.json(mfaEnrollChallenge("claim_required", user), { status: 200 });
-    }
+    // 与真实后端对齐：首管理员直签会话（MFA 自助可选，安装认领票机制已移除，
+    // 即使客户端多传 claimTicket 也被忽略）。
     return HttpResponse.json({ next: "authenticated", token: MOCK_TOKEN, user }, { status: 201 });
   }),
 
@@ -1580,6 +1577,37 @@ export const handlers = [
     return store.findUser(Number(params.id))
       ? new HttpResponse(null, { status: 204 })
       : err("not_found", "用户不存在", 404);
+  }),
+
+  // 管理员 Web 代签一次性 MFA 认领票：票明文仅此一次返回（tk- 前缀），结构对齐契约。
+  http.post("*/api/v1/users/:id/mfa/claim-ticket", async ({ request, params }) => {
+    const denied = adminUnauthorized(request);
+    if (denied) {
+      return denied;
+    }
+    const body = (await request.json().catch(() => ({}))) as { reason?: string };
+    if (!body.reason) {
+      return err("bad_request", "签发原因不能为空", 400);
+    }
+    if (mockUserId(request) === Number(params.id)) {
+      return err("forbidden", "不得为本人签发认领票", 403);
+    }
+    const target = store.findUser(Number(params.id));
+    if (!target) {
+      return err("not_found", "用户不存在", 404);
+    }
+    if (target.status !== "active") {
+      return err("conflict", "目标账号当前状态不允许签发", 409);
+    }
+    return HttpResponse.json(
+      {
+        ticketId: "tki-mock-01",
+        ticket: "tk-mockplaintextticket",
+        username: target.username,
+        expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
+      },
+      { status: 201 },
+    );
   }),
 
   // 管理员发布账号策略，mock 与真实管理接口保持同一路径与字段。
@@ -1786,11 +1814,17 @@ export const handlers = [
     if (denied) {
       return denied;
     }
-    const body = (await request.json().catch(() => ({}))) as { name?: string };
+    const body = (await request.json().catch(() => ({}))) as {
+      name?: string;
+      expiresDays?: number;
+    };
     if (!body.name) {
       return err("bad_request", "令牌名称必填", 400);
     }
-    return HttpResponse.json(store.createToken(mockUserId(request)!, body.name), { status: 201 });
+    return HttpResponse.json(
+      store.createToken(mockUserId(request)!, body.name, body.expiresDays),
+      { status: 201 },
+    );
   }),
 
   http.delete("*/api/v1/tokens/:id", ({ request, params }) => {

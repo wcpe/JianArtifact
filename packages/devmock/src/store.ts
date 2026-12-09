@@ -176,6 +176,54 @@ interface State {
   maintenanceJobs: MaintenanceJob[];
 }
 
+/**
+ * 种子令牌：expiresAt 按「此刻」相对偏移计算，覆盖全部四种展示状态
+ * （已过期 / 7 天内临期 / 正常有效 / 未设有效期）。不能用固定日期——
+ * 固定日期会随真实时间推移全部退化为「已过期」，开发态再也看不到临期与正常样例；
+ * 相对时间则保证每次重置 store 后四种状态持续可查。
+ */
+function seedTokens(): StoredToken[] {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+  return [
+    {
+      id: 1,
+      name: "ci",
+      createdAt: "2026-01-03T00:00:00Z",
+      plaintext: "jat_seedci",
+      ownerId: 1,
+      // 已过期两天：触发红色「已过期」徽标。
+      expiresAt: new Date(nowMs - 2 * DAY_MS).toISOString(),
+    },
+    {
+      id: 2,
+      name: "publisher-bot",
+      createdAt: "2026-01-08T09:12:00Z",
+      plaintext: "jat_seedpublisherbot",
+      ownerId: 1,
+      // 三天后过期：触发黄色「N 天内过期」徽标。
+      expiresAt: new Date(nowMs + 3 * DAY_MS).toISOString(),
+    },
+    {
+      id: 3,
+      name: "nightly-publisher",
+      createdAt: "2026-01-15T02:30:00Z",
+      plaintext: "jat_seednightly",
+      ownerId: 1,
+      // 45 天后过期：正常有效，无徽标。
+      expiresAt: new Date(nowMs + 45 * DAY_MS).toISOString(),
+    },
+    {
+      id: 4,
+      name: "backup-cron",
+      createdAt: "2026-01-22T03:00:00Z",
+      plaintext: "jat_seedbackupcron",
+      ownerId: 1,
+      // 无 expiresAt：过渡期未限期的旧凭据，展示「永不过期」。
+    },
+  ];
+}
+
 function seed(): State {
   return {
     initialized: true,
@@ -224,36 +272,7 @@ function seed(): State {
         createdAt: "2026-01-07T00:00:00Z",
       },
     ],
-    tokens: [
-      {
-        id: 1,
-        name: "ci",
-        createdAt: "2026-01-03T00:00:00Z",
-        plaintext: "jat_seedci",
-        ownerId: 1,
-      },
-      {
-        id: 2,
-        name: "publisher-bot",
-        createdAt: "2026-01-08T09:12:00Z",
-        plaintext: "jat_seedpublisherbot",
-        ownerId: 1,
-      },
-      {
-        id: 3,
-        name: "nightly-publisher",
-        createdAt: "2026-01-15T02:30:00Z",
-        plaintext: "jat_seednightly",
-        ownerId: 1,
-      },
-      {
-        id: 4,
-        name: "backup-cron",
-        createdAt: "2026-01-22T03:00:00Z",
-        plaintext: "jat_seedbackupcron",
-        ownerId: 1,
-      },
-    ],
+    tokens: seedTokens(),
     repositories: [
       {
         id: 1,
@@ -1487,6 +1506,7 @@ export const store = {
           id: token.id,
           name: token.name,
           createdAt: token.createdAt,
+          expiresAt: token.expiresAt,
         })),
     };
   },
@@ -1501,12 +1521,16 @@ export const store = {
     return this.machineTokenOwner(plaintext) !== undefined;
   },
 
-  createToken(ownerId: number, name: string): TokenCreated {
+  createToken(ownerId: number, name: string, expiresDays?: number): TokenCreated {
     const id = ++state.seq.token;
     const plaintext = `jat_${Math.random().toString(36).slice(2, 12)}`;
-    const created: StoredToken = { id, name, createdAt: nowIso(), plaintext, ownerId };
+    // 契约口径：expiresDays 缺省按 30 天、上限 90 天。mock 只镜像默认值口径；
+    // 超限校验属于后端职责，前端有效期档位恒在契约范围内，不在 mock 里重复实现校验。
+    const days = typeof expiresDays === "number" ? expiresDays : 30;
+    const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+    const created: StoredToken = { id, name, createdAt: nowIso(), plaintext, ownerId, expiresAt };
     state.tokens.push(created);
-    return { id, name, token: plaintext, createdAt: created.createdAt };
+    return { id, name, token: plaintext, createdAt: created.createdAt, expiresAt };
   },
 
   deleteToken(id: number, ownerId: number): boolean {

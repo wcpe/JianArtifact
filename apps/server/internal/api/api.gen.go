@@ -3586,10 +3586,8 @@ type BatchDeleteAssetsResponse struct {
 
 // BootstrapRequest defines model for BootstrapRequest.
 type BootstrapRequest struct {
-	// ClaimTicket claim_install 安装认领票；提供时走受控安装（不直签会话，返回登记挑战）
-	ClaimTicket *string `json:"claimTicket,omitempty"`
-	Password    string  `json:"password"`
-	Username    string  `json:"username"`
+	Password string `json:"password"`
+	Username string `json:"username"`
 }
 
 // CapacityPoint defines model for CapacityPoint.
@@ -4027,10 +4025,10 @@ type LoginResponse struct {
 	// ChallengeToken login_mfa 受限挑战明文；仅 next=mfa_required 时存在，展示一次后不持久
 	ChallengeToken *string `json:"challengeToken,omitempty"`
 
-	// EnrollmentUri otpauth:// URI；仅受控安装/认领引导返回，展示一次后不持久
+	// EnrollmentUri otpauth:// URI；仅恢复重绑/认领场景随挑战返回，展示一次后不持久
 	EnrollmentUri *string `json:"enrollmentUri,omitempty"`
 
-	// Next 登录签发裁决；authenticated 才发放会话令牌
+	// Next 登录签发裁决；authenticated 才发放会话令牌。claim_required 为历史保留值（0.12.0 起不再签发）
 	Next LoginResponseNext `json:"next"`
 
 	// Token 会话 JWT；next != authenticated 时为空串
@@ -4038,7 +4036,7 @@ type LoginResponse struct {
 	User  User   `json:"user"`
 }
 
-// LoginResponseNext 登录签发裁决；authenticated 才发放会话令牌
+// LoginResponseNext 登录签发裁决；authenticated 才发放会话令牌。claim_required 为历史保留值（0.12.0 起不再签发）
 type LoginResponseNext string
 
 // MachineTokenScope defines model for MachineTokenScope.
@@ -4297,6 +4295,27 @@ type MfaClaimRequest struct {
 	ClaimTicket string `json:"claimTicket"`
 	Password    string `json:"password"`
 	Username    string `json:"username"`
+}
+
+// MfaClaimTicketIssueRequest defines model for MfaClaimTicketIssueRequest.
+type MfaClaimTicketIssueRequest struct {
+	// Reason 签发原因（与票一同持久化，审计留痕）
+	Reason string `json:"reason"`
+}
+
+// MfaClaimTicketIssued defines model for MfaClaimTicketIssued.
+type MfaClaimTicketIssued struct {
+	// ExpiresAt 票过期时间（签发后 15 分钟）
+	ExpiresAt time.Time `json:"expiresAt"`
+
+	// Ticket 票明文（tk- 前缀），仅此一次返回；服务端只存校验值，丢失须重新签发
+	Ticket string `json:"ticket"`
+
+	// TicketId 票标识（tki- 前缀）
+	TicketId string `json:"ticketId"`
+
+	// Username 目标账号用户名
+	Username string `json:"username"`
 }
 
 // MfaConfirmRequest defines model for MfaConfirmRequest.
@@ -6693,6 +6712,9 @@ type CreateUserJSONRequestBody = CreateUserRequest
 // UpdateUserJSONRequestBody defines body for UpdateUser for application/json ContentType.
 type UpdateUserJSONRequestBody = UpdateUserRequest
 
+// IssueMfaClaimTicketJSONRequestBody defines body for IssueMfaClaimTicket for application/json ContentType.
+type IssueMfaClaimTicketJSONRequestBody = MfaClaimTicketIssueRequest
+
 // ChangePasswordJSONRequestBody defines body for ChangePassword for application/json ContentType.
 type ChangePasswordJSONRequestBody = PasswordChangeRequest
 
@@ -7003,7 +7025,7 @@ type ServerInterface interface {
 	// GetCurrentUser 当前会话对应的用户（OIDC 回调后前端据此取身份快照）
 	// (GET /api/v1/auth/me)
 	GetCurrentUser(c *gin.Context)
-	// ClaimMfaEnroll 第一因素 + 认领票进入受控登记（返回挑战与登记 URI）
+	// ClaimMfaEnroll 第一因素 + 认领票进入受控恢复重绑（返回挑战与登记 URI）
 	// (POST /api/v1/auth/mfa/claim)
 	ClaimMfaEnroll(c *gin.Context)
 	// BeginMfaEnroll 发起强因子登记（返回挑战与登记 URI；会话内限一次活跃登记）
@@ -7431,6 +7453,9 @@ type ServerInterface interface {
 	// UpdateUser 更新用户（角色 / 状态）
 	// (PATCH /api/v1/users/{id})
 	UpdateUser(c *gin.Context, id UserIdParam)
+	// IssueMfaClaimTicket 为指定用户签发一次性 MFA 认领票（管理员 Web 代签）
+	// (POST /api/v1/users/{id}/mfa/claim-ticket)
+	IssueMfaClaimTicket(c *gin.Context, id UserIdParam)
 	// ChangePassword 修改 / 重置用户口令
 	// (POST /api/v1/users/{id}/password)
 	ChangePassword(c *gin.Context, id UserIdParam)
@@ -11581,6 +11606,31 @@ func (siw *ServerInterfaceWrapper) UpdateUser(c *gin.Context) {
 	siw.Handler.UpdateUser(c, id)
 }
 
+// IssueMfaClaimTicket operation middleware
+func (siw *ServerInterfaceWrapper) IssueMfaClaimTicket(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "id" -------------
+	var id UserIdParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "id", c.Param("id"), &id, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "integer", Format: "int64", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter id: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.IssueMfaClaimTicket(c, id)
+}
+
 // ChangePassword operation middleware
 func (siw *ServerInterfaceWrapper) ChangePassword(c *gin.Context) {
 
@@ -11828,6 +11878,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/v1/security/admission/candidates/:operationId/decisions/preview", wrapper.PreviewPrivateAdmissionDecision)
 	router.POST(options.BaseURL+"/api/v1/security/admission/candidates/:operationId/decisions", wrapper.DecidePrivateAdmissionCandidate)
 	router.POST(options.BaseURL+"/api/v1/users/:id/password", wrapper.ChangePassword)
+	router.POST(options.BaseURL+"/api/v1/users/:id/mfa/claim-ticket", wrapper.IssueMfaClaimTicket)
 	router.PUT(options.BaseURL+"/api/v1/users/:id/publish-policies", wrapper.PutPublishPolicies)
 	router.GET(options.BaseURL+"/api/v1/users/:id/publish-policies/:repo", wrapper.GetPublishPolicy)
 	router.PUT(options.BaseURL+"/api/v1/users/:id/publish-policies/:repo", wrapper.PutPublishPolicy)

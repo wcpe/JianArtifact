@@ -502,7 +502,12 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 第一因素 + 认领票进入受控登记（返回挑战与登记 URI） */
+        /**
+         * 第一因素 + 认领票进入受控恢复重绑（返回挑战与登记 URI）
+         * @description 恢复通道：用于已登记强因子后认证器丢失/不可用的账号，凭口令（第一因素）与一次性
+         *     claim_admin 认领票进入受控因子重绑。票由本机 CLI `admin mfa-claim` 或管理员 Web 端点签发，
+         *     绑定账号当前代次、一次性使用、15 分钟有效期。登记挑战确认后旧因子作废、新因子激活。
+         */
         post: operations["claimMfaEnroll"];
         delete?: never;
         options?: never;
@@ -1114,6 +1119,31 @@ export interface paths {
          *     返回 503 `security_audit_unavailable`，不将未确认结果报告为成功。此端点不保证跨 HTTP 请求重放幂等。
          */
         post: operations["changePassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/users/{id}/mfa/claim-ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 为指定用户签发一次性 MFA 认领票（管理员 Web 代签）
+         * @description 签发一次性 claim_admin 认领票，供目标用户经 /api/v1/auth/mfa/claim 进入受控因子重绑，
+         *     用于已登记强因子后认证器丢失/不可用的恢复场景（本机 CLI `admin mfa-claim` 的 Web 等价物）。
+         *     票绑定目标账号当前代次：期间任何账号级安全变更都使票作废；票有效期 15 分钟、尝试预算 5 次。
+         *     重新签发即作废同账号同用途旧票。票明文仅在本次响应中返回一次（tk- 前缀，服务端只存校验值），丢失须重新签发。
+         *     本端点是敏感操作：要求管理员会话持窗口内近期强认证水位（step-up），且不得为本人签发（防循环批准）。
+         *     目标账号不存在返回 404；目标账号非 active 或为内置 anonymous 账号时拒绝签发。
+         */
+        post: operations["issueMfaClaimTicket"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3901,8 +3931,6 @@ export interface components {
         BootstrapRequest: {
             username: string;
             password: string;
-            /** @description claim_install 安装认领票；提供时走受控安装（不直签会话，返回登记挑战） */
-            claimTicket?: string;
         };
         LoginRequest: {
             username: string;
@@ -3910,7 +3938,7 @@ export interface components {
         };
         LoginResponse: {
             /**
-             * @description 登录签发裁决；authenticated 才发放会话令牌
+             * @description 登录签发裁决；authenticated 才发放会话令牌。claim_required 为历史保留值（0.12.0 起不再签发）
              * @enum {string}
              */
             next: "authenticated" | "mfa_required" | "claim_required";
@@ -3922,7 +3950,7 @@ export interface components {
             challengeToken?: string;
             /** @description 挑战过期时间（RFC3339） */
             challengeExpiresAt?: string;
-            /** @description otpauth:// URI；仅受控安装/认领引导返回，展示一次后不持久 */
+            /** @description otpauth:// URI；仅恢复重绑/认领场景随挑战返回，展示一次后不持久 */
             enrollmentUri?: string;
             user: components["schemas"]["User"];
         };
@@ -3946,6 +3974,23 @@ export interface components {
             password: string;
             /** @description 受控操作者出具的一次性认领票明文 */
             claimTicket: string;
+        };
+        MfaClaimTicketIssueRequest: {
+            /** @description 签发原因（与票一同持久化，审计留痕） */
+            reason: string;
+        };
+        MfaClaimTicketIssued: {
+            /** @description 票标识（tki- 前缀） */
+            ticketId: string;
+            /** @description 票明文（tk- 前缀），仅此一次返回；服务端只存校验值，丢失须重新签发 */
+            ticket: string;
+            /** @description 目标账号用户名 */
+            username: string;
+            /**
+             * Format: date-time
+             * @description 票过期时间（签发后 15 分钟）
+             */
+            expiresAt: string;
         };
         MfaStepUpChallenge: {
             challengeId: string;
@@ -7808,6 +7853,62 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["CredentialVersionConflict"];
             503: components["responses"]["SecurityAuditUnavailable"];
+        };
+    };
+    issueMfaClaimTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["UserIdParam"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MfaClaimTicketIssueRequest"];
+            };
+        };
+        responses: {
+            /** @description 已签发；票明文仅此一次返回 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MfaClaimTicketIssued"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description 越权拒绝；`error.code` 区分情形：`forbidden`（非管理员、非会话凭据或自签发）、`recent_mfa_required`（缺少窗口内近期强认证）。 */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            /** @description 目标账号当前状态不允许签发（非 active）；`error.code` 为 `conflict`。 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description 强认证能力未装配（因子密钥缺失）；`error.code` 为 `security_state_unavailable`。 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
         };
     };
     putPublishPolicies: {
