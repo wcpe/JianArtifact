@@ -188,10 +188,12 @@ func (s *StorageCleanupService) pruneUpstreamHealth(now time.Time) (int, error) 
 
 // mihomoTrafficRetention 是 mihomo 流量分钟桶的保留期。
 //
-// 取 30 天与上游健康历史对齐：两张都是分钟级观测表，运维对「能看到多久」的预期一致。
+// 直接复用 repository.UpstreamHealthRetention，而不是再写一遍 30*24h：
+// 两张都是分钟级观测表，各自持有字面量会在任一侧调整时**静默分叉**
+// （趋势能力与保留承诺不再一致），而没有任何编译期约束能发现。
 // 趋势图单次查询上限是 7 天（见 api 层的 mihomoTrafficMaxRange），保留 30 天足够
 // 支撑「回看上一周同一时段」这类比较，又不至于把库撑大。
-const mihomoTrafficRetention = 30 * 24 * time.Hour
+const mihomoTrafficRetention = repository.UpstreamHealthRetention
 
 // SetMihomoTrafficRepo 注入 mihomo 流量历史的清理入口。nil 表示跳过该步骤。
 func (s *StorageCleanupService) SetMihomoTrafficRepo(r *repository.MihomoTrafficRepo) {

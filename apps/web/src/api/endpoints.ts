@@ -1283,8 +1283,14 @@ export interface SettingsConfig {
   /** 回源 Token 值（粘贴到 CDN 回源请求头规则）。 */
   originTokenValue: string;
   /**
-   * 受管 mihomo 可执行文件路径（节点本地）。
+   * 受管 mihomo 可执行文件路径（节点本地，**已配置值**）。
    * 空串表示按默认顺序探测：JIAN_MIHOMO_BIN → data/bin/mihomo → PATH。
+   *
+   * 与 `OutboundProxyList.mihomoBinary`（后端**解析后**的生效路径）是两个概念：
+   * 配了但探测失败时本字段仍有值、而 mihomoBinary 会被省略，界面必须用本字段
+   * 回填输入框，否则用户一保存就会把原配置写成空串。
+   *
+   * 声明为可选只为兼容旧后端；normalizeSettings 会把它补齐成 string。
    */
   mihomoBin?: string;
   /** 自动备份间隔（秒），0 = 关闭（运行时可改，保存后作业下一轮生效）。 */
@@ -1370,6 +1376,11 @@ function normalizeSettings(raw: SettingsConfig): SettingsConfig {
     originTokenEnabled: raw.originTokenEnabled ?? false,
     originTokenHeader: raw.originTokenHeader ?? "",
     originTokenValue: raw.originTokenValue ?? "",
+    // mihomoBin 必须在这里显式透传：本函数是**逐字段重建**新对象，漏一个键就等于
+    // 该字段对调用方永远 undefined（编辑弹窗回填时会被读成「未配置」）。
+    // 空串是合法取值（表示「回到自动探测」），因此只能用 ?? 判 undefined，
+    // 写成 `|| ""` 表面等价、但一旦将来默认值变成非空串就会把用户的清空操作吞掉。
+    mihomoBin: raw.mihomoBin ?? "",
     // 三项备份配置同样做兜底：0 是有意义的取值（关闭 / 不限制），
     // 因此只能用 ?? 判 undefined，不能写成 `|| 7` 之类会把 0 变成默认值的写法。
     backupAutoInterval: raw.backupAutoInterval ?? 0,

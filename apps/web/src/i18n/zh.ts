@@ -2343,7 +2343,6 @@ export const zh = {
     add: "新增代理",
     empty: "暂未配置出站代理。新增后即可在任意 proxy 仓库的配置页按需挂载。",
     loadFailed: "读取出站代理列表失败，请稍后重试",
-    mihomoAvailable: "Mihomo 运行时就绪：{{version}}",
     mihomoReady: "Mihomo 运行时就绪",
     mihomoUnavailable: "未检测到本机 mihomo 二进制",
     mihomoEdit: "编辑路径",
@@ -2355,23 +2354,33 @@ export const zh = {
       "留空表示按默认顺序探测：环境变量 JIAN_MIHOMO_BIN → 数据目录 data/bin/mihomo → 系统 PATH。保存后立即生效，无需重启服务；已运行的实例会在下次回源或代理配置变更时按新路径拉起。",
     mihomoBinSaved: "Mihomo 路径已保存",
     mihomoBinInvalid: "路径不能包含空字节，且长度不得超过 512",
+    // 配置值尚未取到时不开放编辑：给一个空输入框会让用户误存空串，等于静默清空配置。
+    mihomoBinUnavailable: "尚未读取到当前配置值，请稍后重试",
+    mihomoBinEffective: "当前生效路径：{{path}}",
+    mihomoBinUnresolved:
+      "已保存的路径当前不可用：探测未解析到该可执行文件（可能不存在或不可执行）。保存前请确认。",
+    mihomoBinMismatch:
+      "已保存的路径与当前生效路径不一致（相对路径、软链接或其它探测来源都会造成差异），请确认两者指向同一文件。",
     mihomoInstallHint:
       "HTTP / SOCKS5 代理可直接使用（含外部 Mihomo 的 mixed-port）；如需托管 Mihomo 节点协议，请将 mihomo 可执行文件安装到系统 PATH 或数据目录 data/bin/mihomo。",
-    trafficTitle: "实时流量",
     trafficScopeHint:
       "统计口径为受管 mihomo 子进程自身的累计收发字节，与 JianArtifact 的下载计数无关；Mihomo 重启后累计值归零，趋势按分钟增量独立保存，不受影响。",
     trafficUpload: "上行",
     trafficDownload: "下行",
-    trafficRate: "速率",
     trafficTotal: "累计（本次实例）",
     trafficNoInstance: "当前没有运行中的 Mihomo 实例，暂无实时流量",
     trafficUnsupported: "该代理类型不提供流量统计（仅 Mihomo 受管节点支持）",
+    // 实时指标与列表是两次独立请求，失败提示必须分开：复用「读取列表失败」会把
+    // 用户引向错误的排查方向（列表其实是好的）。
+    trafficLiveFailed: "读取实时指标失败（实例异常或管理 API 不可用）",
     trafficTrend: "流量趋势",
-    trafficTrendSummary: "按分钟聚合的上行 / 下行增量；分钟桶最长保留 7 天。",
+    // 保留期与单次查询跨度是两个不同上限，写混会让人以为历史只有 7 天。
+    trafficTrendSummary: "按分钟聚合的上行 / 下行增量；分钟桶保留 30 天，单次查询跨度最长 7 天。",
     trafficRange1h: "1 小时",
     trafficRange6h: "6 小时",
     trafficRange24h: "24 小时",
     trafficEmpty: "该时间段内没有采样数据",
+    trafficTrendFailed: "读取流量趋势失败",
     colTraffic: "实时流量",
     colName: "名称",
     colKind: "协议类型",

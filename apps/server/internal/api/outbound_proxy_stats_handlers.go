@@ -56,7 +56,13 @@ func (h *Handlers) GetOutboundProxyStats(c *gin.Context) {
 		//   c) 是 mihomo，但这次读取失败（实例异常、管理 API 报错）→ 是临时故障。
 		// 早先一律报 (b)，真机实测中把一次 JSON 解析失败显示成「该代理类型不提供
 		// 流量统计」，运维会去查类型配置而不是查 mihomo 实例，方向完全错了。
-		if !h.outboundStats.HasProxy(id) {
+		exists, existsErr := h.outboundStats.HasProxy(id)
+		if existsErr != nil {
+			// 查询失败不能说成「不存在」：那是把一次存储故障伪装成配置问题。
+			auth.WriteError(c, http.StatusInternalServerError, "internal", "读取出站代理失败，详见服务端日志")
+			return
+		}
+		if !exists {
 			auth.WriteError(c, http.StatusNotFound, "not_found", "出站代理不存在")
 			return
 		}
@@ -79,7 +85,12 @@ func (h *Handlers) GetOutboundProxyStats(c *gin.Context) {
 		ActiveConnections: stats.ActiveConnections,
 	}
 	if !stats.Available {
-		resp.Reason = "该代理当前没有运行中的实例"
+		// 优先用上游给的精确原因（无运行实例 / 本次启动未开启管理 API / 实例已退出）。
+		// 只在它为空时兜底，否则会把三种不同故障压成同一句更含糊的话。
+		resp.Reason = stats.Reason
+		if resp.Reason == "" {
+			resp.Reason = "该代理当前没有运行中的实例"
+		}
 	}
 	c.JSON(http.StatusOK, resp)
 }
@@ -124,10 +135,31 @@ func (h *Handlers) GetOutboundProxyTraffic(c *gin.Context) {
 		auth.WriteError(c, http.StatusServiceUnavailable, "unavailable", "流量采样未启用")
 		return
 	}
+	// 先判存在：对不存在/已删除的代理返回 200 + 空 points，会与「这段时间没流量」
+	// 完全同形（趋势图只画一条空线），也与同文件 /stats 的 404 口径对不上。
+	if h.outboundStats != nil {
+		exists, existsErr := h.outboundStats.HasProxy(id)
+		if existsErr != nil {
+			auth.WriteError(c, http.StatusInternalServerError, "internal", "读取出站代理失败，详见服务端日志")
+			return
+		}
+		if !exists {
+			auth.WriteError(c, http.StatusNotFound, "not_found", "出站代理不存在")
+			return
+		}
+	}
 
 	now := time.Now().UTC()
-	to := parseTrafficTime(c.Query("to"), now)
-	from := parseTrafficTime(c.Query("from"), to.Add(-time.Hour))
+	to, ok := parseTrafficTime(c.Query("to"), now)
+	if !ok {
+		auth.WriteError(c, http.StatusBadRequest, "bad_request", "to 格式非法（须为 RFC3339 或 Unix 秒）")
+		return
+	}
+	from, ok := parseTrafficTime(c.Query("from"), to.Add(-time.Hour))
+	if !ok {
+		auth.WriteError(c, http.StatusBadRequest, "bad_request", "from 格式非法（须为 RFC3339 或 Unix 秒）")
+		return
+	}
 	if !from.Before(to) {
 		auth.WriteError(c, http.StatusBadRequest, "bad_request", "from 必须早于 to")
 		return
@@ -136,8 +168,11 @@ func (h *Handlers) GetOutboundProxyTraffic(c *gin.Context) {
 		auth.WriteError(c, http.StatusBadRequest, "bad_request", "时间跨度不得超过 7 天")
 		return
 	}
-	// 对齐到分钟边界：桶按分钟落盘，边界不对齐会漏掉/多算首尾两个桶。
-	fromBucket := from.Unix() / 60 * 60
+	// 桶边界对齐：**排除**两端被部分覆盖的桶（from 向上取整、to 向下取整）。
+	// 为什么取保守口径：桶里没有分钟内的分布信息，把首桶算进来会把 from 之前
+	// 的流量计入本次区间，合计与「用户看到的窗口」不符；宁可少算边界那一分钟，
+	// 也不要多算不属于该区间的流量。响应里的合计始终等于 points 求和。
+	fromBucket := (from.Unix() + 59) / 60 * 60
 	toBucket := to.Unix() / 60 * 60
 
 	rows, err := h.mihomoTraffic.ListTraffic(id, fromBucket, toBucket)
@@ -166,16 +201,21 @@ func (h *Handlers) GetOutboundProxyTraffic(c *gin.Context) {
 	})
 }
 
-// parseTrafficTime 解析 RFC3339 或 Unix 秒；无法解析时用 def。
-func parseTrafficTime(v string, def time.Time) time.Time {
+// parseTrafficTime 解析 RFC3339 或 Unix 秒。
+//
+// 返回 ok=false 表示「提供了值但解析不了」——必须让调用方返回 400，而不是
+// 静默回落到默认窗口：参数写错时给出 200 + 一个看似合理的区间，调用方无法察觉
+// 自己查错了时间段（响应里虽然回显 from/to，但没人会去比对）。
+// 空串仍取 def（缺省窗口），这是「未提供」而非「非法」。
+func parseTrafficTime(v string, def time.Time) (time.Time, bool) {
 	if v == "" {
-		return def
+		return def, true
 	}
 	if t, err := time.Parse(time.RFC3339, v); err == nil {
-		return t.UTC()
+		return t.UTC(), true
 	}
 	if sec, err := strconv.ParseInt(v, 10, 64); err == nil {
-		return time.Unix(sec, 0).UTC()
+		return time.Unix(sec, 0).UTC(), true
 	}
-	return def
+	return time.Time{}, false
 }

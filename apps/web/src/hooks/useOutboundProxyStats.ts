@@ -63,20 +63,42 @@ export function useOutboundProxyStats(proxyId: number | null): OutboundStatsStat
   const prevRef = useRef<{ at: number; up: number; down: number } | null>(null);
   // 在途标志：上一轮未完成时本轮直接跳过，避免请求叠加。
   const inflightRef = useRef(false);
+  // 代际号：proxyId 每变化一次自增 1，用来判定「异步结果回来时还是不是同一个代理」。
+  //
+  // 为什么必须有：请求是异步的，切代理不会取消已发出的 fetch。旧代理的响应晚到时会
+  //  setStats 把新代理的数字盖成旧代理的，更糟的是把旧代理的累计值写进 prevRef 当新
+  // 代理的差分基线——于是新代理第一帧速率是一段无意义的巨大值或负数。用递增代际号
+  // 而不是「比较 id」还能覆盖「切走再切回同一个 id」的情形（id 相同但中间换过一轮，
+  // 中途那次响应同样必须丢弃）。
+  const genRef = useRef(0);
 
-  // 换代理（或归零）时清空差分基线，否则会把「另一个代理的累计值」当成同一个序列。
+  // 换代理（或归零）时：作废旧代际、清空差分基线、重置在途标志与全部派生状态。
   useEffect(() => {
+    // 代际自增就是这个 effect 的语义本身——它宣告「现在开始属于新的一代」。
+    genRef.current += 1;
+    // 在途标志必须在这里同步重置：旧请求的 finally 已被代际判定丢弃，不会再清它，
+    // 而新一代的首轮请求会被一个永远为 true 的标志挡在门外，面板空白最长一个
+    // 轮询周期（5s）。
+    inflightRef.current = false;
     prevRef.current = null;
     setStats(null);
     setRates([]);
     setError(null);
+    // proxyId 变 null（非 mihomo 行 / 面板收起）时也要把 loading 关掉：
+    // 否则「上一次是代理 A、正在加载」的状态会被带进 null 态，钩子的消费者
+    // 会一直显示加载中。
+    setLoading(false);
   }, [proxyId]);
 
   const poll = useCallback(async () => {
     if (proxyId === null || inflightRef.current) return;
+    // 记下发起时的代际，await 之后据此判断结果是否还属于当前代理。
+    const gen = genRef.current;
     inflightRef.current = true;
     try {
       const next = await getOutboundProxyStats(proxyId);
+      // 代际已变 → 这是旧代理的迟到响应：不写 stats、不写 prevRef、不产出速率点。
+      if (gen !== genRef.current) return;
       setStats(next);
       setError(null);
 
@@ -98,10 +120,16 @@ export function useOutboundProxyStats(proxyId: number | null): OutboundStatsStat
         prevRef.current = { at: now, up: next.uploadBytes, down: next.downloadBytes };
       }
     } catch (err) {
+      // 错误同样按代际过滤：旧代理的失败不该让新代理的面板变红。
+      if (gen !== genRef.current) return;
       setError(err instanceof Error ? err : new Error(String(err)));
     } finally {
-      inflightRef.current = false;
-      setLoading(false);
+      // 只有仍属当前代际才能收尾：旧请求的 finally 可能晚于新一代首轮请求，
+      // 无条件清标志会把新一代正在飞的请求误标成「空闲」，下一轮于是并发发起两条。
+      if (gen === genRef.current) {
+        inflightRef.current = false;
+        setLoading(false);
+      }
     }
   }, [proxyId]);
 
@@ -119,7 +147,15 @@ export function useOutboundProxyStats(proxyId: number | null): OutboundStatsStat
     const timer = window.setInterval(tick, OUTBOUND_STATS_POLL_MS);
     // 切回前台立刻补一次，不让用户盯着一个停住的数字等下一个 5s。
     const onVisible = () => {
-      if (document.visibilityState === "visible") void poll();
+      if (document.visibilityState !== "visible") return;
+      // 先丢掉差分基线：后台期间 timer 空转不取数，基线停在隐藏前那一刻。
+      // 直接继续差分的话 dtSec 等于整段隐藏时长，算出来的是「隐藏期间的平均」，
+      // 图上会出现一根凭空出现的假高峰/假低谷。
+      //
+      // 清空后本轮的 prev 为 null → 只补一次累计值、重建基线，不 push 速率点；
+      // 真正的瞬时速率从下一个 5s 样本开始。
+      prevRef.current = null;
+      void poll();
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
@@ -158,12 +194,21 @@ export function useOutboundProxyTraffic(
   useEffect(() => {
     if (proxyId === null) {
       setData(null);
+      // error 也要一起清：否则「上一次代理读取失败」的红字会留在 null 态上。
+      setError(null);
+      setLoading(false);
       return;
     }
     const minutes = TRAFFIC_RANGES.find((r) => r.value === range)?.minutes ?? 60;
     const to = new Date();
     const from = new Date(to.getTime() - minutes * 60 * 1000);
     let active = true;
+    // 先清空旧数据再发请求：切 range 时若保留上一窗口的 points，加载期间会先画出
+    // 一条**别的时段**的曲线（切到 24h 却先闪一下 1h 的形状），随后又被新数据替换，
+    // 读者会把两次渲染当成同一份数据在变化。清空后配合调用方的 loading 态，
+    // 视觉上就是「重新取数」而不是「数据变了」。
+    setData(null);
+    setError(null);
     setLoading(true);
     getOutboundProxyTraffic(proxyId, from.toISOString(), to.toISOString())
       .then((res) => {

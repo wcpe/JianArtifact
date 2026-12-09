@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
@@ -20,7 +21,11 @@ type MihomoStatsReader interface {
 // MihomoStatsView 是采样器视角的指标快照（与 upstream 包的 MihomoStats 同形，
 // 单独定义是为了让 domain 不依赖 upstream 的细节类型）。
 type MihomoStatsView struct {
-	Available     bool
+	Available bool
+	// Reason 在 Available 为 false 时说明具体原因（无运行实例 / 未开启管理 API / 实例已退出）。
+	// 必须透传：上游已经区分了这三种情况，在视图层丢掉就会让端点只能回一句笼统的
+	// 「没有运行中的实例」，把「管理 API 没开」误报成「实例没起」——排查方向完全不同。
+	Reason        string
 	UploadBytes   int64
 	DownloadBytes int64
 	// ActiveConnections 是当前活跃连接数，透传给观测端点。
@@ -54,9 +59,14 @@ type MihomoTrafficSampler struct {
 	// 用切片而非 map：同一代理可能同时有多个桶待落盘（采样间隔跨了分钟边界）。
 	queue []repository.MihomoTrafficBucket
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	doneCh   chan struct{}
+	// startOnce/started 用于「启动防重」：注释里早就写了要防重，但此前只有 stopOnce，
+	// 两次 Start 会起两个循环、二者都 close(doneCh) 从而 panic。用 Once + 标志位，
+	// 既保证只起一个循环，也让 Stop 能判断「从未启动」的情况。
+	startOnce sync.Once
+	started   atomic.Bool
+	stopOnce  sync.Once
+	stopCh    chan struct{}
+	doneCh    chan struct{}
 }
 
 // pendingTraffic 是采样桶的中间态。
@@ -96,55 +106,88 @@ func (s *MihomoTrafficSampler) Start(parent context.Context) {
 	if s == nil {
 		return
 	}
-	go func() {
-		defer close(s.doneCh)
-		tick := time.NewTicker(s.interval)
-		defer tick.Stop()
-		flush := time.NewTicker(mihomoTrafficFlushInterval)
-		defer flush.Stop()
-		for {
-			select {
-			case <-parent.Done():
-				s.flushOnce(context.Background())
-				return
-			case <-s.stopCh:
-				s.flushOnce(context.Background())
-				return
-			case <-tick.C:
-				s.sampleOnce(parent)
-			case <-flush.C:
-				s.flushOnce(parent)
+	s.startOnce.Do(func() {
+		s.started.Store(true)
+		go func() {
+			defer close(s.doneCh)
+			tick := time.NewTicker(s.interval)
+			defer tick.Stop()
+			flush := time.NewTicker(mihomoTrafficFlushInterval)
+			defer flush.Stop()
+			for {
+				select {
+				case <-parent.Done():
+					s.flushOnce()
+					return
+				case <-s.stopCh:
+					s.flushOnce()
+					return
+				case <-tick.C:
+					s.sampleOnce(parent)
+				case <-flush.C:
+					s.flushOnce()
+				}
 			}
-		}
-	}()
+		}()
+	})
 }
 
 // Stop 通知循环退出并等待其收尾（含最后一次刷盘）。
+//
+// 关机顺序要求：必须在数据库 Close **之前**调用，否则最后一次 flushOnce 会与
+// db.Close() 竞速——输了就丢掉内存里最后一个桶（最后 ≤15 秒流量），并打一条
+// 「落盘失败」的假故障日志。
 func (s *MihomoTrafficSampler) Stop() {
 	if s == nil {
+		return
+	}
+	// 从未启动就没有 goroutine 会 close(doneCh)，此时等待会永久阻塞。
+	if !s.started.Load() {
 		return
 	}
 	s.stopOnce.Do(func() { close(s.stopCh) })
 	<-s.doneCh
 }
 
+// sampledSnapshot 是一次采样在锁外取得的快照。
+type sampledSnapshot struct {
+	id    int64
+	stats MihomoStatsView
+}
+
 // sampleOnce 对所有在跑的 mihomo 代理取一次累计值并折算增量。
+//
+// 为什么分两段（先锁外取数、再锁内折算）：reader.Stats 会打 mihomo 管理 API，
+// 是网络调用且逐个串行（单个最长 3 秒超时）。若持锁做这件事，flushOnce 与 Stop
+// 都要跟着等，N 个代理时持锁时间可达 N×3s，既违反「高开销 IO 一律在锁外」的约定，
+// 也会把关停时的最后一次刷盘拖到与 db.Close() 竞速。
 func (s *MihomoTrafficSampler) sampleOnce(ctx context.Context) {
 	ids := s.proxyID(ctx)
 	if len(ids) == 0 {
 		return
 	}
-	bucket := s.now().Unix() / 60 * 60
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// 第一段：锁外取数。取不到（没在跑）的直接跳过——给没在跑的代理刷零值桶，
+	// 会让趋势图出现「一直在跑但没流量」的假象，与「没运行」无法区分。
+	snapshots := make([]sampledSnapshot, 0, len(ids))
 	for _, id := range ids {
 		st, ok := s.reader.Stats(ctx, id)
 		if !ok || !st.Available {
-			// 没在跑就不采样：给一个没在跑的代理刷零值桶，会让趋势图出现
-			// 「一直在跑但没流量」的假象，与「没运行」无法区分。
 			continue
 		}
+		snapshots = append(snapshots, sampledSnapshot{id: id, stats: st})
+	}
+	if len(snapshots) == 0 {
+		return
+	}
+
+	// 第二段：锁内只做纯内存的增量折算与入桶。
+	bucket := s.now().Unix() / 60 * 60
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sn := range snapshots {
+		id := sn.id
+		st := sn.stats
 		prevUp, hasPrev := s.lastUp[id]
 		prevDn := s.lastDn[id]
 
@@ -200,7 +243,10 @@ func (s *MihomoTrafficSampler) enqueueLocked(id int64, p *pendingTraffic) {
 }
 
 // flushOnce 把当前累积的增量与队列一起落盘。
-func (s *MihomoTrafficSampler) flushOnce(ctx context.Context) {
+//
+// 不接收 ctx：写库没有可用的取消/超时来源（AddTraffic 也不接 ctx），
+// 此前的 ctx 参数声明了却从未使用，容易让人误以为这里支持取消。
+func (s *MihomoTrafficSampler) flushOnce() {
 	s.mu.Lock()
 	buckets := s.queue
 	s.queue = nil

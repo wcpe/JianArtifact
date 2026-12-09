@@ -132,9 +132,12 @@ type MihomoManager struct {
 	// Mutex.Lock 不感知 ctx，排队的请求在客户端已放弃后仍会继续等下去。
 	startSem map[int64]chan struct{}
 	// capCached / capAt 缓存二进制能力探测结果（见 mihomoCapabilityTTL）。
+	// capGen 是失效代际号：探测在锁外进行，回写前比对它，避免把「按旧路径
+	// 探测到的结果」在 InvalidateCapabilities 之后又写回缓存。
 	capMu     sync.Mutex
 	capCached *MihomoCapabilities
 	capAt     time.Time
+	capGen    uint64
 }
 
 // startSemFor 返回某个代理 ID 的启动信号量（惰性创建，容量 1）。
@@ -187,6 +190,12 @@ func NewMihomoManager(configuredBin, dataDir string) *MihomoManager {
 const mihomoCapabilityTTL = 30 * time.Second
 
 // Capabilities 探测本机可用的 mihomo 二进制与版本信息（带短 TTL 缓存）。
+//
+// 代际号（capGen）解决一个具体的覆盖问题：探测在锁外进行（要 fork 子进程，
+// 绝不能持锁），若期间有人保存了新的二进制路径并调用 InvalidateCapabilities，
+// 探测回来时会**无条件**把「按旧路径得到的结果」写回缓存——界面于是继续显示
+// 旧路径的探测结果，正是 InvalidateCapabilities 想消除的症状。
+// 因此：探测前取号，回写前比对，号变了就丢弃本次结果（下一次调用会重新探测）。
 func (m *MihomoManager) Capabilities(ctx context.Context) MihomoCapabilities {
 	m.capMu.Lock()
 	if m.capCached != nil && time.Since(m.capAt) < mihomoCapabilityTTL {
@@ -194,12 +203,15 @@ func (m *MihomoManager) Capabilities(ctx context.Context) MihomoCapabilities {
 		m.capMu.Unlock()
 		return caps
 	}
+	gen := m.capGen
 	m.capMu.Unlock()
 
 	caps := m.probeCapabilities(ctx)
 	m.capMu.Lock()
-	m.capCached = &caps
-	m.capAt = time.Now()
+	if m.capGen == gen {
+		m.capCached = &caps
+		m.capAt = time.Now()
+	}
 	m.capMu.Unlock()
 	return caps
 }
@@ -255,13 +267,24 @@ func (m *MihomoManager) InvalidateCapabilities() {
 	m.capMu.Lock()
 	m.capCached = nil
 	m.capAt = time.Time{}
+	// 递增代际号：若有探测正在锁外进行，它回来时会发现号变了而放弃回写，
+	// 否则它会用旧路径的探测结果把刚清掉的缓存又填回去。
+	m.capGen++
 	m.capMu.Unlock()
 }
 
 // effectiveConfiguredBin 返回当前应使用的显式路径（可能为空，表示走默认探测）。
+//
+// binProvider 由 SetBinProvider 在 m.mu 下写入，因此这里必须同样在 m.mu 下读取：
+// 目前它只在装配期写一次，但运行期重设与探测并发时无锁读就是数据竞态
+// （-race 会直接报）。读取后必须**先释放锁再调用 provider**——provider 内部会查库，
+// 持锁执行数据库 IO 是明确的禁忌。
 func (m *MihomoManager) effectiveConfiguredBin() string {
-	if m.binProvider != nil {
-		if v := strings.TrimSpace(m.binProvider()); v != "" {
+	m.mu.Lock()
+	provider := m.binProvider
+	m.mu.Unlock()
+	if provider != nil {
+		if v := strings.TrimSpace(provider()); v != "" {
 			return v
 		}
 	}

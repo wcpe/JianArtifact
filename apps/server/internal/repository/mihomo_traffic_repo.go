@@ -82,10 +82,17 @@ func (r *MihomoTrafficRepo) ListTraffic(proxyID int64, from, to int64) ([]Mihomo
 
 // PurgeTrafficBefore 删除早于 cutoff 的采样行，返回删除行数。
 // 由既有 storage-cleanup 作业调用，保留窗口与 upstream_health_minute 一致（30 天）。
+//
+// nil 接收器返回 0：与 PruneUpstreamHealth 等同类实现保持一致，
+// 让「没装配该表」的部署不会因为一次误调用就 panic。
 func (r *MihomoTrafficRepo) PurgeTrafficBefore(cutoff int64) (int64, error) {
+	if r == nil {
+		return 0, nil
+	}
 	res, err := r.db.Exec(`DELETE FROM mihomo_traffic_minute WHERE bucket_start < ?`, cutoff)
 	if err != nil {
-		return 0, err
+		// 带表名包装：清理作业的聚合日志里只有裸 SQL 错误时，看不出是哪张表失败的。
+		return 0, fmt.Errorf("清理 mihomo_traffic_minute：%w", err)
 	}
 	return res.RowsAffected()
 }

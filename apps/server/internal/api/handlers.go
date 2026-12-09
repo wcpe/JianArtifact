@@ -100,8 +100,9 @@ type OutboundStatsController interface {
 	Stats(ctx context.Context, proxyID int64) (domain.MihomoStatsView, bool)
 	// IsMihomo 报告该代理是否为 mihomo 类型（用于区分「类型不支持」与「读取失败」）。
 	IsMihomo(proxyID int64) bool
-	// HasProxy 报告该代理是否存在，使「不存在」不被说成「该类型不提供统计」。
-	HasProxy(proxyID int64) bool
+	// HasProxy 报告该代理是否存在（不看启用状态），使「不存在」不被说成
+	// 「该类型不提供统计」。error 非 nil 表示查询失败，调用方应回 500 而不是 404。
+	HasProxy(proxyID int64) (bool, error)
 }
 
 // RestartController 是接口层对一键重启能力的最小依赖：同步预检、延迟触发重启动作。

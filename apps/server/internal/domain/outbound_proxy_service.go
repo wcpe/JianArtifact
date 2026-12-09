@@ -150,6 +150,7 @@ func (s *OutboundProxyService) Stats(ctx context.Context, proxyID int64) (Mihomo
 	}
 	return MihomoStatsView{
 		Available:         st.Available,
+		Reason:            st.Reason,
 		UploadBytes:       st.UploadBytes,
 		DownloadBytes:     st.DownloadBytes,
 		ActiveConnections: st.ActiveConnections,
@@ -168,11 +169,25 @@ func (s *OutboundProxyService) IsMihomo(proxyID int64) bool {
 	return row.Kind == repository.OutboundProxyKindMihomo
 }
 
-// HasProxy 报告该代理是否存在。供观测端点在「读不到指标」时区分
-// 「代理不存在」(404) 与「该类型不提供统计」，避免把两者混成同一句误导性说明。
-func (s *OutboundProxyService) HasProxy(proxyID int64) bool {
-	ok, err := s.Exists(proxyID)
-	return err == nil && ok
+// HasProxy 报告该代理是否存在（**不看启用状态**），供观测端点区分
+// 「代理不存在」(404) 与「该类型不提供统计 / 本次读取失败」。
+//
+// 为什么不复用 Exists：Exists 是给配置校验用的，它把「存在但已停用」返回为
+// ErrValidation（有意为之）。观测端点若复用它，会把停用代理报成 404「代理不存在」
+// ——而它确实存在，只是没在跑，运维会去查「是不是被删了」，方向错。
+// 同时单独返回 error：把一次 DB 故障也算成「不存在」会掩盖真实故障。
+func (s *OutboundProxyService) HasProxy(proxyID int64) (bool, error) {
+	if proxyID <= 0 {
+		return false, nil
+	}
+	row, err := s.proxies.GetByID(proxyID)
+	if errors.Is(err, repository.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return row != nil, nil
 }
 
 // MihomoProxyIDs 返回当前所有 kind=mihomo 的代理 ID，供流量采样器遍历。

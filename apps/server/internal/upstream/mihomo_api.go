@@ -25,14 +25,8 @@ type MihomoStats struct {
 	UploadBytes   int64 `json:"uploadBytes"`
 	DownloadBytes int64 `json:"downloadBytes"`
 
-	// ActiveConnections 是当前活跃连接数；TotalConnections 是自启动以来的累计连接数。
+	// ActiveConnections 是当前活跃连接数。
 	ActiveConnections int `json:"activeConnections"`
-	TotalConnections  int `json:"totalConnections"`
-
-	// UploadRateBps / DownloadRateBps 是最近一次采样得到的瞬时速率（字节/秒），
-	// 由 mihomo 的 /traffic 流推送计算；单次查询拿不到速率时为零。
-	UploadRateBps   int64 `json:"uploadRateBps"`
-	DownloadRateBps int64 `json:"downloadRateBps"`
 }
 
 // mihomoAPITimeout 是单次管理 API 调用的超时。管理 API 只在本机回环，
@@ -89,6 +83,31 @@ func (m *MihomoManager) Stats(ctx context.Context, proxyID int64) (MihomoStats, 
 	}, nil
 }
 
+// mihomoAPIClient 是管理 API 专用客户端。
+//
+// 为什么不每次新建：这个客户端被设置页以 5 秒间隔轮询，逐次新建 http.Client
+// 与 Transport 会每轮新开 TCP（原实现还显式 DisableKeepAlives），纯属浪费。
+// 为什么 Proxy 必须为 nil：管理 API 在本机回环，走系统/环境代理会绕成环。
+// 为什么禁用重定向：如果那个端口被别的本地进程抢占，3xx 会把带 Authorization
+// 的请求导向别处（Go 只在跨 host 时剥离该头），直接拒绝跟随最安全。
+var mihomoAPIClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:               nil,
+		MaxIdleConns:        4,
+		MaxIdleConnsPerHost: 2,
+		IdleConnTimeout:     30 * time.Second,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
+// mihomoAPIMaxBodyBytes 是管理 API 响应体的读取上限（8 MiB）。
+//
+// 依据：/connections 每条连接约 300–600 字节，8 MiB 可容纳上万条并发连接，
+// 远超单机 mihomo 的实际量级；上限的作用只是防止端口被异常进程占用时喂爆内存。
+const mihomoAPIMaxBodyBytes = 8 << 20
+
 // callMihomoAPI 以该实例的 secret 调用其管理 API，返回响应体。
 //
 // 安全要点：只打 127.0.0.1 上的**该实例记录的端口**，不接受外部传入的地址；
@@ -104,26 +123,22 @@ func (m *MihomoManager) callMihomoAPI(ctx context.Context, inst *managedMihomo, 
 	}
 	req.Header.Set("Authorization", "Bearer "+inst.apiSecret)
 
-	// 不复用 TransportFor 的传输层：那是给「经代理出站」用的（会绕进 mihomo 自己），
-	// 管理 API 必须直连回环，走代理会成环。
-	client := &http.Client{
-		Timeout: mihomoAPITimeout,
-		Transport: &http.Transport{
-			Proxy:             nil,
-			DisableKeepAlives: true,
-		},
-	}
-	resp, err := client.Do(req)
+	resp, err := mihomoAPIClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("调用 mihomo 管理 API：%w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// 只读前 1 MiB：/connections 在连接数很高时可能很大，但远超此量的数据对
-	// 「取两个总量字段」没有价值，限长可防异常进程撑爆内存。
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	// 多读 1 字节用于判定「是否超限」：此前直接 LimitReader(1 MiB) 会静默截断，
+	// 截断后的 JSON 必然解析失败并被包装成「解析 /connections 响应」，
+	// 于是「连接太多」这个真实原因被报成「响应格式错误」，与本次刚修掉的
+	// 「字符串 id 被误报成类型不支持」是同一类误导。
+	body, err := io.ReadAll(io.LimitReader(resp.Body, mihomoAPIMaxBodyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取 mihomo 管理 API 响应：%w", err)
+	}
+	if len(body) > mihomoAPIMaxBodyBytes {
+		return nil, fmt.Errorf("mihomo 管理 API 响应超过 %d 字节上限，疑似连接数过高或该端口被其它进程占用", mihomoAPIMaxBodyBytes)
 	}
 	if resp.StatusCode == http.StatusUnauthorized {
 		return nil, errors.New("mihomo 管理 API 鉴权失败（secret 不匹配）")

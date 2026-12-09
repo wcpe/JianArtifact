@@ -2499,7 +2499,6 @@ export const en = {
     empty:
       "No outbound proxies configured yet. Add one here, then attach it to any proxy repository.",
     loadFailed: "Failed to load outbound proxies",
-    mihomoAvailable: "Mihomo runtime ready: {{version}}",
     mihomoReady: "Mihomo runtime ready",
     mihomoUnavailable: "Mihomo binary not detected",
     mihomoEdit: "Edit path",
@@ -2511,25 +2510,35 @@ export const en = {
       "Empty means the default discovery order: JIAN_MIHOMO_BIN → data/bin/mihomo → system PATH. Saved immediately, no restart needed; running instances pick up the new path on the next upstream fetch or proxy config change.",
     mihomoBinSaved: "Mihomo path saved",
     mihomoBinInvalid: "Path cannot contain null bytes and must be at most 512 characters",
+    // 配置值尚未取到时不开放编辑：给一个空输入框会让用户误存空串，等于静默清空配置。
+    mihomoBinUnavailable: "Could not read the current configured value yet, please retry",
+    mihomoBinEffective: "Effective path: {{path}}",
+    mihomoBinUnresolved:
+      "The saved path is currently unusable: discovery did not resolve it to an executable file (missing or not executable). Verify before saving.",
+    mihomoBinMismatch:
+      "The saved path differs from the effective path (relative paths, symlinks or a different discovery source can explain it). Make sure both point to the same file.",
     mihomoInstallHint:
       "HTTP and SOCKS5 proxies work out of the box (including an external Mihomo mixed-port). To use managed Mihomo node protocols, install the mihomo binary on PATH or place it in data/bin/mihomo.",
-    trafficTitle: "Live traffic",
     trafficScopeHint:
       "Counters come from the managed mihomo subprocess itself, not from JianArtifact download totals. They reset when mihomo restarts; the trend stores per-minute deltas and is unaffected.",
     trafficUpload: "Upload",
     trafficDownload: "Download",
-    trafficRate: "Rate",
     trafficTotal: "Total (this instance)",
     trafficNoInstance: "No running Mihomo instance — live traffic unavailable",
     trafficUnsupported:
       "This proxy kind has no traffic stats (only managed Mihomo nodes expose them)",
+    // 实时指标与列表是两次独立请求，失败提示必须分开：复用「读取列表失败」会把
+    // 用户引向错误的排查方向（列表其实是好的）。
+    trafficLiveFailed: "Failed to read live metrics (instance error or admin API unavailable)",
     trafficTrend: "Traffic trend",
+    // 保留期与单次查询跨度是两个不同上限，写混会让人以为历史只有 7 天。
     trafficTrendSummary:
-      "Per-minute upload / download deltas; minute buckets are kept for up to 7 days.",
+      "Per-minute upload / download deltas; minute buckets are retained for 30 days and a single query spans at most 7 days.",
     trafficRange1h: "1 hour",
     trafficRange6h: "6 hours",
     trafficRange24h: "24 hours",
     trafficEmpty: "No samples in this time range",
+    trafficTrendFailed: "Failed to read the traffic trend",
     colTraffic: "Live traffic",
     colName: "Name",
     colKind: "Protocol",

@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
+	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
 // 本文件钉住观测端点在「读不到指标」时的原因分流。
@@ -86,6 +87,7 @@ func newOutboundStatsTestRouter(h *Handlers) *gin.Engine {
 		}
 	})
 	router.GET("/api/v1/outbound-proxies/:id/stats", h.GetOutboundProxyStats)
+	router.GET("/api/v1/outbound-proxies/:id/traffic", h.GetOutboundProxyTraffic)
 	return router
 }
 
@@ -104,3 +106,98 @@ func serveOutboundStatsRoute(router *gin.Engine, principal *auth.Principal, path
 
 // testPrincipalKey 是测试用 principal 的上下文键。
 type testPrincipalKey struct{}
+
+// TestOutboundProxyTrafficEndpointGuards 覆盖趋势端点的三类守卫。
+//
+// 为什么要单独钉：趋势端点此前对「代理不存在」也返回 200 + 空 points，和
+// 「这段时间没有流量」完全同形（前端只能画一条空线），排查时会往采样器/时序上找，
+// 而真实原因是 id 写错了或代理已被删除。时间参数同理：写错时静默回落成「最近 1 小时」
+// 会让人对着错误的窗口下结论。
+func TestOutboundProxyTrafficEndpointGuards(t *testing.T) {
+	env := newOutboundProxyTestEnv(t)
+	env.h.outboundStats = env.proxySvc
+	// 趋势端点需要只读仓储；这里用真实仓储，避免假实现掩盖 SQL/边界问题。
+	env.h.mihomoTraffic = repository.NewMihomoTrafficRepo(env.db)
+	router := newOutboundStatsTestRouter(env.h)
+
+	createRec := serveOutboundProxyRoute(env.h, adminPrincipal(), http.MethodPost, "/api/v1/outbound-proxies", map[string]any{
+		"name": "traffic-http", "kind": "http", "config": "http://127.0.0.1:8080", "enabled": true,
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("创建代理失败：%d %s", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("解析创建响应：%v", err)
+	}
+	idPath := "/api/v1/outbound-proxies/" + strconv.FormatInt(created.ID, 10) + "/traffic"
+
+	t.Run("不存在的代理返回 404 而不是空的 200", func(t *testing.T) {
+		rec := serveOutboundStatsRoute(router, adminPrincipal(), "/api/v1/outbound-proxies/999999/traffic")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("不存在应返回 404，实际 %d（body=%s）", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("时间参数非法返回 400 而不是静默回落", func(t *testing.T) {
+		rec := serveOutboundStatsRoute(router, adminPrincipal(), idPath+"?from=not-a-time")
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("非法 from 应返回 400，实际 %d（body=%s）", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("合法请求返回 200 且合计与点集一致", func(t *testing.T) {
+		rec := serveOutboundStatsRoute(router, adminPrincipal(), idPath)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("合法请求应返回 200，实际 %d（body=%s）", rec.Code, rec.Body.String())
+		}
+		var resp OutboundProxyTrafficResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("解析响应：%v", err)
+		}
+		var sumUp, sumDn int64
+		for _, p := range resp.Points {
+			sumUp += p.UploadBytes
+			sumDn += p.DownloadBytes
+		}
+		if sumUp != resp.TotalUpload || sumDn != resp.TotalDownload {
+			t.Fatalf("合计应与点集求和一致：合计 %d/%d，点集 %d/%d",
+				resp.TotalUpload, resp.TotalDownload, sumUp, sumDn)
+		}
+	})
+}
+
+// TestOutboundProxyStatsDisabledProxyStillExists 钉住「停用 ≠ 不存在」。
+//
+// 观测端点的 HasProxy 曾复用 Exists（那是给配置校验用的，对已停用代理返回
+// 校验错误），于是「已停用」被报成 404「代理不存在」——代理明明还在列表里，
+// 运维会去查它是不是被删了，方向完全错。
+func TestOutboundProxyStatsDisabledProxyStillExists(t *testing.T) {
+	env := newOutboundProxyTestEnv(t)
+	env.h.outboundStats = env.proxySvc
+	router := newOutboundStatsTestRouter(env.h)
+
+	createRec := serveOutboundProxyRoute(env.h, adminPrincipal(), http.MethodPost, "/api/v1/outbound-proxies", map[string]any{
+		"name": "disabled-http", "kind": "http", "config": "http://127.0.0.1:8080", "enabled": false,
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("创建代理失败：%d %s", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("解析创建响应：%v", err)
+	}
+
+	rec := serveOutboundStatsRoute(router, adminPrincipal(),
+		"/api/v1/outbound-proxies/"+strconv.FormatInt(created.ID, 10)+"/stats")
+	if rec.Code == http.StatusNotFound {
+		t.Fatalf("已停用但存在的代理不应返回 404（body=%s）", rec.Body.String())
+	}
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应返回 200 并说明类型不支持，实际 %d", rec.Code)
+	}
+}

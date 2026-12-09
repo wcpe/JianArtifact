@@ -184,7 +184,10 @@
 
 - `GET /api/v1/outbound-proxies`：列出代理池，并附带本机 Mihomo 运行时能力（`available` / `binaryPath` / `version`）。
   `available` 为 false 既包含「找不到可执行文件」，也包含「找到了但跑不起来」（架构不符、缺动态库）。
-  `mihomoBinary` 是**当前生效**的路径：设置了 `mihomoBin` 时以它为准，否则是探测结果；两者都没有时省略。
+  `mihomoBinary` 是**当前生效**的路径：设置了 `mihomoBin` 且该路径能解析时以它为准，否则是自动探测结果；
+  都拿不到时省略该字段（**不是空串**）。因此读它与读 `mihomoBin` 的语义不同——
+  想展示/回填「用户配置了什么」请读 `GET /api/v1/settings` 的 `mihomoBin`；
+  `mihomoBinary` 只回答「本次实际会用哪个文件」。
 - `GET /api/v1/outbound-proxies/{id}` / `POST` / `PUT` / `DELETE`：CRUD。
   - 支持的 `kind`：`http`（含 https CONNECT）、`socks5`、`socks5h`、`mihomo`。
     **`socks5` 与 `socks5h` 在本实现中等价**，两者都把域名交给代理解析（不存在「本地解析的 socks5」变体）。
@@ -209,8 +212,13 @@
   **口径**：数字来自受管 mihomo 子进程自身的累计收发字节，与 JianArtifact 的下载计数无关，
   也不是「某个仓库用掉多少带宽」；进程重启后累计值归零。
 - `GET /api/v1/outbound-proxies/{id}/traffic?from=&to=`：该代理的分钟级流量趋势。
-  `from` / `to` 接受 RFC 3339 或 Unix 秒，缺省最近 1 小时；单次跨度上限 7 天，`from` 不早于 `to` 返回 `400`。
-  响应给出 `points[]`（分钟桶起点与上下行字节）与区间合计 `totalUpload` / `totalDownload`。
+  `from` / `to` 接受 RFC 3339 或 Unix 秒，缺省最近 1 小时；单次跨度上限 7 天。
+  **参数非法一律 `400`**（不静默回落到默认窗口——那会让人对着一个自己没要求的区间下结论）；
+  代理不存在 `404`（与 `/stats` 同口径，否则「id 写错」和「这段没流量」在界面上同形）；
+  `from` 不早于 `to` 也是 `400`。
+  响应给出 `points[]`（分钟桶起点与上下行字节）与区间合计 `totalUpload` / `totalDownload`，
+  合计始终等于 `points` 求和。**桶边界取保守口径**：两端被部分覆盖的分钟桶不计入
+  （桶内没有分钟级分布信息，算进来就会把区间外的流量计入本次合计）。
   **空闲分钟不落库**，所以「`points` 为空」等价于「这段时间没有流量」，而不是「采样坏了」。
 - 上述两个观测端点**不进 [`../api/openapi.yaml`](../api/openapi.yaml)**：与 `GET /api/v1/search/index`、
   storage-health 同一先例——只服务管理端的观测展示，形状随「还能从受管进程读到什么」演进，

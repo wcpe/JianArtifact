@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -869,6 +870,11 @@ func validateSettingsRequest(req SettingsRequest, curEnabled bool, curHeader, cu
 			return err
 		}
 	}
+	if req.MihomoBin != nil {
+		if err := validateMihomoBinPath(*req.MihomoBin); err != nil {
+			return err
+		}
+	}
 
 	enabled := curEnabled
 	if req.OriginTokenEnabled != nil {
@@ -999,6 +1005,40 @@ func validateHostname(host string) error {
 func validateSecs(v int) error {
 	if v < minConfigSecs || v > maxConfigSecs {
 		return fmt.Errorf("取值须在 %d–%d 之间", minConfigSecs, maxConfigSecs)
+	}
+	return nil
+}
+
+// validateMihomoBinPath 校验受管 mihomo 的二进制路径。
+//
+// 为什么要校验：这个值最终会进入 exec.Command（-v 能力探测与代理进程启动），
+// 是唯一一条「网页上填个字符串、服务端照着执行」的配置。虽然只有管理员能改设置，
+// 但「填错也照样保存成功、直到下次探测才显示不可用」会让运维在不相关的页面里
+// 排查半天；更重要的是避免把明显的目录、不存在的路径当成可执行文件记下来。
+//
+// 允许的形态（与探测顺序一致）：
+//   - 空串：回到自动探测（环境变量 → 数据目录 → PATH），合法；
+//   - 不含路径分隔符的命令名（如 mihomo）：交给 PATH 解析，保存时不要求已安装——
+//     提前装好才允许保存会让「先配好、再装二进制」的顺序无法成立；
+//   - 含路径分隔符的绝对/相对路径：必须存在且不是目录。
+func validateMihomoBinPath(v string) error {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > 512 {
+		return errors.New("mihomo 二进制路径过长（上限 512 字节）")
+	}
+	if !strings.ContainsAny(trimmed, `/\`) {
+		// 纯命令名：由 PATH 解析，此处不校验存在性。
+		return nil
+	}
+	st, err := os.Stat(trimmed)
+	if err != nil {
+		return errors.New("mihomo 二进制路径不存在或不可访问")
+	}
+	if st.IsDir() {
+		return errors.New("mihomo 二进制路径指向的是目录")
 	}
 	return nil
 }
