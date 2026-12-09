@@ -154,6 +154,7 @@ func (s *OutboundProxyService) Stats(ctx context.Context, proxyID int64) (Mihomo
 		UploadBytes:       st.UploadBytes,
 		DownloadBytes:     st.DownloadBytes,
 		ActiveConnections: st.ActiveConnections,
+		Generation:        st.Generation,
 	}, true
 }
 

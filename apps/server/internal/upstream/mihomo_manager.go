@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,6 +33,9 @@ type MihomoCapabilities struct {
 
 type managedMihomo struct {
 	configHash string
+	// generation 是本实例的启动代际号（管理器级单调递增）：流量采样据它识别
+	// 「累计值来自另一个进程」——没有它，新实例累计值超过旧实例时会被当成正增量混记。
+	generation int64
 	port       int
 	workDir    string
 	cmd        *exec.Cmd
@@ -138,6 +142,8 @@ type MihomoManager struct {
 	capCached *MihomoCapabilities
 	capAt     time.Time
 	capGen    uint64
+	// instanceGen 是实例代际号分配器（原子，单调递增，不回绕——进程生命周期内启动次数有限）。
+	instanceGen atomic.Int64
 }
 
 // startSemFor 返回某个代理 ID 的启动信号量（惰性创建，容量 1）。
@@ -525,6 +531,7 @@ func (m *MihomoManager) startOnce(ctx context.Context, bin string, proxyID int64
 	}
 	inst := &managedMihomo{
 		configHash: configHash,
+		generation: m.instanceGen.Add(1),
 		port:       port,
 		workDir:    workDir,
 		cmd:        cmd,

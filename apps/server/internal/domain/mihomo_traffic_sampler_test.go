@@ -121,6 +121,43 @@ func TestSamplerRestartRecordsZeroAndRebuildsBaseline(t *testing.T) {
 	}
 }
 
+// TestSamplerInstanceReplacementNeverMixesCounters 钉住「换实例不混记」。
+//
+// 负差值钳零只能挡住「新实例累计值比旧实例小」的情形；若新实例在下一个采样点前
+// 累计值已超过旧实例的终止值（小实例换成大流量节点时很容易），正差值会被当成
+// 真实增量永久入账。代际号是实例身份，代际一变就必须重建基线（审查回归）。
+func TestSamplerInstanceReplacementNeverMixesCounters(t *testing.T) {
+	reader := &fakeStatsReader{values: map[int64]MihomoStatsView{
+		1: {Available: true, Generation: 1, UploadBytes: 100, DownloadBytes: 100},
+	}}
+	sampler, repo, clock := newTestSampler(t, reader, 1)
+
+	sampler.sampleOnce(context.Background()) // 基线 gen1=100
+	// 换实例：gen2 的累计值 5000 已超过 gen1 终止值 100——差额 4900 绝不能入账。
+	*clock = clock.Add(time.Minute)
+	reader.values[1] = MihomoStatsView{Available: true, Generation: 2, UploadBytes: 5000, DownloadBytes: 5000}
+	sampler.sampleOnce(context.Background())
+	sampler.flushOnce()
+
+	if rows := trafficRows(t, repo, 1, 0, 1<<40); len(rows) != 0 {
+		t.Fatalf("换实例后的首采只应重建基线，实际写了 %d 个桶", len(rows))
+	}
+
+	// 同代际内的正常增量不受影响。
+	*clock = clock.Add(time.Minute)
+	reader.values[1] = MihomoStatsView{Available: true, Generation: 2, UploadBytes: 5100, DownloadBytes: 5300}
+	sampler.sampleOnce(context.Background())
+	sampler.flushOnce()
+
+	rows := trafficRows(t, repo, 1, 0, 1<<40)
+	if len(rows) != 1 {
+		t.Fatalf("期望 1 个桶，实际 %d", len(rows))
+	}
+	if rows[0].UploadBytes != 100 || rows[0].DownloadBytes != 300 {
+		t.Fatalf("应按 gen2 基线计增量 100/300，实际 %d/%d", rows[0].UploadBytes, rows[0].DownloadBytes)
+	}
+}
+
 // TestSamplerSplitsBucketsAcrossMinutes 钉住跨分钟切桶不重不漏。
 //
 // 同一代理在相邻两分钟各有增量时，必须落成两个不同的分钟桶：

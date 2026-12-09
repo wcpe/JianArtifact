@@ -27,6 +27,12 @@ type MihomoStats struct {
 
 	// ActiveConnections 是当前活跃连接数。
 	ActiveConnections int `json:"activeConnections"`
+
+	// Generation 是本实例的启动代际号（进程内单调，重启不换管理器也不会重复）。
+	// 流量采样据此识别「累计值来自另一个进程」并重建基线——没有它，新实例
+	// 累计值超过旧实例终止值时会被当成正增量混记（审查回归）。
+	// 内部语义，不进对外契约：json:"-"。
+	Generation int64 `json:"-"`
 }
 
 // mihomoAPITimeout 是单次管理 API 调用的超时。管理 API 只在本机回环，
@@ -75,6 +81,7 @@ func (m *MihomoManager) Stats(ctx context.Context, proxyID int64) (MihomoStats, 
 	}
 	return MihomoStats{
 		Available:         true,
+		Generation:        inst.generation,
 		UploadBytes:       conns.UploadTotal,
 		DownloadBytes:     conns.DownloadTotal,
 		ActiveConnections: len(conns.Connections),

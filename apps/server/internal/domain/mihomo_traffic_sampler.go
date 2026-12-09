@@ -32,6 +32,9 @@ type MihomoStatsView struct {
 	// 采样本体不关心它（增量只算字节），但同一个 Stats 调用已把它取回来了，
 	// 在视图里丢掉会让端点永远返回 0——那是「有字段但没值」的假数据。
 	ActiveConnections int
+	// Generation 是实例启动代际号：与上次采样不一致即「换了进程」，
+	// 必须重建基线而不是对两个进程的累计值做减法（审查回归）。
+	Generation int64
 }
 
 // MihomoTrafficSampler 周期读取受管 mihomo 的累计流量，把**增量**写入分钟桶。
@@ -54,6 +57,7 @@ type MihomoTrafficSampler struct {
 	mu      sync.Mutex
 	lastUp  map[int64]int64
 	lastDn  map[int64]int64
+	lastGen map[int64]int64
 	pending map[int64]*pendingTraffic // 当前分钟桶的中间态，按代理
 	// queue 是跨分钟切桶时暂存的已完成桶，等下一次 flush 一并落盘。
 	// 用切片而非 map：同一代理可能同时有多个桶待落盘（采样间隔跨了分钟边界）。
@@ -95,6 +99,7 @@ func NewMihomoTrafficSampler(reader MihomoStatsReader, repo *repository.MihomoTr
 		now:      time.Now,
 		lastUp:   make(map[int64]int64),
 		lastDn:   make(map[int64]int64),
+		lastGen:  make(map[int64]int64),
 		pending:  make(map[int64]*pendingTraffic),
 		stopCh:   make(chan struct{}),
 		doneCh:   make(chan struct{}),
@@ -190,6 +195,12 @@ func (s *MihomoTrafficSampler) sampleOnce(ctx context.Context) {
 		st := sn.stats
 		prevUp, hasPrev := s.lastUp[id]
 		prevDn := s.lastDn[id]
+		// 代际不一致 = 实例换过进程（配置变更重启/进程崩溃重拉）。两个进程的累计值
+		// 没有可比性：按首次见到处理只建基线——否则新实例累计值一旦超过旧实例
+		// 终止值，负差值钳零的防护就失效，差额会被当成正增量永久入账（审查回归）。
+		if hasPrev && s.lastGen[id] != st.Generation {
+			hasPrev = false
+		}
 
 		var dUp, dDn int64
 		if hasPrev {
@@ -208,6 +219,7 @@ func (s *MihomoTrafficSampler) sampleOnce(ctx context.Context) {
 		// 否则第一个桶会出现一根毫无意义的巨柱。
 		s.lastUp[id] = st.UploadBytes
 		s.lastDn[id] = st.DownloadBytes
+		s.lastGen[id] = st.Generation
 		if !hasPrev {
 			continue
 		}
