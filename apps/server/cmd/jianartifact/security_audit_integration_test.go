@@ -192,8 +192,15 @@ func TestSecurityAuditHTTPProviderLDAPUserBind(t *testing.T) {
 			svc.ldapAuth = verifier.Authenticate
 			server := newSourceTestServer(t, newApplicationHandler(cfg, svc, nil), "192.0.2.10:4321", true)
 			status, requestID, body := auditTestRequest(t, server, "POST", "/api/v1/auth/login", "application/json", `{"username":"test-only-user","password":"test-only-password"}`, "")
-			if err := <-served; err != nil {
-				t.Fatalf("本机目录未处理 Bind：%v", err)
+			// 此时登录请求已经返回，若目录真被请求过，Bind 处理必然已结束并写入
+			// 缓冲通道；超时只意味着「客户端从头到尾没来连过」，那才是要报的失败。
+			select {
+			case err := <-served:
+				if err != nil {
+					t.Fatalf("本机目录未处理 Bind：%v", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("登录请求已返回但本机目录从未收到连接")
 			}
 			if status != 401 || !strings.Contains(body, `"invalid_credentials"`) || strings.Contains(body, "test-private-directory") {
 				t.Fatalf("LDAP 对外失败语义改变：%d %s", status, body)
@@ -211,9 +218,9 @@ func serveAuditTestLDAPBind(t *testing.T, result int) (string, <-chan error) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	if err := listener.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	// 不给 listener 设创建时刻起的绝对 deadline：客户端要等应用装配（全套迁移）
+	// 完成后才开始拨号，CI 高负载下装配本身就可能超过 5 秒——窗口必须丈量
+	// 「请求发出后服务端有没有被连接」，而不是「监听器创建后过了多久」（CI 回归）。
 	finished := make(chan error, 1)
 	go func() {
 		finished <- func() error {
