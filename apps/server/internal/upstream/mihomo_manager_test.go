@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -195,6 +196,60 @@ func TestMihomoManagerBackoffPreventsCrashLoop(t *testing.T) {
 	if err := mgr.checkBackoff(1); err != nil {
 		t.Fatalf("清除退避后应可重试，得 %v", err)
 	}
+}
+
+// TestStopAllInstancesStopsRunningButKeepsBackoff 钉住路径变更的实例收敛语义。
+//
+// 设置里换 mihomo 路径的语义是「下一次拉起按新路径」——在跑实例不退出就永远
+// 没有下一次拉起，于是路径修改静默不生效（审查回归）。StopAllInstances 必须把
+// 在跑实例全部停掉，同时**保留退避计数**：路径错误导致的连续失败不该被
+// 「换了个路径」这个动作洗白，冷却还要继续保护回源链路。
+func TestStopAllInstancesStopsRunningButKeepsBackoff(t *testing.T) {
+	mgr := NewMihomoManager("", t.TempDir())
+
+	cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcessStaysAlive", "--")
+	cmd.Env = append(os.Environ(), "GO_WANT_MIHOMO_TEST_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("启动陪跑进程：%v", err)
+	}
+	inst := &managedMihomo{
+		cmd:     cmd,
+		done:    make(chan struct{}),
+		workDir: t.TempDir(),
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(inst.done)
+	}()
+	mgr.instances[7] = inst
+	mgr.recordStartupFailure(7)
+
+	mgr.StopAllInstances()
+
+	mgr.mu.Lock()
+	remaining := len(mgr.instances)
+	backoffKept := mgr.backoff[7] != nil
+	mgr.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("StopAllInstances 后不应残留实例，实际 %d 个", remaining)
+	}
+	if !backoffKept {
+		t.Fatalf("退避计数应保留（路径错误导致的连续失败不该被换路径洗白）")
+	}
+	select {
+	case <-inst.done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("陪跑进程应被终止")
+	}
+}
+
+// TestHelperProcessStaysAlive 不是测试：是给 StopAllInstances 测试当「在跑实例」
+// 的陪跑进程，收到环境变量标记后阻塞直至被杀。
+func TestHelperProcessStaysAlive(t *testing.T) {
+	if os.Getenv("GO_WANT_MIHOMO_TEST_HELPER") != "1" {
+		return
+	}
+	select {}
 }
 
 // TestMihomoManagerStartSemRespectsContext 验证等启动锁可被 ctx 取消。

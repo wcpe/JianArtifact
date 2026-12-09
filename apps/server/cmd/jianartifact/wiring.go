@@ -224,7 +224,12 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	mihomoMgr.SetBinProvider(func() string { return settingSvc.MihomoBin() })
 	// 路径真的改了就让能力缓存失效：Capabilities 有 30s TTL，而读取器虽是动态值，
 	// 不清缓存的话保存后最长 30 秒内界面仍显示旧路径的探测结果（看起来像没保存）。
-	settingSvc.SetMihomoBinChangeHook(mihomoMgr.InvalidateCapabilities)
+	// 同时停掉全部在跑实例：换路径的语义是「下一次拉起按新路径」，而在跑实例
+	// 不退出就永远不会有下一次拉起（审查回归）——停止后下一次回源按新路径惰性拉起。
+	settingSvc.SetMihomoBinChangeHook(func() {
+		mihomoMgr.InvalidateCapabilities()
+		mihomoMgr.StopAllInstances()
+	})
 	upstreamClient.SetProxyResolver(outboundProxySvc.ResolveTransport)
 	repoSvc.SetOutboundProxyValidator(outboundProxySvc.Exists)
 	// 全局共享的冻结控制器。复制退役后不再有角色派生的静态只读栅栏，

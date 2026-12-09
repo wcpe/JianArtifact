@@ -648,6 +648,33 @@ func (m *MihomoManager) Invalidate(proxyID int64) {
 	m.stopInstance(inst)
 }
 
+// StopAllInstances 停止全部在跑的受管实例但不清退管理器本身：
+// 二进制路径变更后调用——设置里换路径的语义是「下一次拉起按新路径」，
+// 而在跑实例不退出就永远不会发生下一次拉起，路径改了等于没改。
+// 停止后旧实例上的在途回源会中断（换二进制的固有你中断面，管理员显式动作），
+// 下一次回源按新路径惰性拉起。退避计数保留：路径错误导致的连续失败不该被换路径动作洗白。
+func (m *MihomoManager) StopAllInstances() {
+	if m == nil {
+		return
+	}
+	pending := m.sweepInstances()
+	for _, inst := range pending {
+		m.stopInstance(inst)
+	}
+}
+
+// sweepInstances 锁内摘取全部实例并清空 map；调用方负责在解锁后停止它们。
+func (m *MihomoManager) sweepInstances() []*managedMihomo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pending := make([]*managedMihomo, 0, len(m.instances))
+	for id, inst := range m.instances {
+		pending = append(pending, inst)
+		delete(m.instances, id)
+	}
+	return pending
+}
+
 // Close 停止全部受管 mihomo 子进程并清理临时配置目录（优雅停机调用）。
 func (m *MihomoManager) Close() {
 	if m == nil {
@@ -655,13 +682,7 @@ func (m *MihomoManager) Close() {
 	}
 	// 锁内只摘取全部实例并清空 map，解锁后再逐个停止：
 	// 停机路径同样不能用「持锁 Kill + 等待 2s × N」把关停时间拖长（#13）。
-	m.mu.Lock()
-	pending := make([]*managedMihomo, 0, len(m.instances))
-	for id, inst := range m.instances {
-		pending = append(pending, inst)
-		delete(m.instances, id)
-	}
-	m.mu.Unlock()
+	pending := m.sweepInstances()
 	// 并发停止并加总超时：stopInstance 每个实例最多等 2s 子进程退出，
 	// 串行停止在代理多时会把关停拖过编排器的 TimeoutStopSec——一旦被 SIGKILL，
 	// 恰好留下本段要避免的孤儿 mihomo 与含明文配置的工作目录。
