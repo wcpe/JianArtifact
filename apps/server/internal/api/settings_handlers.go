@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -1011,16 +1011,17 @@ func validateSecs(v int) error {
 
 // validateMihomoBinPath 校验受管 mihomo 的二进制路径。
 //
-// 为什么要校验：这个值最终会进入 exec.Command（-v 能力探测与代理进程启动），
-// 是唯一一条「网页上填个字符串、服务端照着执行」的配置。虽然只有管理员能改设置，
-// 但「填错也照样保存成功、直到下次探测才显示不可用」会让运维在不相关的页面里
-// 排查半天；更重要的是避免把明显的目录、不存在的路径当成可执行文件记下来。
+// 为什么只做形状校验、不在这里 os.Stat：这个值来自请求体（管理员填的），
+// 在请求路径上对用户输入做文件系统探测属于「不可控数据用于路径表达式」，
+// 静态分析会（正确地）报出来。更要紧的是语义：**「这个文件能不能用」的权威答案
+// 是能力探测**（`mihomo -v`，一并检查架构、动态库、执行位），前端也已把
+// 「已配置的路径当前不可用」显示出来。在这里 Stat 只能回答「此刻有没有这个文件」，
+// 既区分不了「还没装」与「写错了」，又会堵死「先配好、后装二进制」的顺序。
 //
-// 允许的形态（与探测顺序一致）：
+// 因此这里只挡明显非法的形状，既保留早期反馈，又不对用户输入做越权的探测：
 //   - 空串：回到自动探测（环境变量 → 数据目录 → PATH），合法；
-//   - 不含路径分隔符的命令名（如 mihomo）：交给 PATH 解析，保存时不要求已安装——
-//     提前装好才允许保存会让「先配好、再装二进制」的顺序无法成立；
-//   - 含路径分隔符的绝对/相对路径：必须存在且不是目录。
+//   - 纯命令名（如 mihomo）：交给 PATH 解析，合法；
+//   - 含路径分隔符：必须是绝对路径，且不得包含上级目录引用（`..`）。
 func validateMihomoBinPath(v string) error {
 	trimmed := strings.TrimSpace(v)
 	if trimmed == "" {
@@ -1029,16 +1030,22 @@ func validateMihomoBinPath(v string) error {
 	if len(trimmed) > 512 {
 		return errors.New("mihomo 二进制路径过长（上限 512 字节）")
 	}
+	if strings.ContainsRune(trimmed, 0) {
+		return errors.New("mihomo 二进制路径含非法字符")
+	}
 	if !strings.ContainsAny(trimmed, `/\`) {
 		// 纯命令名：由 PATH 解析，此处不校验存在性。
 		return nil
 	}
-	st, err := os.Stat(trimmed)
-	if err != nil {
-		return errors.New("mihomo 二进制路径不存在或不可访问")
+	if !filepath.IsAbs(trimmed) {
+		return errors.New("mihomo 二进制路径必须为绝对路径，或只写命令名（交给 PATH 查找）")
 	}
-	if st.IsDir() {
-		return errors.New("mihomo 二进制路径指向的是目录")
+	// 拒绝 `..` 段：绝对路径里出现上级目录引用只会让最终目标难以从配置本身读懂，
+	// 也没有正当用途（要指向上级目录直接写完整路径即可）。
+	for _, seg := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return errors.New("mihomo 二进制路径不得包含上级目录引用（..）")
+		}
 	}
 	return nil
 }
