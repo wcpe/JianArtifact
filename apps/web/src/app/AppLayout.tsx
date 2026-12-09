@@ -807,7 +807,7 @@ export function AppLayout() {
       </AppShell.Navbar>
 
       <AppShell.Main>
-        {/* 升级向导宿主（FR-180）：无升级 pending 或未登录时渲染 null，不占布局；
+        {/* 升级向导宿主：无升级 pending 或未登录时渲染 null，不占布局；
             有 pending 时顶部常驻黄色 Banner + 登录后自动弹一次向导 Modal。 */}
         <UpgradeWizardHost />
         {/* 内容容器：铺满可用宽度并紧贴侧栏左缘，不做居中、不设上限。

@@ -115,7 +115,7 @@ export function UsersPage() {
   const [policySaving, setPolicySaving] = useState(false);
   // 最近一次批量保存的逐仓库结果；null 表示尚未保存过。
   const [policyResults, setPolicyResults] = useState<PublishPolicyBatchResult[] | null>(null);
-  // —— 代签认领票（FR-180 D5）：两个串行弹窗 ——
+  // —— 代签认领票：两个串行弹窗 ——
   // claimUser 为 reason 录入弹窗的目标用户；claimTicket 为签发成功后的明文展示（仅一次）。
   const [claimUser, setClaimUser] = useState<User | null>(null);
   const [claimReason, setClaimReason] = useState("");
@@ -303,7 +303,7 @@ export function UsersPage() {
       .finally(() => setSavingPwd(false));
   });
 
-  // —— 代签认领票（FR-180 D5）——
+  // —— 代签认领票——
   // reason 必填并进审计；签发是 requireRecentMfa 端点，必须经 stepUp 包装，
   // 否则无近期强认证水位的管理员只会拿到裸 403。
 

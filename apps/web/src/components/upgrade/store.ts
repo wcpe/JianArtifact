@@ -1,4 +1,4 @@
-// 升级向导本地存储层（FR-180 S4）：版本基线、升级 pending 标记与逐项手动确认的
+// 升级向导本地存储层：版本基线、升级 pending 标记与逐项手动确认的
 // 读写全部为纯函数，不依赖 React / window 事件，便于单元测试。
 //
 // 口径（见 docs/specs/0.14.0-upgrade-wizard-mfa-selfservice.md §3.5）：

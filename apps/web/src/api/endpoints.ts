@@ -340,7 +340,7 @@ export function changePassword(id: number, password: string): Promise<void> {
 }
 
 /**
- * 管理员 Web 代签一次性 MFA 认领票（FR-180 S3）。
+ * 管理员 Web 代签一次性 MFA 认领票。
  *
  * 四层门禁都在服务端：requireAdmin + 近期强认证 + 禁自签发 + 目标存在且 active。
  * `reason` 必填并随票持久化进审计；票明文仅在本次响应返回一次（tk- 前缀，

@@ -166,57 +166,57 @@ export function SetupPage() {
             {/* 第二步：创建管理员。 */}
             <Stepper.Step label={t("setup.stepAdmin")}>
               <form onSubmit={handleSubmit}>
-                  <Stack gap="sm" mt="md">
-                    <Text c="dimmed" size="sm">
-                      {t("setup.adminDesc")}
-                    </Text>
-                    {error ? (
-                      <Alert color="red" variant="light">
-                        {error}
-                      </Alert>
-                    ) : null}
-                    <TextInput
-                      label={t("auth.username")}
-                      withAsterisk
-                      {...form.getInputProps("username")}
-                    />
-                    <PasswordInput
-                      label={t("auth.password")}
-                      withAsterisk
-                      {...form.getInputProps("password")}
-                    />
-                    {form.values.password ? (
-                      <Box>
-                        <Group justify="space-between" mb={4}>
-                          <Text size="xs" c="dimmed">
-                            {t("setup.strength")}
-                          </Text>
-                          <Text size="xs" c={strengthColor}>
-                            {strengthLabel}
-                          </Text>
-                        </Group>
-                        <Progress value={strength} color={strengthColor} size="sm" />
-                      </Box>
-                    ) : null}
-                    <PasswordInput
-                      label={t("setup.confirmPassword")}
-                      withAsterisk
-                      {...form.getInputProps("confirmPassword")}
-                    />
-                    <Group justify="space-between" mt="sm">
-                      <Button variant="default" onClick={() => setActive(0)}>
-                        {t("setup.back")}
-                      </Button>
-                      <Button
-                        type="submit"
-                        loading={submitting}
-                        leftSection={<IconCheck size={16} />}
-                      >
-                        {t("setup.submit")}
-                      </Button>
-                    </Group>
-                  </Stack>
-                </form>
+                <Stack gap="sm" mt="md">
+                  <Text c="dimmed" size="sm">
+                    {t("setup.adminDesc")}
+                  </Text>
+                  {error ? (
+                    <Alert color="red" variant="light">
+                      {error}
+                    </Alert>
+                  ) : null}
+                  <TextInput
+                    label={t("auth.username")}
+                    withAsterisk
+                    {...form.getInputProps("username")}
+                  />
+                  <PasswordInput
+                    label={t("auth.password")}
+                    withAsterisk
+                    {...form.getInputProps("password")}
+                  />
+                  {form.values.password ? (
+                    <Box>
+                      <Group justify="space-between" mb={4}>
+                        <Text size="xs" c="dimmed">
+                          {t("setup.strength")}
+                        </Text>
+                        <Text size="xs" c={strengthColor}>
+                          {strengthLabel}
+                        </Text>
+                      </Group>
+                      <Progress value={strength} color={strengthColor} size="sm" />
+                    </Box>
+                  ) : null}
+                  <PasswordInput
+                    label={t("setup.confirmPassword")}
+                    withAsterisk
+                    {...form.getInputProps("confirmPassword")}
+                  />
+                  <Group justify="space-between" mt="sm">
+                    <Button variant="default" onClick={() => setActive(0)}>
+                      {t("setup.back")}
+                    </Button>
+                    <Button
+                      type="submit"
+                      loading={submitting}
+                      leftSection={<IconCheck size={16} />}
+                    >
+                      {t("setup.submit")}
+                    </Button>
+                  </Group>
+                </Stack>
+              </form>
             </Stepper.Step>
 
             {/* 第三步：完成。 */}

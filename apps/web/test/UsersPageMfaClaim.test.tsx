@@ -1,4 +1,4 @@
-// 用户管理代签认领票 UI 测试（FR-180 D5）：
+// 用户管理代签认领票 UI 测试
 // 行操作与自签发禁用 / reason 必填与签发明文一次展示 / 撞 recent_mfa_required 时
 // 升舱模态接管并自动重试成功（D2+D5 汇合的端到端场景）。
 import { server } from "@jianartifact/devmock/node";

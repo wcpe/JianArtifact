@@ -1,4 +1,4 @@
-// 管理员代签 MFA 认领票端点契约测试（FR-180 D5）：
+// 管理员代签 MFA 认领票端点契约测试
 // 请求形状（POST /users/{id}/mfa/claim-ticket，body {reason}）与 devmock 桩咬合；
 // 四层门禁中的自签发 403 / 缺 reason 400 / 停用目标 409 走真实 mock 路径验证。
 import { http, HttpResponse } from "msw";

@@ -2,7 +2,7 @@
 // 与 LoginModalProvider 同构：任一时刻全局只有一个实例，重复触发合并为同一挑战；
 // 成功 resolve（withStepUp 随后自动重试原调用），取消/挑战死亡按原错误 reject。
 //
-// 后端错误语义（FR-167 防探测设计）：OTP 错误、挑战过期、尝试耗尽、会话绑定不符
+// 后端错误语义（防探测设计）：OTP 错误、挑战过期、尝试耗尽、会话绑定不符
 // 一律返回统一的 invalid_auth_challenge，前端无法区分「错码」与「挑战已死」。
 // 因此这里用挑战自带 expiresAt 做本地死亡判定：未过期时的失败按错码处理（同挑战重试），
 // 已过期时不再发起请求，直接走死亡收尾。
@@ -291,7 +291,7 @@ export function useStepUpModal(): StepUpModalContextValue {
 }
 
 /**
- * step-up 拦截包装（FR-180 S2 / 规格 §3.4）。
+ * step-up 拦截包装（规格 §3.4）。
  *
  * 不是全局 fetch 拦截器——只对显式接线的调用点生效。语义：
  * 1. 原样执行 apiCall；

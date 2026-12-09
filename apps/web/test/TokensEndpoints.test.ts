@@ -1,4 +1,4 @@
-// API Token 端点绑定：createToken 的 expiresDays 传参与 expiresAt 回显（FR-180 附带修复）。
+// API Token 端点绑定：createToken 的 expiresDays 传参与 expiresAt 回显（附带修复）。
 // 契约口径：expiresDays 可选、默认 30 天、上限 90 天；不传时请求体不得携带该键（向后兼容）。
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";

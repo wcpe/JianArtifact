@@ -1,4 +1,4 @@
-// 账号安全页（FR-180 自助登记闭环）：
+// 账号安全页（自助登记闭环）
 // MFA 状态卡片展示、未登记管理员的建议提示、三步登记向导流转与会话轮换登出。
 // devmock 默认 admin 已登记；未登记 / 待确认场景用 server.use 覆盖 /auth/mfa/status。
 import { server } from "@jianartifact/devmock/node";

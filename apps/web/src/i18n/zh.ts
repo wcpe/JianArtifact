@@ -517,7 +517,7 @@ export const zh = {
     gotoAccount: "前往账号安全",
     cancelHint: "取消则不会执行该操作",
   },
-  // —— 账号安全页（/account，FR-180 自助登记闭环）——
+  // —— 账号安全页（account，自助登记闭环）——
   account: {
     menuEntry: "账号安全",
     mfaCardTitle: "双因素认证（TOTP）",
@@ -816,7 +816,7 @@ export const zh = {
     rolesUserHint: "可登录控制台；对具体仓库的读写由 ACL 与发布策略决定。",
     rolesAnonymous: "匿名主体（anonymous）",
     rolesAnonymousHint: "内置主体，仅为公开仓库的匿名读取授权而存在，不可登录或管理。",
-    // —— 管理员代签 MFA 认领票（FR-180 D5）——
+    // —— 管理员代签 MFA 认领票——
     mfaClaimIssue: "重置 MFA",
     mfaClaimSelfDisabled: "不能给自己签发认领票",
     mfaClaimTitle: "签发 MFA 认领票",
@@ -892,7 +892,7 @@ export const zh = {
     plaintextExpiresAt: "过期时间：{{at}}",
     deleteConfirm: "确定吊销该令牌？依赖它的自动化将失效。",
     empty: "暂无令牌",
-    // 过期时间列与有效期选择（FR-180 附带修复：迁移 0076 后旧令牌统一 30 天过期）。
+    // 过期时间列与有效期选择（附带修复：迁移 0076 后旧令牌统一 30 天过期）。
     expiresAt: "过期时间",
     expiresAtShort: "过期",
     neverExpires: "永不过期",
@@ -2385,7 +2385,7 @@ export const zh = {
     testSuccess: "连通成功（耗时 {{latency}} ms）",
     testFailed: "连通失败",
   },
-  // —— 升级向导（FR-180 S4）：版本升级后的行动清单 Modal + Banner ——
+  // —— 升级向导：版本升级后的行动清单 Modal + Banner ——
   upgrade: {
     modalTitle: "升级向导：v{{from}} → v{{to}}",
     modalIntro:

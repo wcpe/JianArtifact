@@ -1,4 +1,4 @@
-// 会话内 MFA 管理端点（FR-180）：绑定形状与 devmock 桩咬合验证。
+// 会话内 MFA 管理端点：绑定形状与 devmock 桩咬合验证。
 // 四个端点都要求已登录会话；鉴权沿用 devmock 的 mock.jwt.token。
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";

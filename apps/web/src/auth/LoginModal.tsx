@@ -264,12 +264,7 @@ export function LoginModalProvider({ children }: { children: ReactNode }) {
                   {t("auth.useRecoveryCode")}
                 </Anchor>
                 {/* 丢失全部因子时的带外恢复通道：持管理员代签/CLI 认领票重绑。 */}
-                <Anchor
-                  component="button"
-                  type="button"
-                  size="sm"
-                  onClick={() => setStep("claim")}
-                >
+                <Anchor component="button" type="button" size="sm" onClick={() => setStep("claim")}>
                   {t("auth.useClaimTicket")}
                 </Anchor>
               </Group>

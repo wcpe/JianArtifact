@@ -553,14 +553,15 @@ export const en = {
     gotoAccount: "Go to Account Security",
     cancelHint: "Cancelling aborts the action",
   },
-  // —— Account security page (/account, FR-180 self-service enrollment) ——
+  // —— Account security page (account, self-service enrollment) ——
   account: {
     menuEntry: "Account Security",
     mfaCardTitle: "Two-Factor Authentication (TOTP)",
     enrolledBadge: "Enrolled",
     pendingBadge: "Pending confirmation",
     notEnrolledBadge: "Not enrolled",
-    policyRequired: "Admin account: two-factor authentication strongly recommended (voluntary, not enforced at sign-in)",
+    policyRequired:
+      "Admin account: two-factor authentication strongly recommended (voluntary, not enforced at sign-in)",
     policyOptional: "Two-factor authentication is voluntary",
     recoveryCodesCount: "{{count}} recovery codes remaining",
     pendingHint:
@@ -867,7 +868,7 @@ export const en = {
     rolesAnonymous: "Anonymous Principal (anonymous)",
     rolesAnonymousHint:
       "A built-in principal that exists only to grant anonymous read access to public repositories; cannot sign in or be managed.",
-    // 管理员代签 MFA 认领票（FR-180 D5）
+    // 管理员代签 MFA 认领票
     mfaClaimIssue: "Reset MFA",
     mfaClaimSelfDisabled: "You cannot issue a claim ticket for yourself",
     mfaClaimTitle: "Issue MFA claim ticket",
@@ -948,7 +949,7 @@ export const en = {
     plaintextExpiresAt: "Expires at: {{at}}",
     deleteConfirm: "Revoke this token? Automation that depends on it will stop working.",
     empty: "No tokens",
-    // 过期时间列与有效期选择（FR-180 附带修复：迁移 0076 后旧令牌统一 30 天过期）。
+    // 过期时间列与有效期选择（附带修复：迁移 0076 后旧令牌统一 30 天过期）。
     expiresAt: "Expires At",
     expiresAtShort: "Expires",
     neverExpires: "Never expires",
@@ -2541,7 +2542,7 @@ export const en = {
     testSuccess: "Reachable ({{latency}} ms)",
     testFailed: "Connection failed",
   },
-  // —— 升级向导（FR-180 S4）：版本升级后的行动清单 Modal + Banner ——
+  // —— 升级向导：版本升级后的行动清单 Modal + Banner ——
   upgrade: {
     modalTitle: "Upgrade Wizard: v{{from}} → v{{to}}",
     modalIntro:

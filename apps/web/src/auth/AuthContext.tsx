@@ -22,7 +22,7 @@ import type { LoginResponse, User } from "../api/types";
 const USER_KEY = "jianartifact.user";
 
 /**
- * 升级检测（FR-180 S4）：登录成功后的唯一探测点。
+ * 升级检测：登录成功后的唯一探测点。
  * fire-and-forget——getStatus 失败静默，绝不阻断登录本身；
  * pending 写盘后广播事件，已挂载的向导宿主据此弹出。
  * 整个登录期只在这里请求一次（AppLayout 的版本号展示是其自身职责，不复用）。

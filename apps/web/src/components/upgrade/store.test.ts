@@ -1,4 +1,4 @@
-// 升级向导存储层单元测试（FR-180 S4）：版本检测三分支、pending 读写与手动确认键。
+// 升级向导存储层单元测试：版本检测三分支、pending 读写与手动确认键。
 // 全部走内存 Storage 桩——纯函数设计的目的就是这里不需要 jsdom 之外任何装置。
 import { beforeEach, describe, expect, it } from "vitest";
 

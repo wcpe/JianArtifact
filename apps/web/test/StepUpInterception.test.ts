@@ -1,4 +1,4 @@
-// withStepUp 拦截语义单元测试（FR-180 D2，规格 §3.4）：
+// withStepUp 拦截语义单元测试（D2，规格 §3.4）
 // 直通 / 非升舱错误透传 / recent_mfa_required 触发升舱并重试一次且仅一次 / 取消原错误透传。
 // openStepUp 用测试替身注入，不渲染 UI——模态本身的交互由 StepUpModal.test.tsx 覆盖。
 import { describe, expect, it, vi } from "vitest";

@@ -1,4 +1,4 @@
-// 升级向导组件测试（FR-180 S4）：Modal 五项渲染、TOTP 实时联动、手动确认闭环与 Banner 生命周期。
+// 升级向导组件测试：Modal 五项渲染、TOTP 实时联动、手动确认闭环与 Banner 生命周期。
 // MSW 由全局 setup 装配；/auth/mfa/status 的 devmock 默认桩返回 enrolled=true，
 // 需要未登记态时用 server.use 覆盖。
 // 断言沿用项目主流风格：不引入 jest-dom，存在性用 toBeTruthy / toBeNull。

@@ -1,4 +1,4 @@
-// 升级向导宿主（FR-180 S4）：挂在 AppLayout 内，负责「Modal + 持久 Banner」的呈现与联动。
+// 升级向导宿主：挂在 AppLayout 内，负责「Modal + 持久 Banner」的呈现与联动。
 //
 // 交互口径（spec §2.1 S4 / §3.5）：
 // - 检测到 pending 且已登录：登录后的下一个渲染自动弹一次向导 Modal（可关闭）；

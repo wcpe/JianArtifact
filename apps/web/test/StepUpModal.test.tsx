@@ -1,6 +1,6 @@
-// StepUpModal 全局升舱模态行为测试（FR-180 D2）：
+// StepUpModal 全局升舱模态行为测试
 // 挑战展示与 OTP 验证成功 / 错码同挑战重试 / 过期挑战死亡收尾 / 未登记因子引导 / 取消语义。
-// 后端错误语义（FR-167 防探测）：错码与挑战死亡统一为 invalid_auth_challenge，
+// 后端错误语义（防探测）：错码与挑战死亡统一为 invalid_auth_challenge，
 // 前端只能靠挑战自带 expiresAt 区分——这里对两种分支各做覆盖。
 import { server } from "@jianartifact/devmock/node";
 import { http, HttpResponse } from "msw";

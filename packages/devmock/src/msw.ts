@@ -1821,10 +1821,9 @@ export const handlers = [
     if (!body.name) {
       return err("bad_request", "令牌名称必填", 400);
     }
-    return HttpResponse.json(
-      store.createToken(mockUserId(request)!, body.name, body.expiresDays),
-      { status: 201 },
-    );
+    return HttpResponse.json(store.createToken(mockUserId(request)!, body.name, body.expiresDays), {
+      status: 201,
+    });
   }),
 
   http.delete("*/api/v1/tokens/:id", ({ request, params }) => {
