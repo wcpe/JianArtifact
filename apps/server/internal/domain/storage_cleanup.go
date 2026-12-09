@@ -47,18 +47,21 @@ type StorageCleanupResult struct {
 	CacheAssets    int // 删除的过期代理缓存资产
 	// UpstreamHealth int 是裁剪掉的上游健康历史分钟桶行。
 	UpstreamHealth int
+	// MihomoTraffic int 是裁剪掉的 mihomo 流量分钟桶行。
+	MihomoTraffic int
 }
 
 // Empty 报告本轮是否什么都没清掉（用于抑制无意义的日志输出）。
 func (r StorageCleanupResult) Empty() bool {
 	return r.MutationRows == 0 && r.ItemRows == 0 && r.QuarantineRows == 0 &&
-		r.EmptyDirs == 0 && r.TempFiles == 0 && r.CacheAssets == 0 && r.UpstreamHealth == 0
+		r.EmptyDirs == 0 && r.TempFiles == 0 && r.CacheAssets == 0 && r.UpstreamHealth == 0 &&
+		r.MihomoTraffic == 0
 }
 
 // Summary 输出一轮清理的中文计数摘要（作业日志用）。
 func (r StorageCleanupResult) Summary() string {
-	return fmt.Sprintf("终态操作 %d 行 / 操作明细 %d 行 / 隔离终态记录 %d 行 / 空隔离目录 %d 个 / 过期上传临时文件 %d 个 / 代理缓存资产 %d 个 / 上游健康历史 %d 行",
-		r.MutationRows, r.ItemRows, r.QuarantineRows, r.EmptyDirs, r.TempFiles, r.CacheAssets, r.UpstreamHealth)
+	return fmt.Sprintf("终态操作 %d 行 / 操作明细 %d 行 / 隔离终态记录 %d 行 / 空隔离目录 %d 个 / 过期上传临时文件 %d 个 / 代理缓存资产 %d 个 / 上游健康历史 %d 行 / Mihomo 流量历史 %d 行",
+		r.MutationRows, r.ItemRows, r.QuarantineRows, r.EmptyDirs, r.TempFiles, r.CacheAssets, r.UpstreamHealth, r.MihomoTraffic)
 }
 
 // StorageCleanupService 执行 storage-cleanup 调度作业的全部子步骤：
@@ -106,6 +109,9 @@ type StorageCleanupService struct {
 	// upstreamHealth 是上游健康历史的保留清理入口；nil 表示跳过该步骤。
 	// 它是「顺带清理」而非新增作业：规格 §2.2 明确要求复用 storage-cleanup。
 	upstreamHealth *repository.UpstreamHealthRepo
+	// mihomoTraffic 是 mihomo 分钟级流量历史的保留清理入口；nil 表示跳过该步骤。
+	// 这张表按分钟持续增长（每个 mihomo 代理每分钟最多一行），不清理会无限膨胀。
+	mihomoTraffic *repository.MihomoTrafficRepo
 	// cacheDeletesPerRun 覆盖单轮代理缓存删除上限；<= 0 时回落到 maxProxyCacheDeletesPerRun。
 	cacheDeletesPerRun int
 }
@@ -180,6 +186,37 @@ func (s *StorageCleanupService) pruneUpstreamHealth(now time.Time) (int, error) 
 	return removed, nil
 }
 
+// mihomoTrafficRetention 是 mihomo 流量分钟桶的保留期。
+//
+// 取 30 天与上游健康历史对齐：两张都是分钟级观测表，运维对「能看到多久」的预期一致。
+// 趋势图单次查询上限是 7 天（见 api 层的 mihomoTrafficMaxRange），保留 30 天足够
+// 支撑「回看上一周同一时段」这类比较，又不至于把库撑大。
+const mihomoTrafficRetention = 30 * 24 * time.Hour
+
+// SetMihomoTrafficRepo 注入 mihomo 流量历史的清理入口。nil 表示跳过该步骤。
+func (s *StorageCleanupService) SetMihomoTrafficRepo(r *repository.MihomoTrafficRepo) {
+	if s == nil {
+		return
+	}
+	s.mihomoTraffic = r
+}
+
+// pruneMihomoTraffic 清理超过保留期的 mihomo 流量分钟桶。
+//
+// 与 pruneUpstreamHealth 一样精确到表名，不与其他分钟表共用「按前缀批量删」的逻辑。
+func (s *StorageCleanupService) pruneMihomoTraffic(now time.Time) (int, error) {
+	if s == nil || s.mihomoTraffic == nil {
+		return 0, nil
+	}
+	// 桶起点是 Unix 秒且已对齐到整分钟，截断即可，不必额外对齐。
+	cutoff := now.Add(-mihomoTrafficRetention).Unix()
+	removed, err := s.mihomoTraffic.PurgeTrafficBefore(cutoff)
+	if err != nil {
+		return 0, err
+	}
+	return int(removed), nil
+}
+
 // proxyCacheDeleteLimit 返回本轮生效的删除上限；零值/未设置时回落到默认常量，
 // 使直接构造的零值服务保持与今天完全一致的行为。
 func (s *StorageCleanupService) proxyCacheDeleteLimit() int {
@@ -249,6 +286,13 @@ func (s *StorageCleanupService) Run() (StorageCleanupResult, error) {
 		errs = append(errs, err)
 	}
 	result.UpstreamHealth = healthRemoved
+
+	// mihomo 流量历史的保留清理。同样与其它子步骤彼此独立。
+	trafficRemoved, err := s.pruneMihomoTraffic(now)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	result.MihomoTraffic = trafficRemoved
 
 	return result, errors.Join(errs...)
 }

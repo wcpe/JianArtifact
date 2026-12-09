@@ -1,0 +1,230 @@
+package domain
+
+import (
+	"context"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/wcpe/jianartifact/apps/server/internal/repository"
+)
+
+// MihomoStatsReader 是采样器对上游管理器的依赖面（便于测试替身）。
+// 只声明实际用到的方法，避免把整个 MihomoManager 的接口拖进来。
+type MihomoStatsReader interface {
+	// Stats 返回该代理当前实例的累计指标。Available=false 表示无运行实例，
+	// 此时不应产生采样（否则会给「没在跑」的代理刷出零值桶）。
+	Stats(ctx context.Context, proxyID int64) (MihomoStatsView, bool)
+}
+
+// MihomoStatsView 是采样器视角的指标快照（与 upstream 包的 MihomoStats 同形，
+// 单独定义是为了让 domain 不依赖 upstream 的细节类型）。
+type MihomoStatsView struct {
+	Available     bool
+	UploadBytes   int64
+	DownloadBytes int64
+	// ActiveConnections 是当前活跃连接数，透传给观测端点。
+	// 采样本体不关心它（增量只算字节），但同一个 Stats 调用已把它取回来了，
+	// 在视图里丢掉会让端点永远返回 0——那是「有字段但没值」的假数据。
+	ActiveConnections int
+}
+
+// MihomoTrafficSampler 周期读取受管 mihomo 的累计流量，把**增量**写入分钟桶。
+//
+// 为什么需要它：mihomo 的 /connections 只给自进程启动以来的累计值，
+// 进程重启就归零，且没有时间维度。本采样器把累计值的差按分钟落盘，
+// 形成可回看的趋势（详见 migrations/0078 的注释）。
+//
+// 重启处理：累计值变小说明进程重启过（或换了实例）。此时**该次增量为 0**，
+// 并把基线更新为新值——不能把「负数」入账，也不能把新累计值当增量（那会把
+// 历史流量重复计一次）。
+type MihomoTrafficSampler struct {
+	reader  MihomoStatsReader
+	repo    *repository.MihomoTrafficRepo
+	proxyID func(ctx context.Context) []int64 // 返回需要采样的代理 ID（仅 kind=mihomo）
+
+	interval time.Duration
+	now      func() time.Time
+
+	mu      sync.Mutex
+	lastUp  map[int64]int64
+	lastDn  map[int64]int64
+	pending map[int64]*pendingTraffic // 当前分钟桶的中间态，按代理
+	// queue 是跨分钟切桶时暂存的已完成桶，等下一次 flush 一并落盘。
+	// 用切片而非 map：同一代理可能同时有多个桶待落盘（采样间隔跨了分钟边界）。
+	queue []repository.MihomoTrafficBucket
+
+	stopOnce sync.Once
+	stopCh   chan struct{}
+	doneCh   chan struct{}
+}
+
+// pendingTraffic 是采样桶的中间态。
+type pendingTraffic struct {
+	bucketStart int64
+	upload      int64
+	download    int64
+	samples     int64
+}
+
+// mihomoTrafficFlushInterval 是落盘间隔：采样可以频繁（拿数据便宜），
+// 但没必要每次都写库——与上游健康历史同样的「进程内合并 + 周期刷盘」策略。
+const mihomoTrafficFlushInterval = 15 * time.Second
+
+// NewMihomoTrafficSampler 构造采样器。interval 为采样间隔（通常 20-30 秒）。
+func NewMihomoTrafficSampler(reader MihomoStatsReader, repo *repository.MihomoTrafficRepo,
+	proxyID func(ctx context.Context) []int64, interval time.Duration) *MihomoTrafficSampler {
+	if interval <= 0 {
+		interval = 30 * time.Second
+	}
+	return &MihomoTrafficSampler{
+		reader:   reader,
+		repo:     repo,
+		proxyID:  proxyID,
+		interval: interval,
+		now:      time.Now,
+		lastUp:   make(map[int64]int64),
+		lastDn:   make(map[int64]int64),
+		pending:  make(map[int64]*pendingTraffic),
+		stopCh:   make(chan struct{}),
+		doneCh:   make(chan struct{}),
+	}
+}
+
+// Start 启动后台采样循环。重复调用无效（stopOnce 只保证停一次，但启动也要防重）。
+func (s *MihomoTrafficSampler) Start(parent context.Context) {
+	if s == nil {
+		return
+	}
+	go func() {
+		defer close(s.doneCh)
+		tick := time.NewTicker(s.interval)
+		defer tick.Stop()
+		flush := time.NewTicker(mihomoTrafficFlushInterval)
+		defer flush.Stop()
+		for {
+			select {
+			case <-parent.Done():
+				s.flushOnce(context.Background())
+				return
+			case <-s.stopCh:
+				s.flushOnce(context.Background())
+				return
+			case <-tick.C:
+				s.sampleOnce(parent)
+			case <-flush.C:
+				s.flushOnce(parent)
+			}
+		}
+	}()
+}
+
+// Stop 通知循环退出并等待其收尾（含最后一次刷盘）。
+func (s *MihomoTrafficSampler) Stop() {
+	if s == nil {
+		return
+	}
+	s.stopOnce.Do(func() { close(s.stopCh) })
+	<-s.doneCh
+}
+
+// sampleOnce 对所有在跑的 mihomo 代理取一次累计值并折算增量。
+func (s *MihomoTrafficSampler) sampleOnce(ctx context.Context) {
+	ids := s.proxyID(ctx)
+	if len(ids) == 0 {
+		return
+	}
+	bucket := s.now().Unix() / 60 * 60
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range ids {
+		st, ok := s.reader.Stats(ctx, id)
+		if !ok || !st.Available {
+			// 没在跑就不采样：给一个没在跑的代理刷零值桶，会让趋势图出现
+			// 「一直在跑但没流量」的假象，与「没运行」无法区分。
+			continue
+		}
+		prevUp, hasPrev := s.lastUp[id]
+		prevDn := s.lastDn[id]
+
+		var dUp, dDn int64
+		if hasPrev {
+			dUp = st.UploadBytes - prevUp
+			dDn = st.DownloadBytes - prevDn
+			// 负差值 = 进程重启（累计值归零后重新累加）。该间隔的增量无法得知，
+			// 记 0；然后以新值为基线，下一轮正常累计。
+			if dUp < 0 {
+				dUp = 0
+			}
+			if dDn < 0 {
+				dDn = 0
+			}
+		}
+		// 首次见到该代理：只建基线，不把「自启动以来的全部流量」一次性记进当前分钟，
+		// 否则第一个桶会出现一根毫无意义的巨柱。
+		s.lastUp[id] = st.UploadBytes
+		s.lastDn[id] = st.DownloadBytes
+		if !hasPrev {
+			continue
+		}
+
+		p, ok := s.pending[id]
+		if !ok || p.bucketStart != bucket {
+			// 跨分钟：把上一桶先推进待落盘队列（下一轮 flush 落库）。
+			if ok {
+				s.enqueueLocked(id, p)
+			}
+			p = &pendingTraffic{bucketStart: bucket}
+			s.pending[id] = p
+		}
+		p.upload += dUp
+		p.download += dDn
+		p.samples++
+	}
+}
+
+// queued 是待落盘但尚未进 pending map 的桶（跨分钟时暂存）。
+// 单独放一个切片而不是 map，因为同一个代理可能有多个不同桶同时待落盘。
+func (s *MihomoTrafficSampler) enqueueLocked(id int64, p *pendingTraffic) {
+	if p == nil || (p.upload == 0 && p.download == 0) {
+		return
+	}
+	s.queue = append(s.queue, repository.MihomoTrafficBucket{
+		BucketStart:     p.bucketStart,
+		OutboundProxyID: id,
+		UploadBytes:     p.upload,
+		DownloadBytes:   p.download,
+		Samples:         p.samples,
+	})
+}
+
+// flushOnce 把当前累积的增量与队列一起落盘。
+func (s *MihomoTrafficSampler) flushOnce(ctx context.Context) {
+	s.mu.Lock()
+	buckets := s.queue
+	s.queue = nil
+	for id, p := range s.pending {
+		if p.upload == 0 && p.download == 0 {
+			continue
+		}
+		buckets = append(buckets, repository.MihomoTrafficBucket{
+			BucketStart:     p.bucketStart,
+			OutboundProxyID: id,
+			UploadBytes:     p.upload,
+			DownloadBytes:   p.download,
+			Samples:         p.samples,
+		})
+	}
+	s.pending = make(map[int64]*pendingTraffic)
+	s.mu.Unlock()
+
+	if len(buckets) == 0 {
+		return
+	}
+	if err := s.repo.AddTraffic(buckets); err != nil {
+		// 落盘失败只记日志：这是观测数据，丢一个桶不该影响业务；
+		// 但必须留痕，否则「趋势图有空洞」会无从解释。
+		log.Printf("mihomo 流量采样落盘失败（%d 个桶）：%v", len(buckets), err)
+	}
+}

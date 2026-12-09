@@ -404,3 +404,44 @@ func TestMihomoManagerCapabilitiesReportsUnavailableForBrokenBinary(t *testing.T
 		t.Fatal("不可执行的二进制不应报 Available=true")
 	}
 }
+
+// TestMihomoManagerInvalidateCapabilitiesPicksUpNewProvider 钉住「设置里改了路径，
+// 下一次能力探测立即反映新值」这条语义。
+//
+// 回归背景：路径读取器本身是动态的，但 Capabilities 有 30s TTL 缓存。
+// 保存设置时若不显式失效，界面在这段时间里仍显示旧路径的探测结果，
+// 运维会以为保存没生效（真机验证时就复现了这个现象）。
+func TestMihomoManagerInvalidateCapabilitiesPicksUpNewProvider(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用 shell 脚本模拟二进制，仅适用于类 Unix")
+	}
+	dir := t.TempDir()
+	good := filepath.Join(dir, "mihomo")
+	// 一个能成功执行并打印版本的脚本：只需通过 -v 探测。
+	if err := os.WriteFile(good, []byte("#!/bin/sh\necho 'Mihomo Meta v9.9.9 test'\n"), 0o700); err != nil {
+		t.Fatalf("准备假二进制失败：%v", err)
+	}
+
+	mgr := NewMihomoManager("", dir)
+	var current string
+	mgr.SetBinProvider(func() string { return current })
+
+	// 先探测一次：此时 provider 返回空，且 configuredBin 也为空，应不可用。
+	if caps := mgr.Capabilities(context.Background()); caps.Available {
+		t.Fatal("尚未配置路径时不应可用")
+	}
+
+	// 改成可用路径：不失效的话缓存仍返回上一次的不可用结果。
+	current = good
+	mgr.InvalidateCapabilities()
+	caps := mgr.Capabilities(context.Background())
+	if !caps.Available {
+		t.Fatal("失效缓存后应按新 provider 路径探测到可用")
+	}
+	if caps.BinaryPath != good {
+		t.Fatalf("应报告新路径 %q，实际 %q", good, caps.BinaryPath)
+	}
+	if !strings.Contains(caps.Version, "v9.9.9") {
+		t.Fatalf("应解析出版本号，实际 %q", caps.Version)
+	}
+}

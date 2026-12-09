@@ -214,7 +214,7 @@ network: ws`,
 			if tc.forbidInPreview != "" && strings.Contains(preview, tc.forbidInPreview) {
 				t.Fatalf("preview 不得包含敏感凭据 %q: %q", tc.forbidInPreview, preview)
 			}
-			rendered, err := RenderMihomoRuntimeYAML(node, 17890, "jian", "randpass")
+			rendered, err := RenderMihomoRuntimeYAML(node, 17890, "jian", "randpass", 0, "")
 			if err != nil {
 				t.Fatalf("渲染运行时 YAML 失败：%v", err)
 			}
@@ -224,6 +224,10 @@ network: ws`,
 				!strings.Contains(yamlText, "jian:randpass") {
 				t.Fatalf("运行时 YAML 缺少安全沙箱字段：\n%s", yamlText)
 			}
+			// apiPort=0 时不得出现管理 API 字段——纯转发场景应保持最小攻击面。
+			if strings.Contains(yamlText, "external-controller") || strings.Contains(yamlText, "secret:") {
+				t.Fatalf("未开启管理 API 时不应出现 external-controller / secret：\n%s", yamlText)
+			}
 		})
 	}
 }
@@ -231,5 +235,41 @@ network: ws`,
 func TestParseMihomoConfigRejectsDisallowedType(t *testing.T) {
 	if _, _, err := ParseMihomoConfig("type: external-controller\nserver: 127.0.0.1\nport: 9090"); err == nil {
 		t.Fatal("非法协议类型应被拒绝")
+	}
+}
+
+// TestRenderMihomoRuntimeYAMLManagementAPI 钉住管理 API 的开关语义：
+//   - 传 apiPort>0 才出现 external-controller 与 secret，且只绑回环；
+//   - secret 与 mixed-port 的认证口令各自独立；
+//   - 传 apiPort>0 但 secret 为空必须报错，不能生成一个无保护的管理接口。
+func TestRenderMihomoRuntimeYAMLManagementAPI(t *testing.T) {
+	nodeCfg := "- name: n\n  type: socks5\n  server: 127.0.0.1\n  port: 1080"
+	node, _, err := ParseMihomoConfig(nodeCfg)
+	if err != nil {
+		t.Fatalf("解析节点：%v", err)
+	}
+
+	rendered, err := RenderMihomoRuntimeYAML(node, 17890, "jian", "mixedpass", 19090, "apisecret")
+	if err != nil {
+		t.Fatalf("渲染：%v", err)
+	}
+	yamlText := string(rendered)
+	for _, want := range []string{
+		"external-controller: 127.0.0.1:19090",
+		"secret: apisecret",
+		"jian:mixedpass",
+	} {
+		if !strings.Contains(yamlText, want) {
+			t.Fatalf("缺少 %q：\n%s", want, yamlText)
+		}
+	}
+	// 管理 API 绝不可绑到非回环地址——那会把它暴露给同网段的其他主机。
+	if strings.Contains(yamlText, "0.0.0.0:19090") {
+		t.Fatalf("管理 API 不得绑定到非回环地址：\n%s", yamlText)
+	}
+
+	// apiPort>0 但没给 secret：必须拒绝，不能生成无鉴权的管理接口。
+	if _, err := RenderMihomoRuntimeYAML(node, 17890, "jian", "mixedpass", 19090, ""); err == nil {
+		t.Fatal("开启管理 API 但 secret 为空时应报错")
 	}
 }

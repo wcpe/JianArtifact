@@ -85,6 +85,23 @@ type Deps struct {
 	UpstreamHealth             *repository.UpstreamHealthRepo          // 上游健康历史读写（nil 时端点返回 503）
 	OutboundProxies            *domain.OutboundProxyService            // 全局出站代理池（nil 时端点返回 503）
 	UpstreamClient             *upstream.Client                        // 回源客户端（供出站代理连通性测试复用）
+	// OutboundStats 提供受管 mihomo 的实时指标（流量 / 连接数）。
+	// 单独一个面向接口，而不是直接依赖 OutboundProxies：接口层只需要「读统计」这一个能力，
+	// 依赖具体 service 会把它的全部方法（含写操作）暴露给 handler 包。
+	OutboundStats OutboundStatsController
+	// MihomoTraffic 是流量分钟采样的只读仓储，供趋势端点使用（nil 时端点返回 503）。
+	MihomoTraffic *repository.MihomoTrafficRepo
+}
+
+// OutboundStatsController 是接口层对「读受管 mihomo 实时指标」的最小依赖。
+// ok=false 表示本次读不到指标：该代理不是 mihomo 类型，或读取本身失败。
+// 调用方需要用 IsMihomo 区分这两种情况才能给出正确的失败原因。
+type OutboundStatsController interface {
+	Stats(ctx context.Context, proxyID int64) (domain.MihomoStatsView, bool)
+	// IsMihomo 报告该代理是否为 mihomo 类型（用于区分「类型不支持」与「读取失败」）。
+	IsMihomo(proxyID int64) bool
+	// HasProxy 报告该代理是否存在，使「不存在」不被说成「该类型不提供统计」。
+	HasProxy(proxyID int64) bool
 }
 
 // RestartController 是接口层对一键重启能力的最小依赖：同步预检、延迟触发重启动作。
@@ -195,6 +212,8 @@ type Handlers struct {
 	upstreamHealth        *repository.UpstreamHealthRepo // 上游健康历史
 	outboundProxies       *domain.OutboundProxyService   // 全局出站代理池
 	upstreamClient        *upstream.Client               // 回源客户端
+	outboundStats         OutboundStatsController        // 受管 mihomo 实时指标
+	mihomoTraffic         *repository.MihomoTrafficRepo  // mihomo 流量分钟采样
 }
 
 // StorageHealthController 提供存储体检快照（只读，不做任何清理）。
@@ -262,6 +281,8 @@ func NewHandlers(d Deps) *Handlers {
 		upstreamHealth:             d.UpstreamHealth,
 		outboundProxies:            d.OutboundProxies,
 		upstreamClient:             d.UpstreamClient,
+		outboundStats:              d.OutboundStats,
+		mihomoTraffic:              d.MihomoTraffic,
 	}
 }
 

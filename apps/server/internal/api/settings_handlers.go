@@ -89,6 +89,8 @@ type SettingsResponse struct {
 	OriginTokenEnabled bool     `json:"originTokenEnabled"`
 	OriginTokenHeader  string   `json:"originTokenHeader"`
 	OriginTokenValue   string   `json:"originTokenValue"`
+	// 受管 mihomo 可执行文件路径（节点本地；空 = 按默认顺序探测）。
+	MihomoBin string `json:"mihomoBin"`
 	// 自动备份与保留策略（运行时可改，保存后由作业下一轮读取生效）。
 	BackupAutoInterval  int `json:"backupAutoInterval"`
 	BackupKeepLast      int `json:"backupKeepLast"`
@@ -152,6 +154,8 @@ type SettingsRequest struct {
 	OriginTokenEnabled *bool     `json:"originTokenEnabled,omitempty"`
 	OriginTokenHeader  *string   `json:"originTokenHeader,omitempty"`
 	OriginTokenValue   *string   `json:"originTokenValue,omitempty"`
+	// 受管 mihomo 可执行文件路径（空串 = 回到默认探测顺序，是合法取值）。
+	MihomoBin *string `json:"mihomoBin,omitempty"`
 	// 自动备份三项（0 分别表示关闭 / 不限制，是合法取值）。
 	BackupAutoInterval  *int `json:"backupAutoInterval,omitempty"`
 	BackupKeepLast      *int `json:"backupKeepLast,omitempty"`
@@ -227,6 +231,7 @@ func (h *Handlers) settingsSnapshot() SettingsResponse {
 		OriginTokenEnabled: tokenEnabled,
 		OriginTokenHeader:  tokenHeader,
 		OriginTokenValue:   tokenValue,
+		MihomoBin:          h.settingServiceOrZero().MihomoBin(),
 		// 三项备份配置：0 是有意义的取值（关闭 / 不限制），照实返回不做回退，
 		// 否则界面无法区分"关闭"与"未配置"，也就无法把开关拨回关闭。
 		BackupAutoInterval:          h.settingServiceOrZero().BackupAutoIntervalSecs(),
@@ -741,6 +746,7 @@ func (h *Handlers) PutSettings(c *gin.Context) {
 		OriginTokenEnabled:  req.OriginTokenEnabled,
 		OriginTokenHeader:   req.OriginTokenHeader,
 		OriginTokenValue:    req.OriginTokenValue,
+		MihomoBin:           req.MihomoBin,
 		BackupAutoInterval:  intervalSecs,
 		BackupKeepLast:      req.BackupKeepLast,
 		BackupRetentionDays: req.BackupRetentionDays,

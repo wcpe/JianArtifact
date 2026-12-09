@@ -130,6 +130,66 @@ func (s *OutboundProxyService) Capabilities(ctx context.Context) upstream.Mihomo
 	return s.mihomo.Capabilities(ctx)
 }
 
+// Stats 返回某 Mihomo 代理当前实例的实时指标，实现 MihomoStatsReader。
+//
+// 只对 kind=mihomo 生效：HTTP/SOCKS5 代理是被动转发的裸连接，没有管理 API，
+// 拿不到流量与连接数。对它们返回 ok=false，调用方据此展示「该类型不提供流量统计」，
+// 而不是编一个 0（0 会被读成「确实没跑流量」）。
+func (s *OutboundProxyService) Stats(ctx context.Context, proxyID int64) (MihomoStatsView, bool) {
+	if s.mihomo == nil {
+		return MihomoStatsView{}, false
+	}
+	row, err := s.proxies.GetByID(proxyID)
+	if err != nil || row == nil || row.Kind != repository.OutboundProxyKindMihomo {
+		return MihomoStatsView{}, false
+	}
+	st, err := s.mihomo.Stats(ctx, proxyID)
+	if err != nil {
+		log.Printf("读取 mihomo 代理 %d 的实时指标失败：%v", proxyID, err)
+		return MihomoStatsView{}, false
+	}
+	return MihomoStatsView{
+		Available:         st.Available,
+		UploadBytes:       st.UploadBytes,
+		DownloadBytes:     st.DownloadBytes,
+		ActiveConnections: st.ActiveConnections,
+	}, true
+}
+
+// IsMihomo 报告该代理是否为 mihomo 类型。
+//
+// 单独暴露是为了让接口层把「这个类型没有统计」与「这次读取失败」区分开：
+// 两者都是 Stats 的 ok=false，但给运维的排查方向完全不同。
+func (s *OutboundProxyService) IsMihomo(proxyID int64) bool {
+	row, err := s.proxies.GetByID(proxyID)
+	if err != nil || row == nil {
+		return false
+	}
+	return row.Kind == repository.OutboundProxyKindMihomo
+}
+
+// HasProxy 报告该代理是否存在。供观测端点在「读不到指标」时区分
+// 「代理不存在」(404) 与「该类型不提供统计」，避免把两者混成同一句误导性说明。
+func (s *OutboundProxyService) HasProxy(proxyID int64) bool {
+	ok, err := s.Exists(proxyID)
+	return err == nil && ok
+}
+
+// MihomoProxyIDs 返回当前所有 kind=mihomo 的代理 ID，供流量采样器遍历。
+func (s *OutboundProxyService) MihomoProxyIDs() []int64 {
+	items, err := s.proxies.List()
+	if err != nil {
+		return nil
+	}
+	ids := make([]int64, 0, len(items))
+	for _, it := range items {
+		if it.Kind == repository.OutboundProxyKindMihomo {
+			ids = append(ids, it.ID)
+		}
+	}
+	return ids
+}
+
 // List 返回全部出站代理及其绑定的仓库名列表。
 func (s *OutboundProxyService) List() ([]OutboundProxyView, error) {
 	items, err := s.proxies.List()

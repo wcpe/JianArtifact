@@ -38,6 +38,12 @@ type managedMihomo struct {
 	done       chan struct{}
 	stderr     *tailBuffer
 	transport  *http.Transport
+
+	// apiPort / apiSecret 是同一进程上 external-controller 的监听端口与 secret，
+	// 仅供本进程查流量与连接数（见 mihomo_api.go）。它为 0 表示本次启动没有开启
+	// 管理 API（例如显式关闭），此时所有统计调用直接返回「不可用」而不是报错。
+	apiPort   int
+	apiSecret string
 }
 
 // mihomoStderrTailBytes 是保留的子进程 stderr 尾部字节数。
@@ -110,8 +116,13 @@ func (t *tailBuffer) String() string {
 type MihomoManager struct {
 	mu            sync.Mutex
 	configuredBin string
-	dataDir       string
-	instances     map[int64]*managedMihomo
+	// binProvider 非 nil 时优先于 configuredBin 现读路径，用于「设置里改了就生效」
+	// 而不必重启进程。它返回空串表示未配置，回落到 configuredBin 与默认探测。
+	// 用回调而不是每次重建 MihomoManager：管理器持有 instances / backoff / startSem，
+	// 重建会丢掉全部运行态并让在跑的代理无法再被回收。
+	binProvider func() string
+	dataDir     string
+	instances   map[int64]*managedMihomo
 	// backoff 记录每个代理 ID 的启动失败冷却状态（见 mihomoStartupBackoffBase）。
 	backoff map[int64]*mihomoBackoff
 	// startSem 按代理 ID 提供启动互斥：启动含进程派生与最长 5s 端口等待，
@@ -225,12 +236,45 @@ func (m *MihomoManager) probeCapabilities(ctx context.Context) MihomoCapabilitie
 	}
 }
 
-func (m *MihomoManager) resolveBinary() (string, error) {
-	if m.configuredBin != "" {
-		if st, err := os.Stat(m.configuredBin); err == nil && !st.IsDir() {
-			return m.configuredBin, nil
+// SetBinProvider 注入运行期二进制路径读取器（设置项）。
+// 传 nil 恢复为只用构造时的 configuredBin。调用会清空能力缓存，
+// 使「刚在设置里改了路径」下一次探测即生效（否则要等 mihomoCapabilityTTL 过期）。
+func (m *MihomoManager) SetBinProvider(provider func() string) {
+	m.mu.Lock()
+	m.binProvider = provider
+	m.mu.Unlock()
+	// 能力缓存由 capMu 保护，必须用那把锁清；混用 m.mu 属数据竞态。
+	m.InvalidateCapabilities()
+}
+
+// InvalidateCapabilities 丢弃已缓存的能力探测结果，使下一次 Capabilities 真正重探。
+//
+// 由设置写入侧在 mihomo 路径**实际变更后**调用。没有它，路径读取器虽然已是动态值，
+// 30s 缓存窗口内仍会把旧路径的探测结果（版本/可用状态）交给界面，看起来像没保存成功。
+func (m *MihomoManager) InvalidateCapabilities() {
+	m.capMu.Lock()
+	m.capCached = nil
+	m.capAt = time.Time{}
+	m.capMu.Unlock()
+}
+
+// effectiveConfiguredBin 返回当前应使用的显式路径（可能为空，表示走默认探测）。
+func (m *MihomoManager) effectiveConfiguredBin() string {
+	if m.binProvider != nil {
+		if v := strings.TrimSpace(m.binProvider()); v != "" {
+			return v
 		}
-		if resolved, err := exec.LookPath(m.configuredBin); err == nil {
+	}
+	return m.configuredBin
+}
+
+func (m *MihomoManager) resolveBinary() (string, error) {
+	configured := m.effectiveConfiguredBin()
+	if configured != "" {
+		if st, err := os.Stat(configured); err == nil && !st.IsDir() {
+			return configured, nil
+		}
+		if resolved, err := exec.LookPath(configured); err == nil {
 			return resolved, nil
 		}
 		return "", ErrMihomoNotInstalled
@@ -416,7 +460,18 @@ func (m *MihomoManager) startOnce(ctx context.Context, bin string, proxyID int64
 	if err != nil {
 		return nil, false, fmt.Errorf("upstream: 生成 Mihomo 本地认证口令失败：%w", err)
 	}
-	yamlBytes, err := RenderMihomoRuntimeYAML(node, port, authUser, authPass)
+	// 管理 API 端口与 secret：仅用于本进程读取流量/连接数。
+	// secret 独立于 mixed-port 的认证口令——两者是不同机制，共用口令会让
+	// 任一处泄露同时失守代理端口与管理接口。
+	apiPort, err := pickFreeLoopbackPort()
+	if err != nil {
+		return nil, false, fmt.Errorf("upstream: 分配 Mihomo 管理 API 端口失败：%w", err)
+	}
+	apiSecret, err := randomHexSecret(24)
+	if err != nil {
+		return nil, false, fmt.Errorf("upstream: 生成 Mihomo 管理 API 口令失败：%w", err)
+	}
+	yamlBytes, err := RenderMihomoRuntimeYAML(node, port, authUser, authPass, apiPort, apiSecret)
 	if err != nil {
 		return nil, false, err
 	}
@@ -452,6 +507,8 @@ func (m *MihomoManager) startOnce(ctx context.Context, bin string, proxyID int64
 		cmd:        cmd,
 		done:       make(chan struct{}),
 		stderr:     stderr,
+		apiPort:    apiPort,
+		apiSecret:  apiSecret,
 	}
 	go func() {
 		_ = cmd.Wait()
@@ -614,6 +671,15 @@ func (m *MihomoManager) takeInstance(proxyID int64) *managedMihomo {
 	}
 	delete(m.instances, proxyID)
 	return inst
+}
+
+// currentInstance 在锁内取回指定代理当前运行的实例（不摘除），不存在返回 nil。
+// 与 takeInstance 的区别：这是只读快照，用于查询统计等旁路读，
+// 不做摘除——摘除意味着「这个实例归我了，用完要停」，而查统计不该改变生命周期。
+func (m *MihomoManager) currentInstance(proxyID int64) *managedMihomo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.instances[proxyID]
 }
 
 // CleanupStaleWorkDirs 删除上次运行遗留的 mihomo 工作目录（含明文节点配置）。

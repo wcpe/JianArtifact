@@ -19,6 +19,10 @@ const (
 	SettingKeyOriginTokenEnable = "origin_token_enabled" // 回源 Token 校验开关（节点本地）
 	SettingKeyOriginTokenHeader = "origin_token_header"  // 回源 Token 请求头名（节点本地）
 	SettingKeyOriginTokenValue  = "origin_token_value"   // 回源 Token 值（节点本地，不打印）
+	// SettingKeyMihomoBin 是受管 mihomo 可执行文件路径（节点本地）。
+	// 空串表示按默认顺序探测（JIAN_MIHOMO_BIN > 数据目录 bin/ > PATH）。
+	// 节点本地：二进制装在哪台机器上，是那台机器的运维决策，不该被别的节点改写。
+	SettingKeyMihomoBin = "mihomo_bin"
 )
 
 // SettingService 处理实例级全局设置。无缓存：SQLite 直查，写后即生效。
@@ -26,6 +30,13 @@ type SettingService struct {
 	settings  *repository.SettingRepo
 	recorder  ChangeRecorder
 	writeGate BusinessWriteGate
+	// onMihomoBinChange 在 mihomo 路径**真的变了**之后被调用，用于让上游管理器
+	// 丢弃已缓存的能力探测结果。nil 表示没有订阅者（如纯设置测试）。
+	//
+	// 为什么需要它：Capabilities 有 30s 缓存，而路径读取器是每次探测时现读的
+	// 「动态值」——不通知的话，保存后最长 30 秒内界面仍显示旧路径的探测结果，
+	// 运维会以为自己没保存成功。
+	onMihomoBinChange func()
 }
 
 // SettingsUpdate 表示一次原子基础设置更新；nil 字段保持不变。
@@ -62,6 +73,9 @@ type SettingsUpdate struct {
 	AutoBlockBaseSeconds         *int
 	SearchTimeoutSeconds         *int
 	CapacityCacheTTLSeconds      *int
+	// MihomoBin 是受管 mihomo 可执行文件路径（空 = 按默认顺序探测）。
+	// 用指针区分「本次不修改」与「清空回默认」。
+	MihomoBin *string
 }
 
 // NewSettingService 构造 SettingService。
@@ -74,6 +88,14 @@ func (s *SettingService) SetChangeRecorder(r ChangeRecorder) { s.recorder = r }
 
 // SetBusinessWriteGate 注入备用节点本地业务写栅栏；nil 保持兼容行为。
 func (s *SettingService) SetBusinessWriteGate(gate BusinessWriteGate) { s.writeGate = gate }
+
+// SetMihomoBinChangeHook 注册 mihomo 路径变更回调（由装配层接上游管理器的能力缓存失效）。
+//
+// 用独立 setter 而不是塞进构造参数：既有装配与测试都按单参数构造，
+// 改签名会波及一批与本次需求无关的调用点（与 SetUpstreamHealthRepo 同一取舍）。
+func (s *SettingService) SetMihomoBinChangeHook(hook func()) {
+	s.onMihomoBinChange = hook
+}
 
 // recordChange 记录复制变更日志；记录失败不阻断业务写（对账兜底，见 ADR-0013）。
 func (s *SettingService) recordChange(entityType, entityKey, op string, data any) {
@@ -119,6 +141,24 @@ func (s *SettingService) SetPublicURL(v string) error {
 // UpstreamTimeoutSecs 返回回源整体超时（秒）；未配置或非法返回 0。
 func (s *SettingService) UpstreamTimeoutSecs() int {
 	return s.secsSetting(SettingKeyUpstreamTimeout)
+}
+
+// MihomoBin 返回受管 mihomo 可执行文件路径；空串表示按默认顺序探测。
+//
+// 存在意义：不同发行版把它装在不同位置（/usr/bin、/opt/mihomo/…），
+// 而默认探测只覆盖「数据目录 bin/」与 PATH。给出设置项后，运维不必为了让它被
+// 发现而改环境变量重启进程——保存即生效（下一次拉起实例时按新路径探测）。
+func (s *SettingService) MihomoBin() string {
+	v, err := s.getRaw(SettingKeyMihomoBin)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(v)
+}
+
+// SetMihomoBin 写入受管 mihomo 可执行文件路径（空串 = 回到默认探测）。
+func (s *SettingService) SetMihomoBin(path string) error {
+	return s.UpdateSettings(SettingsUpdate{MihomoBin: &path})
 }
 
 // SetUpstreamTimeout 写入回源整体超时（秒）。
@@ -512,6 +552,16 @@ func (s *SettingService) UpdateSettingsWithChanges(update SettingsUpdate) ([]Set
 	if err := s.settings.SetMany(values); err != nil {
 		return nil, err
 	}
+	// mihomo 路径变了才通知：其它设置的写入不该让能力缓存白白重探一次
+	// （每次探测都要 fork 一次 mihomo -v）。
+	if s.onMihomoBinChange != nil && update.MihomoBin != nil {
+		for _, ch := range changes {
+			if ch.Key == SettingKeyMihomoBin && ch.Old != ch.New {
+				s.onMihomoBinChange()
+				break
+			}
+		}
+	}
 	for _, value := range values {
 		if isNodeLocalSetting(value.Key) {
 			continue
@@ -545,7 +595,10 @@ func isNodeLocalSetting(key string) bool {
 		SettingKeyStorageTempMaxAgeHours, SettingKeyTrashRetentionDays,
 		SettingKeyTrashMaxBytes,
 		SettingKeyAutoBlockBaseSeconds, SettingKeySearchTimeoutSeconds,
-		SettingKeyCapacityCacheTTLSeconds:
+		SettingKeyCapacityCacheTTLSeconds,
+		// mihomo 二进制装在哪台机器上是那台机器的运维决策（路径因发行版而异），
+		// 复制给另一个节点会让它指向一个不存在的文件。
+		SettingKeyMihomoBin:
 		return true
 	}
 	// 原先这里还有一条「repl: 前缀一律算节点本地」的兜底。集群复制退役后，
@@ -623,6 +676,10 @@ func settingValues(update SettingsUpdate) []repository.SettingValue {
 	// 与其余 12 项的 int 不同，无法塞进上面那张表。
 	if update.TrashMaxBytes != nil {
 		values = append(values, repository.SettingValue{Key: SettingKeyTrashMaxBytes, Value: strconv.FormatInt(*update.TrashMaxBytes, 10)})
+	}
+	// Mihomo 二进制路径：空串是合法取值（= 回到默认探测顺序），照写不跳过。
+	if update.MihomoBin != nil {
+		values = append(values, repository.SettingValue{Key: SettingKeyMihomoBin, Value: *update.MihomoBin})
 	}
 	return values
 }
