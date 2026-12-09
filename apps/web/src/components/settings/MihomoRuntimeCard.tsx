@@ -330,14 +330,29 @@ function trafficPoints(
   points: Array<{ bucket: string; uploadBytes: number; downloadBytes: number }> | undefined,
   field: "uploadBytes" | "downloadBytes",
 ): PreviewTrendPoint[] {
-  if (!points) return [];
-  return points.map((p) => {
-    const d = new Date(p.bucket);
-    const label = Number.isNaN(d.getTime())
-      ? p.bucket
+  if (!points || points.length === 0) return [];
+  const labelOf = (d: Date, fallback: string) =>
+    Number.isNaN(d.getTime())
+      ? fallback
       : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    return { label, value: p[field] };
-  });
+  // 按分钟补齐空缺：桶只在有采样时落库，直接 map 会把「中间空闲的一小时」压缩成
+  // 相邻两点，等距横轴上突发看起来紧挨着，掩盖真实的空闲时长（审查回归）。
+  // 空缺分钟记 0——分钟桶是流量增量语义，无采样即无流量，0 是事实不是编造。
+  const byMinute = new Map<number, number>();
+  for (const p of points) {
+    const t = new Date(p.bucket).getTime();
+    if (!Number.isNaN(t)) byMinute.set(Math.floor(t / 60000), p[field]);
+  }
+  const minutes = [...byMinute.keys()].sort((a, b) => a - b);
+  const first = minutes[0];
+  const last = minutes[minutes.length - 1];
+  if (first === undefined || last === undefined) return [];
+  const out: PreviewTrendPoint[] = [];
+  for (let m = first; m <= last; m++) {
+    const d = new Date(m * 60000);
+    out.push({ label: labelOf(d, ""), value: byMinute.get(m) ?? 0 });
+  }
+  return out;
 }
 
 interface ProxyRowTrafficProps {
