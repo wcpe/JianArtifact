@@ -170,7 +170,11 @@ run_go_test() {
   (
     cd apps/server
     mkdir -p ../../.tmp
-    CGO_ENABLED=1 go test -race -count=1 -parallel 4 \
+    # -timeout 必须显式给：go test 默认 10 分钟，而带 -race 与覆盖率的
+    # repository 分片在较慢的开发机上实测 582s（9.7 分钟），离默认上限只差十几秒。
+    # 不给的话，门禁会在慢机器上「因时钟而红」，把真正的失败信号淹没在假失败里；
+    # 20 分钟留足余量，同时仍能挡住真正的挂死（死锁、无限重试）。
+    CGO_ENABLED=1 go test -race -count=1 -parallel 4 -timeout 20m \
       -coverprofile="../../.tmp/go-coverage-${name}.out" "$@"
     go tool cover -func="../../.tmp/go-coverage-${name}.out" | tail -1
   )
