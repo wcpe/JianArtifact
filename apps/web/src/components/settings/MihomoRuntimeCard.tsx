@@ -105,6 +105,8 @@ export function MihomoRuntimeCard({
                 color="gray"
                 leftSection={<IconPencil size={12} />}
                 style={{ cursor: "pointer" }}
+                component="button"
+                type="button"
                 onClick={onEditBin}
                 data-testid="mihomo-edit-bin"
               >
