@@ -103,6 +103,8 @@ import type {
   UpdateOutboundProxyRequest,
   TestOutboundProxyRequest,
   TestOutboundProxyResult,
+  OutboundProxyStats,
+  OutboundProxyTraffic,
 } from "./types";
 
 export interface OperationsObservabilityQuery {
@@ -1280,6 +1282,11 @@ export interface SettingsConfig {
   originTokenHeader: string;
   /** 回源 Token 值（粘贴到 CDN 回源请求头规则）。 */
   originTokenValue: string;
+  /**
+   * 受管 mihomo 可执行文件路径（节点本地）。
+   * 空串表示按默认顺序探测：JIAN_MIHOMO_BIN → data/bin/mihomo → PATH。
+   */
+  mihomoBin?: string;
   /** 自动备份间隔（秒），0 = 关闭（运行时可改，保存后作业下一轮生效）。 */
   backupAutoInterval: number;
   /** 保留最近 N 份自动备份，0 = 不按份数限制。 */
@@ -2482,4 +2489,21 @@ export function testOutboundProxy(
     // 显式放宽到 30s，让客户端只在服务端真正超时之后才放弃（#1）。
     timeoutMs: 30_000,
   });
+}
+
+// —— 受管 Mihomo 观测（非契约端点，仅管理员） ——
+
+/** 读取某出站代理当前运行实例的实时指标（流量 / 连接数）。 */
+export function getOutboundProxyStats(id: number): Promise<OutboundProxyStats> {
+  return request<OutboundProxyStats>(`/outbound-proxies/${id}/stats`);
+}
+
+/** 读取某出站代理的分钟级流量趋势。from/to 为 RFC3339 或 Unix 秒。 */
+export function getOutboundProxyTraffic(
+  id: number,
+  from: string,
+  to: string,
+): Promise<OutboundProxyTraffic> {
+  const q = new URLSearchParams({ from, to }).toString();
+  return request<OutboundProxyTraffic>(`/outbound-proxies/${id}/traffic?${q}`);
 }

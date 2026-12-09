@@ -14,15 +14,7 @@ import {
   TextInput,
   Tooltip,
 } from "@mantine/core";
-import {
-  IconCheck,
-  IconEdit,
-  IconNetwork,
-  IconPlugConnected,
-  IconPlus,
-  IconTrash,
-  IconX,
-} from "@tabler/icons-react";
+import { IconEdit, IconNetwork, IconPlugConnected, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -32,9 +24,11 @@ import {
   listOutboundProxies,
   testOutboundProxy,
   updateOutboundProxy,
+  putSettings,
 } from "../../api/endpoints";
 import type { OutboundProxy, OutboundProxyKind, TestOutboundProxyResult } from "../../api/types";
 import { OpsSection } from "../ops/OpsKit";
+import { MihomoRuntimeCard, ProxyRowTraffic } from "./MihomoRuntimeCard";
 import { invalidateAsyncCache, useAsync } from "../../hooks/useAsync";
 import { confirmDanger, notifyError, notifySuccess } from "../../lib/feedback";
 
@@ -92,11 +86,38 @@ export function OutboundProxiesSection() {
   const [testUrl, setTestUrl] = useState("https://libraries.minecraft.net/");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestOutboundProxyResult | null>(null);
+  // Mihomo 二进制路径编辑弹窗（与代理表单分开：它改的是实例级设置，不是某个代理）。
+  const [binEditOpen, setBinEditOpen] = useState(false);
+  const [binValue, setBinValue] = useState("");
+  const [binSaving, setBinSaving] = useState(false);
 
   const openCreate = () => {
     setEditing(null);
     setForm(EMPTY_FORM);
     setModalOpen(true);
+  };
+
+  // 保存 Mihomo 二进制路径。校验放在前端只做「明显非法」的拦截（空字节 / 超长），
+  // 是否真的存在、是否可执行交给服务端下一次探测判定——前端无法确认远端文件系统状态，
+  // 谎报「路径有效」比不校验更糟。
+  const saveMihomoBin = async () => {
+    if (binValue.includes("\u0000") || binValue.length > 512) {
+      notifyError(t("outboundProxies.mihomoBinInvalid"));
+      return;
+    }
+    setBinSaving(true);
+    try {
+      await putSettings({ mihomoBin: binValue.trim() });
+      setBinEditOpen(false);
+      notifySuccess(t("outboundProxies.mihomoBinSaved"));
+      // 能力探测在服务端有 30s 缓存，但保存时清过缓存，重新拉一次即可看到新状态。
+      invalidateAsyncCache("settings:outbound-proxies");
+      state.reload();
+    } catch (err) {
+      notifyError(err);
+    } finally {
+      setBinSaving(false);
+    }
   };
 
   const openEdit = (proxy: OutboundProxy) => {
@@ -220,27 +241,21 @@ export function OutboundProxiesSection() {
         <Text size="xs" c="dimmed">
           {t("outboundProxies.description")}
         </Text>
-        {/* 本机 Mihomo 运行时可用性提示 */}
+        {/* 本机 Mihomo 运行时信息卡：版本、二进制路径、可用状态与路径编辑入口。
+            原先这里只是一个把版本号塞进文案的徽章，用户看不到装在哪、也改不了路径。 */}
         {data ? (
-          <Group gap="xs" wrap="wrap">
-            <Badge
-              size="sm"
-              variant="light"
-              color={data.mihomoAvailable ? "teal" : "yellow"}
-              leftSection={data.mihomoAvailable ? <IconCheck size={12} /> : <IconX size={12} />}
-            >
-              {data.mihomoAvailable
-                ? t("outboundProxies.mihomoAvailable", {
-                    version: data.mihomoVersion || "mihomo",
-                  })
-                : t("outboundProxies.mihomoUnavailable")}
-            </Badge>
-            {!data.mihomoAvailable ? (
-              <Text size="xs" c="dimmed">
-                {t("outboundProxies.mihomoInstallHint")}
-              </Text>
-            ) : null}
-          </Group>
+          <MihomoRuntimeCard
+            capabilities={data}
+            editable
+            // 流量观测挂到第一个 mihomo 代理上：没有 mihomo 代理时传 null，面板整体不渲染。
+            mihomoProxyId={data.items.find((it) => it.kind === "mihomo")?.id ?? null}
+            onEditBin={() => {
+              // 用当前生效的二进制路径预填：用户多半是在它错了的时候来改的，
+              // 空白输入框会让人不确定「现在是哪种探测结果」。
+              setBinValue(data.mihomoBinary || "");
+              setBinEditOpen(true);
+            }}
+          />
         ) : null}
 
         {state.error ? (
@@ -259,6 +274,7 @@ export function OutboundProxiesSection() {
                 <Table.Th>{t("outboundProxies.colKind")}</Table.Th>
                 <Table.Th>{t("outboundProxies.colPreview")}</Table.Th>
                 <Table.Th>{t("outboundProxies.colStatus")}</Table.Th>
+                <Table.Th>{t("outboundProxies.colTraffic")}</Table.Th>
                 <Table.Th>{t("outboundProxies.colRepos")}</Table.Th>
                 <Table.Th ta="right">{t("outboundProxies.colActions")}</Table.Th>
               </Table.Tr>
@@ -292,6 +308,11 @@ export function OutboundProxiesSection() {
                     <Badge size="xs" variant="dot" color={item.enabled ? "teal" : "gray"}>
                       {item.enabled ? t("outboundProxies.enabled") : t("outboundProxies.disabled")}
                     </Badge>
+                  </Table.Td>
+                  <Table.Td>
+                    {/* 只有 mihomo 代理有管理 API 可取实时量；其余类型显示占位符，
+                        不用 0 冒充（0 会被读成「确实没流量」）。 */}
+                    <ProxyRowTraffic proxy={item} />
                   </Table.Td>
                   <Table.Td>
                     {item.boundRepositories.length > 0 ? (
@@ -454,6 +475,37 @@ export function OutboundProxiesSection() {
               onClick={handleRunTest}
             >
               {t("outboundProxies.runTest")}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
+      {/* Mihomo 二进制路径编辑。与代理表单分开：改的是实例级设置，不是某个代理。 */}
+      <Modal
+        opened={binEditOpen}
+        onClose={() => setBinEditOpen(false)}
+        title={t("outboundProxies.mihomoBinTitle")}
+        centered
+      >
+        <Stack gap="sm">
+          <Text size="xs" c="dimmed">
+            {t("outboundProxies.mihomoBinHelp")}
+          </Text>
+          <TextInput
+            label={t("outboundProxies.mihomoBinLabel")}
+            placeholder={t("outboundProxies.mihomoBinPlaceholder")}
+            value={binValue}
+            onChange={(e) => setBinValue(e.currentTarget.value)}
+            data-testid="mihomo-bin-input"
+            // 完整路径可能很长，单行输入会看不全，用等宽字体便于核对分隔符。
+            styles={{ input: { fontFamily: "monospace", fontSize: 12 } }}
+          />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setBinEditOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button loading={binSaving} onClick={saveMihomoBin} data-testid="mihomo-bin-save">
+              {t("common.save")}
             </Button>
           </Group>
         </Stack>

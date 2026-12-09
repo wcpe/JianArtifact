@@ -235,3 +235,30 @@ export type CreateOutboundProxyRequest = Schemas["CreateOutboundProxyRequest"];
 export type UpdateOutboundProxyRequest = Schemas["UpdateOutboundProxyRequest"];
 export type TestOutboundProxyRequest = Schemas["TestOutboundProxyRequest"];
 export type TestOutboundProxyResult = Schemas["TestOutboundProxyResult"];
+
+// 受管 Mihomo 观测（非契约端点，形状由服务端 handler 直接定义）
+// available=false 时 reason 说明原因（该类型不支持 / 没有运行实例），
+// 前端应展示 reason 而不是把流量显示成 0。
+export interface OutboundProxyStats {
+  proxyId: number;
+  available: boolean;
+  reason?: string;
+  uploadBytes: number;
+  downloadBytes: number;
+  activeConnections: number;
+}
+
+export interface MihomoTrafficPoint {
+  bucket: string;
+  uploadBytes: number;
+  downloadBytes: number;
+}
+
+export interface OutboundProxyTraffic {
+  proxyId: number;
+  from: string;
+  to: string;
+  points: MihomoTrafficPoint[];
+  totalUpload: number;
+  totalDownload: number;
+}
