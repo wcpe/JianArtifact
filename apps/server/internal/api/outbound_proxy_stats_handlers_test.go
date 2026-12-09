@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -167,6 +168,74 @@ func TestOutboundProxyTrafficEndpointGuards(t *testing.T) {
 				resp.TotalUpload, resp.TotalDownload, sumUp, sumDn)
 		}
 	})
+}
+
+// TestOutboundProxyTrafficFromBoundaryExcludesPartialBucket 钉住窗口起点的桶边界。
+//
+// from 带小数秒时 Unix() 会把它截回整分钟边界，导致「从区间起点之前就部分覆盖的
+// 首桶」被当成完整桶计入——合计里混入了不属于本窗口的流量（审查回归）。
+func TestOutboundProxyTrafficFromBoundaryExcludesPartialBucket(t *testing.T) {
+	env := newOutboundProxyTestEnv(t)
+	env.h.outboundStats = env.proxySvc
+	repo := repository.NewMihomoTrafficRepo(env.db)
+	env.h.mihomoTraffic = repo
+	router := newOutboundStatsTestRouter(env.h)
+
+	createRec := serveOutboundProxyRoute(env.h, adminPrincipal(), http.MethodPost, "/api/v1/outbound-proxies", map[string]any{
+		"name": "traffic-boundary", "kind": "http", "config": "http://127.0.0.1:8080", "enabled": true,
+	})
+	if createRec.Code != http.StatusCreated {
+		t.Fatalf("创建代理失败：%d %s", createRec.Code, createRec.Body.String())
+	}
+	var created struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
+		t.Fatalf("解析创建响应：%v", err)
+	}
+	// 两个相邻分钟桶：10:00 与 10:01。
+	base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	buckets := make([]repository.MihomoTrafficBucket, 0, 2)
+	for i, up := range []int64{1000, 2000} {
+		buckets = append(buckets, repository.MihomoTrafficBucket{
+			BucketStart:     base.Add(time.Duration(i) * time.Minute).Unix(),
+			OutboundProxyID: created.ID,
+			UploadBytes:     up,
+			DownloadBytes:   up,
+			Samples:         1,
+		})
+	}
+	if err := repo.AddTraffic(buckets); err != nil {
+		t.Fatalf("写入桶：%v", err)
+	}
+	// from=10:00:00.500：首桶有半秒在窗口外，必须整桶排除，只剩 10:01 桶。
+	from := base.Add(500 * time.Millisecond).UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	to := base.Add(3 * time.Minute).UTC().Format(time.RFC3339)
+	rec := serveOutboundStatsRoute(router, adminPrincipal(),
+		"/api/v1/outbound-proxies/"+strconv.FormatInt(created.ID, 10)+"/traffic?from="+from+"&to="+to)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应返回 200，实际 %d（body=%s）", rec.Code, rec.Body.String())
+	}
+	var resp OutboundProxyTrafficResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应：%v", err)
+	}
+	if resp.TotalUpload != 2000 {
+		t.Fatalf("小数秒起点应排除部分覆盖的首桶，只计 2000，实际 %d", resp.TotalUpload)
+	}
+	// 整秒边界对照：from=10:00:00 整时首桶完整覆盖，必须计入。
+	fromExact := base.UTC().Format(time.RFC3339)
+	rec = serveOutboundStatsRoute(router, adminPrincipal(),
+		"/api/v1/outbound-proxies/"+strconv.FormatInt(created.ID, 10)+"/traffic?from="+fromExact+"&to="+to)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("应返回 200，实际 %d", rec.Code)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("解析响应：%v", err)
+	}
+	if resp.TotalUpload != 3000 {
+		t.Fatalf("整分钟边界应保留首桶合计 3000，实际 %d", resp.TotalUpload)
+	}
 }
 
 // TestOutboundProxyStatsDisabledProxyStillExists 钉住「停用 ≠ 不存在」。

@@ -172,7 +172,13 @@ func (h *Handlers) GetOutboundProxyTraffic(c *gin.Context) {
 	// 为什么取保守口径：桶里没有分钟内的分布信息，把首桶算进来会把 from 之前
 	// 的流量计入本次区间，合计与「用户看到的窗口」不符；宁可少算边界那一分钟，
 	// 也不要多算不属于该区间的流量。响应里的合计始终等于 points 求和。
-	fromBucket := (from.Unix() + 59) / 60 * 60
+	// 上取整必须按纳秒判定整边界：from.Unix() 会截掉小数秒，from=10:00:00.5 会被
+	// 截成 10:00:00 从而把「从区间起点之前就部分覆盖的首桶」按整边界误保留（审查回归）。
+	fromNs := from.UnixNano()
+	fromBucket := fromNs / int64(time.Minute) * 60
+	if fromNs%int64(time.Minute) != 0 {
+		fromBucket += 60
+	}
 	toBucket := to.Unix() / 60 * 60
 
 	rows, err := h.mihomoTraffic.ListTraffic(id, fromBucket, toBucket)
