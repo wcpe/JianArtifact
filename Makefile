@@ -2,7 +2,7 @@
 # 本地与 CI 复用同一组目标；实际质量门在 Docker 中执行（scripts/check.sh）。
 
 .DEFAULT_GOAL := help
-.PHONY: help install dev check build release deploy rollback gen test lint clean
+.PHONY: help install dev check build release deploy rollback gen test bench lint clean
 
 help: ## 显示可用目标
 	@echo "JianArtifact — 可用 make 目标："
@@ -10,6 +10,7 @@ help: ## 显示可用目标
 	@echo "  dev       本地开发（前端 + 后端）"
 	@echo "  gen       从 api/openapi.yaml 生成 Go 接口与前端 client"
 	@echo "  check     在 Docker 中运行全部质量门"
+	@echo "  bench     核心路径性能基准（后端，与质量门分离）"
 	@echo "  build     前端构建 + 后端 embed 编译单二进制"
 	@echo "  release   产出多平台发布物（校验和 / 签名 / SBOM）"
 	@echo "  deploy    远程部署（见 deploy/deploy.sh）"
@@ -57,6 +58,9 @@ rollback: ## 远程回滚
 test: ## 前后端测试
 	pnpm test
 	cd apps/server && task test
+
+bench: ## 核心路径性能基准（后端）
+	cd apps/server && task bench
 
 lint: ## 前后端静态检查
 	pnpm lint

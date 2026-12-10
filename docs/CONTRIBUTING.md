@@ -185,3 +185,66 @@
 - 🧊 几乎不动：**期数**（只在开新大阶段，罕见）、`.claude/rules`（项目内）/ 全局 `sdd-*` 技能（动它 = 动根基，要配 ADR）。
 
 > 所以"很多 feat + fix 怎么维护期数"——**根本不维护期数**：fix 只进 `CHANGELOG`；feat 进 FR 表（贴个已有期标签）；期数还是那几个，纹丝不动。
+
+## 11. 性能基准（bench）
+
+> FR-149 的 runbook。基准只回答"这条核心路径现在多快、分配多少"，**与质量门分离**：不作门禁、不冻结数值、不做跨机承诺。
+
+### 11.1 怎么跑
+
+```bash
+cd apps/server
+task bench                                     # 全部基准（等价于 go test -run '^$' -bench . -benchmem ./...）
+task bench -- -bench 'StoreOpen' -count=10     # 按名过滤 + 多轮采样（`--` 之后的参数原样透传）
+cd .. && make bench                            # 根目录等价入口（委托 task bench）
+```
+
+- `-run '^$'` 只跑基准、不跑用例；`-benchmem` 固定开启，报告 `ns/op` 与 `allocs/op`，流式基准另有 `MB/s`（由 `b.SetBytes` 给出）。
+- 基准**不加 `-race`**：竞态插桩会把耗时与分配放大数倍、结果失去可比性；并发正确性由 `task test`（带 `-race`）覆盖。
+- 单轮全套约 1 分钟（`-benchtime=1s` 默认，轮次自适应）；要对比两个版本时用 `-count=10` 采样（见 §11.4 对样本数的要求），耗时按倍数增长。
+
+### 11.2 覆盖范围
+
+| 基准                                                                                       | 包                    | 覆盖的核心路径                                                 |
+| ------------------------------------------------------------------------------------------ | --------------------- | -------------------------------------------------------------- |
+| `BenchmarkResolveProxyCacheHit`                                                            | `internal/domain`     | 代理缓存命中（查库 + 打开本地 blob + 读完内容）                |
+| `BenchmarkResolveProxyColdFetch`                                                           | `internal/domain`     | 冷回源全链路（上游取字节 → 流式落 blob → 写元数据 → 本地读回） |
+| `BenchmarkResolveProxySingleFlight/并发8`、`/并发16`                                       | `internal/domain`     | 同键并发首拉的 single-flight 合并（每轮应只回源 1 次）         |
+| `BenchmarkCanAccessRead/private_acl_granted`、`/public_anonymous`                          | `internal/domain`     | 仓库读判定（ACL 命中 / public 直通）                           |
+| `BenchmarkRepoRepoCreate`、`BenchmarkRepoRepoGetByName`                                    | `internal/repository` | `repository` 表写入与按名读取                                  |
+| `BenchmarkAssetRepoUpsert`、`BenchmarkAssetRepoGetByPath`                                  | `internal/repository` | `asset` 表写入与按路径读取                                     |
+| `BenchmarkStorePut/1MiB`、`/64MiB`                                                         | `internal/blobstore`  | blob 流式写入（临时文件 + 三路哈希 + 内容寻址）                |
+| `BenchmarkStoreOpen/1MiB`、`/64MiB`                                                        | `internal/blobstore`  | blob 流式读取（含完整消费内容）                                |
+| `BenchmarkRegistryProtocolRequest`、`ObserveProtocolDuration`、`ExpositionWritePrometheus` | `internal/metrics`    | 指标累加与 `/metrics` 渲染                                     |
+
+### 11.3 测量纪律（改基准时必守）
+
+- 建库、建仓、注入 ACL、播种、冷回源预热一律放在 `b.ResetTimer()` **之前**；需要在轮次之间重复的准备用 `b.StopTimer()` / `b.StartTimer()` 夹住。
+- 读路径必须**完整消费**内容（`io.Copy(io.Discard, ...)` 后 `Close`）再结束计时，否则漏掉真实的流式开销。
+- 写入类基准每轮用新主键 / 新路径（否则退化成"更新同一行"）；但内容保持固定，避免每轮留下大体积副本。
+- 并发类基准用**事件驱动的闸门**而不是固定休眠来制造并发窗口：休眠落在计时区间内会直接污染测量。
+- 基准里不做恒真断言；把收敛性检查放在计时区间之外，作为基准有效性的守卫：single-flight 每轮恰好回源 1 次、冷回源每轮真回源 1 次（防某次改动后无声退化成缓存命中）、渲染基准输出非空。守卫不成立即 `b.Fatalf`，不允许基准在无声中换掉口径。
+
+### 11.4 对比口径（benchstat）
+
+对比工具经 `go run` 按**钉死版本**调用，不进 `go.mod`：
+
+```bash
+cd apps/server
+go test -run '^$' -bench . -benchmem -count=10 ./... > ../../.tmp/bench-before.txt
+# 切到另一版本（或改完代码）后重跑同样一条，输出到 ../../.tmp/bench-after.txt
+go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261009192801-be2c69fb417e ../../.tmp/bench-before.txt ../../.tmp/bench-after.txt
+```
+
+- 包路径与入口（`task bench`）保持一致用 `./...`，避免"过滤出来的基准集和平时跑的不是同一批"。
+- 报告数字时**一并记录**：Go 版本、`GOMAXPROCS`（结果行尾的 `-32` 即它，**不是** `GOARCH`/位数）、CPU 型号、数据目录落在什么介质、是否首次运行（首轮明显偏慢属正常）。
+- benchstat 只回答"两次运行是否有差异"，样本太少（`-count` 过低）时抖动会吞掉真实差异；差异不显著时请照实写"无显著差异"。
+- **样本数下限**：benchstat 的置信区间需要**每个基准至少 6 个样本**；`-count=5` 时它会把区间打成 `± ∞` 并附一句 `need >= 6 samples for confidence interval at level 0.95`，p 值虽然照给但在 n=5 时只能落到最粗的档位（实测最小 p=0.008），不足以判断真实差异。故对比口径固定 `-count=10`。
+
+### 11.5 已知限制（不要据此下结论）
+
+- **不进质量门禁**：共享开发机 / CI runner 抖动大，基准只用于人工复跑与回归对照，不进 `scripts/check.ps1`，也不阻塞合并。
+- **介质影响**：blob 与 SQLite 基准都写 `b.TempDir()`（基准侧没有 `t.TempDir()`），数字强依赖该目录所在磁盘（机械盘 / SATA SSD / NVMe 差异巨大），换机即失效。
+- **不承诺跨机数字**：跨机对比无意义；数值只有在同机、同 Go 版本、同介质下自比才有效。
+- **跨包并行**：`go test` 默认并行运行多个包的测试二进制，跨包会互相争抢 CPU 与磁盘；要精确复跑单个包时只指定该包（或加 `-p 1`）。
+- **会随代码演进腐化**：基准无自动守卫，被测量的接口变了要同步更新基准；冷回源 / 并发首拉类基准每轮都会新增 blob 与元数据行，属预期行为（口径如此）。

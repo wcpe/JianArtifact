@@ -18,7 +18,10 @@ const testDBTemplateEnv = "JIAN_TEST_MIGRATED_DB_TEMPLATE"
 
 // migratedTestDBPath 把「刚迁移完的空库」复制到 dir/name 并返回其路径。
 // dir 必须已存在；每个调用者都应传入自己的临时目录，副本之间互不共享。
-func migratedTestDBPath(t *testing.T, dir, name string) string {
+//
+// 形参取 testing.TB 而非 *testing.T：基准（*testing.B，见 bench_test.go 的 benchDB）
+// 与用例必须共用同一条「模板优先、无模板则现场迁移」的口径，不再各写一遍分支。
+func migratedTestDBPath(t testing.TB, dir, name string) string {
 	t.Helper()
 	dst := filepath.Join(dir, name)
 	templatePath := os.Getenv(testDBTemplateEnv)
