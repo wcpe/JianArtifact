@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -80,6 +81,7 @@ type Server struct {
 	sourcePolicy            auditctx.Policy
 	ingressGate             *IngressGate
 	protocolMetric          func(*gin.Context)
+	protocolObserver        ProtocolObserver // 延迟观察与在途并发采集（nil 表示不采集）
 	allowedHosts            func() []string  // 允许访问的域名白名单（nil 表示不启用限制）
 	originToken             originTokenGuard // 回源 Token 校验配置读取器（nil 表示不启用）
 }
@@ -139,6 +141,23 @@ func WithProtocolPrefixes(prefixes ...string) Option {
 // WithProtocolMetric 在制品协议请求完成后接收最终状态，管理与静态请求不会调用它。
 func WithProtocolMetric(metric func(*gin.Context)) Option {
 	return func(s *Server) { s.protocolMetric = metric }
+}
+
+// ProtocolObserver 接收制品协议请求的延迟观察值与在途并发增减。
+// 由装配层注入 *metrics.Registry（结构化满足，无需适配器）；nil 表示不采集。
+type ProtocolObserver interface {
+	// ProtocolInFlightStart 在协议请求进入处理链前调用。
+	ProtocolInFlightStart()
+	// ProtocolInFlightEnd 与 ProtocolInFlightStart 成对，在请求处理链结束后调用。
+	ProtocolInFlightEnd()
+	// ObserveProtocolDuration 在请求处理链结束后记录一次端到端耗时（含响应写出）；
+	// 方法 / 状态码由实现方归一化后作为标签。
+	ObserveProtocolDuration(method string, status int, elapsed time.Duration)
+}
+
+// WithProtocolObserver 注入协议请求延迟与在途并发观察器；nil 表示不采集。
+func WithProtocolObserver(observer ProtocolObserver) Option {
+	return func(s *Server) { s.protocolObserver = observer }
 }
 
 // WithAllowedHosts 注入允许访问的域名白名单读取器（运行时读取最新值，如后台设置）。
@@ -220,10 +239,33 @@ func (s *Server) Handler(assets fs.FS) http.Handler {
 	if s.originToken != nil {
 		r.Use(originTokenMiddleware(s.originToken))
 	}
-	if s.protocolMetric != nil {
+	if s.protocolMetric != nil || s.protocolObserver != nil {
 		r.Use(func(c *gin.Context) {
+			// 协议路径判定只在进入时做一次，下面三处（在途 +1、观察、请求计数）共用同一结果：
+			// 响应阶段可能改写 URL.Path（静态回退会把路径改成 "/"），若在 c.Next() 之后重判，
+			// 同一次请求会出现「在途按协议路径计过数、请求计数与观察却按改写后的路径不算」
+			// 这类前后不一致，违反文档承诺的「延迟直方图 / 在途并发与请求计数只覆盖协议路径、
+			// 同口径」。
+			isProtocol := s.isProtocolPath(c.Request.URL.Path)
+			observed := s.protocolObserver != nil && isProtocol
+			if observed {
+				s.protocolObserver.ProtocolInFlightStart()
+				// 成对释放必须走 defer：gin.Recovery 在最外层，业务侧 panic 会直接穿透本中间件，
+				// 写在 c.Next() 之后的普通语句拿不到执行机会，在途计数只增不减、变成永久泄漏。
+				// panic 路径因此不记录观察值——与既有 protocolMetric 钩子在 panic 下同样不被调用一致。
+				defer s.protocolObserver.ProtocolInFlightEnd()
+			}
 			c.Next()
-			if s.isProtocolPath(c.Request.URL.Path) {
+			if observed {
+				// 端到端口径：自全局中间件链入口（auditctx 计时起点）到此处响应已写出。
+				// 本请求的先后关系是：进入时在途 +1 → 此处记录观察值 → 中间件返回时 defer 释放在途，
+				// 即「先记观察值、后释放在途」。
+				// 如实说明：抓取渲染是先取直方图快照、后读在途值，所以抓取仍可能看到
+				// 「在途已归零而本次请求尚未计入快照」的瞬间——该窗口只是从请求路径挪到了抓取路径，
+				// 没有被消除，不得据此承诺两族在单次抓取内严格一致。
+				s.protocolObserver.ObserveProtocolDuration(c.Request.Method, c.Writer.Status(), auditctx.Elapsed(c))
+			}
+			if s.protocolMetric != nil && isProtocol {
 				s.protocolMetric(c)
 			}
 		})

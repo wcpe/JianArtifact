@@ -41,11 +41,12 @@
 
 `0.14.0` 是**配置可用性**窗口：把「只能改环境变量 + 重启」的运行期策略搬上设置页。
 
-| FR     | 规格                                                                                         | 主题                            | 状态               |
-| ------ | -------------------------------------------------------------------------------------------- | ------------------------------- | ------------------ |
-| FR-173 | [`0.14.0-web-configurable-runtime-settings.md`](0.14.0-web-configurable-runtime-settings.md) | 运行期策略配置 Web 化（13 项）  | 开发中，待用户验收 |
-| FR-174 | [`0.14.0-web-configurable-runtime-settings.md`](0.14.0-web-configurable-runtime-settings.md) | 退役配置清理（`sync_*`）        | 开发中，待用户验收 |
-| FR-180 | [`0.14.0-upgrade-wizard-mfa-selfservice.md`](0.14.0-upgrade-wizard-mfa-selfservice.md)       | 平滑升级向导与 MFA Web 自助闭环 | 开发中             |
+| FR            | 规格                                                                                                   | 主题                            | 状态                 |
+| ------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------- | -------------------- |
+| FR-173        | [`0.14.0-web-configurable-runtime-settings.md`](0.14.0-web-configurable-runtime-settings.md)           | 运行期策略配置 Web 化（13 项）  | 开发中，待用户验收   |
+| FR-174        | [`0.14.0-web-configurable-runtime-settings.md`](0.14.0-web-configurable-runtime-settings.md)           | 退役配置清理（`sync_*`）        | 开发中，待用户验收   |
+| FR-180        | [`0.14.0-upgrade-wizard-mfa-selfservice.md`](0.14.0-upgrade-wizard-mfa-selfservice.md)                 | 平滑升级向导与 MFA Web 自助闭环 | 开发中               |
+| FR-39（补强） | [`0.14.0-protocol-latency-and-in-flight-metrics.md`](0.14.0-protocol-latency-and-in-flight-metrics.md) | 协议请求延迟直方图与在途并发    | 开发完成，待用户验收 |
 
 > 本窗口只搬「运行期策略」。**启动期固定项**（监听地址 / 数据目录 / TLS / 启用格式 / 连接池）与**凭据密钥**刻意不进 UI——前者改完必须重启或会让实例起不来，后者进 UI 就多一个泄露面。
 
