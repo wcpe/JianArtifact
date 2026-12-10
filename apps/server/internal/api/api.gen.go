@@ -5388,10 +5388,13 @@ type StatusInfo struct {
 	MigrationVersion string `json:"migrationVersion"`
 
 	// OidcEnabled 是否启用 OIDC 登录（前端据此决定是否展示登录入口）
-	OidcEnabled bool   `json:"oidcEnabled"`
-	Ready       bool   `json:"ready"`
-	UserCount   int    `json:"userCount"`
-	Version     string `json:"version"`
+	OidcEnabled bool `json:"oidcEnabled"`
+	Ready       bool `json:"ready"`
+
+	// Upgraded 实例是否升级而来（迁移批次时间跨度判定，仅认证请求返回）；升级向导据此在无本地基线时区分「全新安装静默」与「真升级弹引导」
+	Upgraded  *bool  `json:"upgraded,omitempty"`
+	UserCount int    `json:"userCount"`
+	Version   string `json:"version"`
 }
 
 // TestOutboundProxyRequest defines model for TestOutboundProxyRequest.

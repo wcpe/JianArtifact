@@ -983,6 +983,7 @@ func (s *appServices) handlers(version string, checks []func() error) *api.Handl
 		Version:                 version,
 		Checks:                  checks,
 		Migration:               s.db.CurrentVersion,
+		InstanceUpgraded:        s.db.WasUpgraded,
 		Auth:                    s.authSvc,
 		Mfa:                     s.mfaSvc,
 		Incident:                s.incidentSvc,

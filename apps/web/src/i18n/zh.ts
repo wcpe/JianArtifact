@@ -2387,7 +2387,8 @@ export const zh = {
   },
   // —— 升级向导：版本升级后的行动清单 Modal + Banner ——
   upgrade: {
-    modalTitle: "升级向导：v{{from}} → v{{to}}",
+    modalTitle: "升级向导：{{from}} → v{{to}}",
+    unknownPrevious: "上个版本",
     modalIntro:
       "本次升级包含必须了解的变更。以下行动项相互独立、可按任意顺序完成；全部处理后此提示自动消失。",
     bannerText: "实例已升级至 v{{to}}——请完成升级行动清单",

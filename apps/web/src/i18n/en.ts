@@ -2544,7 +2544,8 @@ export const en = {
   },
   // —— 升级向导：版本升级后的行动清单 Modal + Banner ——
   upgrade: {
-    modalTitle: "Upgrade Wizard: v{{from}} → v{{to}}",
+    modalTitle: "Upgrade Wizard: {{from}} → v{{to}}",
+    unknownPrevious: "previous version",
     modalIntro:
       "This upgrade includes changes you must be aware of. The action items below are independent and may be completed in any order; this prompt disappears once all of them are done.",
     bannerText: "Instance upgraded to v{{to}} — please complete the upgrade action checklist",

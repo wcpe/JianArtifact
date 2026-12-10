@@ -31,7 +31,12 @@ function detectUpgradeAfterLogin(): void {
   api
     .getStatus()
     .then((info) => {
-      const result = detectVersionChange(localStorage, info.version ?? "", UPGRADE_CHECKLIST_IDS);
+      const result = detectVersionChange(
+        localStorage,
+        info.version ?? "",
+        UPGRADE_CHECKLIST_IDS,
+        info.upgraded ?? false,
+      );
       if (result.kind === "changed") {
         emitUpgradePendingChanged();
       }

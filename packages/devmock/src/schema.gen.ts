@@ -3888,6 +3888,8 @@ export interface components {
             bootstrapAllowed: boolean;
             /** @description 是否启用 OIDC 登录（前端据此决定是否展示登录入口） */
             oidcEnabled: boolean;
+            /** @description 实例是否升级而来（迁移批次时间跨度判定，仅认证请求返回）；升级向导据此在无本地基线时区分「全新安装静默」与「真升级弹引导」 */
+            upgraded?: boolean;
         };
         EnabledFormats: {
             /** @description 当前进程启动时启用的格式，按字典序返回 */

@@ -310,7 +310,10 @@ export function UpgradeWizardHost() {
       >
         <Group justify="space-between" wrap="nowrap" gap="sm">
           <Text size="sm" truncate>
-            {t("upgrade.bannerText", { from: pending.fromVersion, to: pending.toVersion })}
+            {t("upgrade.bannerText", {
+              from: pending.fromVersion || t("upgrade.unknownPrevious"),
+              to: pending.toVersion,
+            })}
           </Text>
           <Anchor
             component="button"
@@ -331,7 +334,12 @@ export function UpgradeWizardHost() {
           <Group gap="xs">
             <IconShieldLock size={18} />
             <Text fw={600}>
-              {t("upgrade.modalTitle", { from: pending.fromVersion, to: pending.toVersion })}
+              {t("upgrade.modalTitle", {
+                from: pending.fromVersion
+                  ? `v${pending.fromVersion}`
+                  : t("upgrade.unknownPrevious"),
+                to: pending.toVersion,
+              })}
             </Text>
           </Group>
         }

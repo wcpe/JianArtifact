@@ -65,8 +65,9 @@ function parsePending(raw: string | null): UpgradePending | null {
   try {
     const data = JSON.parse(raw) as Partial<UpgradePending>;
     if (
+      // fromVersion 允许空串：升级实例的上一版本不可考（服务端只能判「升级而来」，
+      // 判不了从哪版来），空串是「上个版本」的合法语义而非损坏。
       typeof data.fromVersion === "string" &&
-      data.fromVersion !== "" &&
       typeof data.toVersion === "string" &&
       data.toVersion !== "" &&
       typeof data.detectedAt === "string" &&
@@ -100,6 +101,7 @@ export function detectVersionChange(
   storage: VersionStorage,
   currentVersion: string,
   ackItemIds: readonly string[],
+  instanceUpgraded = false,
 ): VersionDetection {
   const version = currentVersion.trim();
   if (version === "") {
@@ -107,8 +109,25 @@ export function detectVersionChange(
   }
   const baseline = safeGet(storage, LAST_SEEN_VERSION_KEY);
   if (!baseline) {
+    // 无基线分两路：全新安装的实例（服务端判据：迁移批次同批）静默记基线；
+    // **升级而来**的实例不能静默——升级向导的存在意义就是引导这批运维完成
+    // 版本过渡，静默掉等于功能对真正需要它的人从不触发（升级验收回归）。
+    // 实例是否升级只有服务端知道：localStorage 是浏览器本地记忆，
+    // 换浏览器/换设备/清数据后前端无法区分「新装」与「升级」，须由
+    // /api/v1/status 的迁移批次判据告知。fromVersion 不可考，记空串，
+    // 界面按「上个版本」展示。
     safeSet(storage, LAST_SEEN_VERSION_KEY, version);
-    return { kind: "first-run" };
+    if (!instanceUpgraded) {
+      return { kind: "first-run" };
+    }
+    const pending: UpgradePending = {
+      fromVersion: "",
+      toVersion: version,
+      detectedAt: new Date().toISOString(),
+    };
+    safeSet(storage, UPGRADE_PENDING_KEY, JSON.stringify(pending));
+    clearAcks(ackItemIds, storage);
+    return { kind: "changed", pending };
   }
   if (baseline === version) {
     return { kind: "unchanged" };

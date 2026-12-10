@@ -42,6 +42,26 @@ describe("detectVersionChange", () => {
     storage = memoryStorage();
   });
 
+  it("升级实例无基线时写入 pending 而不是静默（升级验收回归）", () => {
+    // 服务端判据 instanceUpgraded=true：实例是升级而来——静默记基线等于
+    // 向导对真正需要它的升级运维从不触发。fromVersion 不可考记空串。
+    const result = detectVersionChange(storage, "0.14.0", ITEM_IDS, true);
+
+    expect(result.kind).toBe("changed");
+    expect(storage.getItem(LAST_SEEN_VERSION_KEY)).toBe("0.14.0");
+    const pending = readUpgradePending(storage);
+    expect(pending).not.toBeNull();
+    expect(pending?.fromVersion).toBe("");
+    expect(pending?.toVersion).toBe("0.14.0");
+  });
+
+  it("全新安装实例无基线时仍然静默（instanceUpgraded=false 显式传入）", () => {
+    const result = detectVersionChange(storage, "0.14.0", ITEM_IDS, false);
+
+    expect(result.kind).toBe("first-run");
+    expect(readUpgradePending(storage)).toBeNull();
+  });
+
   it("首次运行只记录基线、不写 pending（存量用户不打扰）", () => {
     const result = detectVersionChange(storage, "0.14.0", ITEM_IDS);
 
