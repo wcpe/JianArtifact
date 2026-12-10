@@ -1901,6 +1901,12 @@ export const en = {
     restoreOverwriteLabel: "Allow overwriting a non-empty target",
     restoreOverwriteHint:
       "Required when this instance already holds data. Without it, a non-empty target is refused — that guard prevents accidental overwrites and is not a defect.",
+    restorePreserveNodeLocalLabel: "Cross-machine migration: keep this node's local config",
+    restorePreserveNodeLocalHint:
+      "Check when the package comes from another machine: this node's local settings (mihomo path, disk policy, origin credentials, etc.) survive the restore instead of being rolled back to the source snapshot. Keep off for same-node disaster recovery.",
+    importPreserveNodeLocal: "Keep this node's local config (cross-machine migration)",
+    importPreserveNodeLocalHint:
+      "On by default: URL import is typically a cross-machine transfer, so this node's local settings survive the restore. Turn off for a same-node faithful recovery.",
     restoreStart: "Start restore",
     restoreAccepted: "Accepted; verifying and staging — a service restart is required to apply",
     // —— Restore progress modal (iteration 7) ——

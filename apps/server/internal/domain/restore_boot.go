@@ -39,6 +39,9 @@ type RestoreOutcome struct {
 	// SkippedReason 非空表示"有待生效标记但本次未应用"，值是给运维看的完整原因与处置建议。
 	// 出现它时 applied 为 false，且**不阻止启动**（见 ApplyPendingRestore 的说明）。
 	SkippedReason string
+	// NodeLocalPreserved 是跨机搬迁模式下写回新库的节点本地设置键数。
+	// 非零说明"目标机自己的节点本地配置没有随快照回滚"。
+	NodeLocalPreserved int
 }
 
 // Summary 返回可读的一行摘要（含包标识、制品数、blob 合并/跳过数、pre-restore 备份目录）。
@@ -54,6 +57,9 @@ func (o RestoreOutcome) Summary() string {
 	}
 	if o.ImportsRestored > 0 {
 		s += fmt.Sprintf("，搬回导入记录 %d 条", o.ImportsRestored)
+	}
+	if o.NodeLocalPreserved > 0 {
+		s += fmt.Sprintf("，保留节点本地设置 %d 项", o.NodeLocalPreserved)
 	}
 	return s
 }
@@ -111,6 +117,18 @@ func ApplyPendingRestore(dataDir, dbPath, blobDir string) (applied bool, outcome
 		return false, RestoreOutcome{}, fmt.Errorf("检查当前数据库：%w", statErr)
 	}
 
+	// 1b. 跨机搬迁模式：替换前快照目标机自己的节点本地设置。
+	//
+	// 恢复是整库文件替换——快照里的节点本地键（mihomo 路径、本机磁盘策略、
+	// 回源 Token 等）会原样盖到目标机上，让目标机指向不存在的路径、或沿用
+	// 来源机的磁盘与回源口径。目标机自己的这些配置存在于**被覆盖前**的库里，
+	// 必须在 rename 之前读出来；替换完成后写回新库（见步骤 4c）。
+	// 同机灾难恢复不开这个模式：那时保真恢复本来就是目的。
+	var nodeLocalSnapshot map[string]string
+	if pending.PreserveNodeLocal {
+		nodeLocalSnapshot = snapshotNodeLocalSettings(dbPath)
+	}
+
 	// 2. 把暂存 db 复制到 <dbPath>.restore-tmp，再原子 rename 覆盖（同文件系统原子替换）。
 	tmpDB := dbPath + ".restore-tmp"
 	if err := copyRegularFile(stagingDB, tmpDB); err != nil {
@@ -153,6 +171,17 @@ func ApplyPendingRestore(dataDir, dbPath, blobDir string) (applied bool, outcome
 	// pre-restore 那份完整快照里搬运：它正是"被覆盖前的数据库"。
 	importsRestored := restoreImportHistory(dbPath, preRestoreDir)
 
+	// 4c. 搬迁模式下把目标机自己的节点本地设置写回新库。
+	//
+	// 与备份登记、导入记录同一类「整库替换的善后」：这几张表/这些键本来就不该
+	// 随快照一起回滚。写回放最后一步（替换已成功、库已是新内容），失败不阻断
+	// 恢复本体——最坏结果是目标机节点本地设置退回快照内容，与未开搬迁模式相同，
+	// 不会更糟。
+	nodeLocalPreserved := 0
+	if len(nodeLocalSnapshot) > 0 {
+		nodeLocalPreserved = reapplyNodeLocalSettings(dbPath, nodeLocalSnapshot)
+	}
+
 	// 5. 删除标记与暂存目录。
 	if err := os.Remove(pendingPath(dataDir)); err != nil {
 		return false, RestoreOutcome{}, fmt.Errorf("移除待生效标记：%w", err)
@@ -160,13 +189,14 @@ func ApplyPendingRestore(dataDir, dbPath, blobDir string) (applied bool, outcome
 	_ = os.RemoveAll(stagingDir(dataDir))
 
 	return true, RestoreOutcome{
-		PackageID:       pending.PackageID,
-		AssetCount:      pending.Counts.Assets,
-		BlobMerged:      pending.BlobMerged,
-		BlobSkipped:     pending.BlobSkipped,
-		PreRestoreDir:   preRestoreDir,
-		ReRegistered:    restored,
-		ImportsRestored: importsRestored,
+		PackageID:          pending.PackageID,
+		AssetCount:         pending.Counts.Assets,
+		BlobMerged:         pending.BlobMerged,
+		BlobSkipped:        pending.BlobSkipped,
+		PreRestoreDir:      preRestoreDir,
+		ReRegistered:       restored,
+		ImportsRestored:    importsRestored,
+		NodeLocalPreserved: nodeLocalPreserved,
 	}, nil
 }
 
@@ -448,4 +478,64 @@ func copyRegularFile(src, dst string) error {
 		return fmt.Errorf("复制文件 %s -> %s：%w", src, dst, err)
 	}
 	return nil
+}
+
+// snapshotNodeLocalSettings 读取当前数据库里全部节点本地设置键值。
+//
+// 读取口径是「表中实际存在的行」而不是 isNodeLocalSetting 的全量清单：
+// 目标机没配置过的键不需要保留（恢复后本来就没有），已配置的键才需要。
+// 库不存在或读不了（全新实例首次恢复）返回 nil——没有可保留的东西不算错误。
+func snapshotNodeLocalSettings(dbPath string) map[string]string {
+	if _, err := os.Stat(dbPath); err != nil {
+		return nil
+	}
+	db, err := persistence.Open(dbPath)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = db.Close() }()
+
+	rows, err := db.Query(`SELECT key, value FROM setting`)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := make(map[string]string)
+	for rows.Next() {
+		var k, v string
+		if scanErr := rows.Scan(&k, &v); scanErr != nil {
+			continue
+		}
+		if isNodeLocalSetting(k) {
+			out[k] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// reapplyNodeLocalSettings 把快照下来的节点本地键值写回替换后的新库，返回写回的键数。
+//
+// 用 INSERT OR REPLACE：快照里可能本来就带同键的行（来源机也配置过），
+// 这时目标机的取值必须赢——这正是搬迁模式的全部意义。
+// setting 表自最早迁移就存在，不存在「新库里还没有这张表」的情形。
+func reapplyNodeLocalSettings(dbPath string, snapshot map[string]string) int {
+	db, err := persistence.Open(dbPath)
+	if err != nil {
+		return 0
+	}
+	defer func() { _ = db.Close() }()
+
+	preserved := 0
+	for k, v := range snapshot {
+		if _, execErr := db.Exec(
+			`INSERT OR REPLACE INTO setting (key, value, updated_at) VALUES (?, ?, datetime('now'))`,
+			k, v); execErr == nil {
+			preserved++
+		}
+	}
+	return preserved
 }

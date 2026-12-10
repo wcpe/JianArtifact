@@ -5204,6 +5204,13 @@ export interface components {
             overwrite?: boolean;
             /** @description 暂存前逐 blob 比对内容摘要（耗时与包体积同阶）。 */
             deep?: boolean;
+            /**
+             * @description 跨机搬迁模式：为真时，替换数据库前快照目标机自己的节点本地设置
+             *     （mihomo 路径、磁盘策略、回源 Token 等），替换后写回新库，
+             *     使这些本机配置不随来源快照回滚。本机包恢复默认按同机灾难恢复处理（关），
+             *     显式置真可覆盖；传输类通道（URL 拉取 / 分片上传）省略时默认开。
+             */
+            preserveNodeLocal?: boolean;
         };
         /**
          * @description 发起一次恢复演练。请求体可整体省略，省略时按 **deep（深校验）** 执行：
@@ -5587,6 +5594,8 @@ export interface components {
             deep?: boolean;
             /** @description 可选：拉取完成后核对的归档摘要。 */
             expectedSha256?: string;
+            /** @description 跨机搬迁模式（语义同 RestoreFromLocalPackageRequest）。传输类通道省略时默认开。 */
+            preserveNodeLocal?: boolean;
         };
         /**
          * @description 出站代理协议类型（http=HTTP/HTTPS 代理，socks5=SOCKS5/SOCKS5H 代理，mihomo=托管 Mihomo 节点协议）

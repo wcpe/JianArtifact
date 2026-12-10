@@ -57,6 +57,15 @@ func (h *Handlers) GetBackupRestoreStatus(c *gin.Context) {
 	})
 }
 
+// preserveNodeLocalOrDefault 解析可空的跨机搬迁开关：省略时按通道默认，
+// 显式传值时以显式为准——「按场景分流」的分流键本来就该是显式选择优先。
+func preserveNodeLocalOrDefault(v *bool, channelDefault bool) bool {
+	if v == nil {
+		return channelDefault
+	}
+	return *v
+}
+
 // RestoreFromLocalPackage 用本机已有的备份包恢复本机数据（仅管理员）。
 //
 // 为什么需要这个端点：另外三条恢复通道（URL 拉取 / 分片上传 / CLI）都要求包来自**外部**，
@@ -100,6 +109,9 @@ func (h *Handlers) RestoreFromLocalPackage(c *gin.Context, id BackupIdParam) {
 		Operator:   principal.Username,
 		Overwrite:  req.Overwrite != nil && *req.Overwrite,
 		Deep:       req.Deep != nil && *req.Deep,
+		// 本机包恢复默认按同机灾难恢复处理：保真恢复本来就是目的。
+		// 跨机搬迁（包是从别机搬来的）由用户显式勾选 preserveNodeLocal。
+		PreserveNodeLocal: req.PreserveNodeLocal != nil && *req.PreserveNodeLocal,
 	})
 	if err != nil {
 		writeBackupImportErr(c, err)
@@ -132,6 +144,9 @@ func (h *Handlers) ImportBackupFromURL(c *gin.Context) {
 		Overwrite:      req.Overwrite != nil && *req.Overwrite,
 		Deep:           req.Deep != nil && *req.Deep,
 		ExpectedSHA256: derefString(req.ExpectedSha256),
+		// URL 拉取是典型跨机传输通道：默认保留目标机自己的节点本地设置，
+		// 显式传 false 可退回整库保真恢复（同机场景）。
+		PreserveNodeLocal: preserveNodeLocalOrDefault(req.PreserveNodeLocal, true),
 	})
 	if err != nil {
 		writeBackupImportErr(c, err)

@@ -1039,6 +1039,8 @@ export function importBackupFromURL(input: {
   overwrite?: boolean;
   deep?: boolean;
   expectedSha256?: string;
+  /** 跨机搬迁模式：省略时服务端按传输通道默认开；显式 false 退回整库保真恢复。 */
+  preserveNodeLocal?: boolean;
 }): Promise<BackupImport> {
   return request<BackupImport>("/backups/import", { method: "POST", body: input });
 }
@@ -1075,11 +1077,16 @@ export function getBackupRestoreStatus(): Promise<BackupRestoreStatus> {
  */
 export function restoreFromLocalPackage(
   packageId: string,
-  opts: { overwrite?: boolean; deep?: boolean } = {},
+  opts: { overwrite?: boolean; deep?: boolean; preserveNodeLocal?: boolean } = {},
 ): Promise<BackupImport> {
   return request<BackupImport>(`/backups/${encodeURIComponent(packageId)}/restore`, {
     method: "POST",
-    body: { overwrite: opts.overwrite, deep: opts.deep },
+    body: {
+      overwrite: opts.overwrite,
+      deep: opts.deep,
+      // 本机包恢复默认同机保真（服务端省略即关）；跨机搬迁由用户显式勾选。
+      preserveNodeLocal: opts.preserveNodeLocal,
+    },
   });
 }
 

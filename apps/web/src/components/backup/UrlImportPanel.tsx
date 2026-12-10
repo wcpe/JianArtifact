@@ -22,6 +22,9 @@ export function UrlImportPanel() {
   const [overwrite, setOverwrite] = useState(false);
   const [deep, setDeep] = useState(false);
   const [sha256, setSha256] = useState("");
+  // URL 拉取是典型跨机传输通道：搬迁模式默认开（与服务端通道默认一致），
+  // 目标机自己的节点本地设置不随来源快照回滚；同机保真恢复时手动关掉。
+  const [preserveNodeLocal, setPreserveNodeLocal] = useState(true);
 
   const onImport = async () => {
     const trimmed = url.trim();
@@ -37,6 +40,9 @@ export function UrlImportPanel() {
         overwrite: overwrite || undefined,
         deep: deep || undefined,
         expectedSha256: sha256.trim() || undefined,
+        // 与 overwrite/deep 不同：这个开关的双向语义都有意义（true=搬迁、false=保真），
+        // 必须显式传值，不能 omit——省略会让服务端按通道默认开，用户关掉的动作就丢了。
+        preserveNodeLocal,
       });
       notifySuccess(t("backups.importStarted"));
       setUrl("");
@@ -73,6 +79,13 @@ export function UrlImportPanel() {
         description={t("backups.importDeepHint")}
         checked={deep}
         onChange={(e) => setDeep(e.currentTarget.checked)}
+      />
+      <Switch
+        label={t("backups.importPreserveNodeLocal")}
+        description={t("backups.importPreserveNodeLocalHint")}
+        checked={preserveNodeLocal}
+        onChange={(e) => setPreserveNodeLocal(e.currentTarget.checked)}
+        data-testid="url-import-preserve-node-local"
       />
       <TextInput
         label={t("backups.importSha256")}

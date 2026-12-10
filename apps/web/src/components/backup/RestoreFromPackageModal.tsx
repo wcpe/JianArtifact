@@ -51,10 +51,12 @@ export function RestoreFromPackageModal({
 }: RestoreFromPackageModalProps) {
   const { t } = useTranslation();
   const [overwrite, setOverwrite] = useState(false);
+  const [preserveNodeLocal, setPreserveNodeLocal] = useState(false);
   const [starting, setStarting] = useState(false);
 
   const close = () => {
     setOverwrite(false);
+    setPreserveNodeLocal(false);
     onClose();
   };
 
@@ -62,7 +64,10 @@ export function RestoreFromPackageModal({
     if (!pkg) return;
     setStarting(true);
     try {
-      const accepted = await restoreFromLocalPackage(pkg.packageId, { overwrite });
+      const accepted = await restoreFromLocalPackage(pkg.packageId, {
+        overwrite,
+        preserveNodeLocal: preserveNodeLocal || undefined,
+      });
       notifySuccess(t("backups.restoreAccepted"));
       // 传回 importId 而不是让页面"刷新一下就好"：受理只是开始，校验与暂存还在跑，
       // 页面要据此打开进度弹窗（见 RestoreProgressModal 文件头）。
@@ -95,6 +100,17 @@ export function RestoreFromPackageModal({
           label={t("backups.restoreOverwriteLabel")}
           description={t("backups.restoreOverwriteHint")}
           data-testid="restore-overwrite"
+        />
+
+        {/* 跨机搬迁开关：本机包恢复默认是同机灾难恢复（保真是目的），默认关。
+            包从别机搬来时勾选——目标机自己的节点本地配置（mihomo 路径、磁盘策略、
+            回源凭据等）才不会被来源机的快照盖掉。 */}
+        <Checkbox
+          checked={preserveNodeLocal}
+          onChange={(e) => setPreserveNodeLocal(e.currentTarget.checked)}
+          label={t("backups.restorePreserveNodeLocalLabel")}
+          description={t("backups.restorePreserveNodeLocalHint")}
+          data-testid="restore-preserve-node-local"
         />
 
         {/* 冻结建议（问题 3）：**不强制**，只提示 + 给入口。

@@ -277,11 +277,14 @@ func backupDelete(svc *appServices, args []string) error {
 func backupImport(svc *appServices, cfg *config.Config, args []string) error {
 	src := positionalArg(args)
 	if src == "" {
-		return fmt.Errorf("用法：jianartifact backup import <归档路径> [--overwrite] [--deep] [--yes]")
+		return fmt.Errorf("用法：jianartifact backup import <归档路径> [--overwrite] [--deep] [--preserve-node-local] [--yes]")
 	}
 	overwrite := flagPresent(args, "--overwrite")
 	deep := flagPresent(args, "--deep")
 	yes := flagPresent(args, "--yes")
+	// CLI 导入默认按同机灾难恢复处理（保真恢复是目的）；跨机搬迁显式加
+	// --preserve-node-local，目标机自己的节点本地设置才不随来源快照回滚。
+	preserveNodeLocal := flagPresent(args, "--preserve-node-local")
 
 	restore := domain.NewRestoreService(svc.db, cfg.DataDir, cfg.DBPath, cfg.BlobDir)
 
@@ -305,8 +308,9 @@ func backupImport(svc *appServices, cfg *config.Config, args []string) error {
 		SourcePath: src,
 		Origin:     "cli",
 		Operator:   "cli",
-		Overwrite:  overwrite,
-		Deep:       deep,
+		Overwrite:         overwrite,
+		Deep:              deep,
+		PreserveNodeLocal: preserveNodeLocal,
 	})
 	if err != nil {
 		// 失败路径由 Stage 保证不留标记、不留暂存目录。

@@ -70,6 +70,14 @@ type RestoreRequest struct {
 	Overwrite bool
 	// Deep 在解包前逐 blob 比对内容摘要（耗时与包同阶）。
 	Deep bool
+	// PreserveNodeLocal 表示本次恢复是跨机搬迁：目标机保留自己的节点本地设置。
+	//
+	// 恢复是整库文件替换，不存在「跳过某些键」的过滤窗口——备份快照里的
+	// 节点本地键（mihomo 路径、本机磁盘策略、回源 Token 等）会原样盖到目标机上，
+	// 让目标机指向不存在的路径、或沿用来源机的磁盘与回源口径。开启后，
+	// 启动期替换数据库前会快照目标机自己的节点本地键值，替换后写回新库。
+	// 同机灾难恢复应当关闭（保真恢复才是目的），跨机传输/搬迁应当开启。
+	PreserveNodeLocal bool
 }
 
 // RestoreResult 是一次暂存导入的结果（尚未替换数据库）。
@@ -96,6 +104,9 @@ type PendingRestore struct {
 	BlobTotalBytes       int64          `json:"blobTotalBytes"`
 	BlobMerged           int            `json:"blobMerged"`
 	BlobSkipped          int            `json:"blobSkipped"`
+	// PreserveNodeLocal 随标记跨重启传递：真正执行替换的是启动期的
+	// ApplyPendingRestore，搬迁模式必须在标记里存活下来。
+	PreserveNodeLocal bool `json:"preserveNodeLocal,omitempty"`
 }
 
 // RestoreService 负责节点备份包的导入编排：校验 → 暂存 → 合并 blob → 写待生效标记。
@@ -336,6 +347,7 @@ func (s *RestoreService) Stage(ctx context.Context, req RestoreRequest) (Restore
 		BlobTotalBytes:       manifest.Blobs.TotalBytes,
 		BlobMerged:           merged,
 		BlobSkipped:          skipped,
+		PreserveNodeLocal:    req.PreserveNodeLocal,
 	}
 	if err := writePendingFile(s.dataDir, pending); err != nil {
 		_ = os.RemoveAll(s.stagingDir)

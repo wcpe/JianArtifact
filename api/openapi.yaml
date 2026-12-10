@@ -8922,6 +8922,13 @@ components:
         deep:
           type: boolean
           description: 暂存前逐 blob 比对内容摘要（耗时与包体积同阶）。
+        preserveNodeLocal:
+          type: boolean
+          description: |
+            跨机搬迁模式：为真时，替换数据库前快照目标机自己的节点本地设置
+            （mihomo 路径、磁盘策略、回源 Token 等），替换后写回新库，
+            使这些本机配置不随来源快照回滚。本机包恢复默认按同机灾难恢复处理（关），
+            显式置真可覆盖；传输类通道（URL 拉取 / 分片上传）省略时默认开。
     DrillBackupRequest:
       type: object
       additionalProperties: false
@@ -9219,6 +9226,7 @@ components:
         deep:
           type: boolean
           description: 逐 blob 比对内容摘要（耗时与包体积同阶）。
+
     BackupImportStatus:
       type: string
       enum: [queued, fetching, staging, pending_restart, done, failed]
@@ -9525,6 +9533,9 @@ components:
           type: string
           pattern: "^[0-9a-f]{64}$"
           description: 可选：拉取完成后核对的归档摘要。
+        preserveNodeLocal:
+          type: boolean
+          description: 跨机搬迁模式（语义同 RestoreFromLocalPackageRequest）。传输类通道省略时默认开。
     OutboundProxyKind:
       type: string
       enum: [http, socks5, mihomo]
