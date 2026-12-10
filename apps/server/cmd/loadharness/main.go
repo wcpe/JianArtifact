@@ -17,7 +17,7 @@
 //  1. dev-only 旁路三处：固定开发密钥（devJWTSecret）、upstream.NewTestClient 放行回环
 //     上游、进程内直接播种仓库 / ACL / 令牌 / 制品（不经管理 API）。
 //  2. 写路径钩子已按生产接线补齐：发布账号策略、仓库存储配额（含
-//     流内早拒计数）与审计（FR-38，普通审计 + 原子制品操作的同事务审计）。
+//     流内早拒计数）与审计（普通审计 + 原子制品操作的同事务审计）。
 //  3. 仍未装配的中间件（对数据面延迟的影响见括注）：
 //     - httpserver.WithManagementSecurityAudit（只作用于管理面端点）；
 //     - httpserver.WithAllowedHosts（主机名白名单）与 httpserver.WithOriginTokenGuard（回源令牌
@@ -220,7 +220,7 @@ func run() error {
 	// 管理面接线与生产同一个出口（api.Handlers），但**只装配压测用得到的依赖**：
 	// Metrics 已接，故 /healthz、/readyz、/metrics 与协议路由可用；契约里的其余管理端点
 	// 虽然同样注册了路由，但依赖为 nil，被调用时不可用（可能返回 500），压测不涉及它们。
-	// AuditLogs 单独装配：协议写路径的审计（FR-38）要写进真实的审计表。
+	// AuditLogs 单独装配：协议写路径的审计要写进真实的审计表。
 	apiHandlers := api.NewHandlers(api.Deps{
 		Version:   harnessVersion,
 		Checks:    []func() error{db.Ping},
@@ -229,7 +229,7 @@ func run() error {
 	})
 
 	// 生产写路径钩子（与 cmd/jianartifact 同一批导出构造器）：发布账号策略、
-	// 仓库存储配额（FR-41：提交点权威复检 + 早拒计数）与审计（FR-38）。
+	// 仓库存储配额（提交点权威复检 + 早拒计数）与审计。
 	// 三项都必须装配：缺失时 hosted-mixed 的写延迟会系统性偏乐观——生产每次 PUT 都要多一次
 	// 发布策略判定、一次配额预检（提交点再复检）与一次审计写入。
 	publishPolicySvc := domain.NewPublishPolicyService(publishPolicyRepo, repoRepo, assetRepo)
