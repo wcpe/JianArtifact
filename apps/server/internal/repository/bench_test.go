@@ -9,7 +9,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
-// 本文件是核心路径基准（FR-149）的 SQLite 元数据部分：`repository` 表与 `asset` 表的写入与按路径读取。
+// 本文件是核心路径基准的 SQLite 元数据部分：`repository` 表与 `asset` 表的写入与按路径读取。
 //
 // 测量纪律：建库（Open + Migrate）与播种一律在 b.ResetTimer() 之前完成，计时区间内只有被测量的那一次读写。
 // 写入类基准每轮用**新主键/新路径**，否则会退化成「更新同一行」而非插入。

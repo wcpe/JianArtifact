@@ -19,7 +19,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/upstream"
 )
 
-// 本文件是核心路径基准（FR-149）：制品解析（缓存命中 / 冷回源 / 同键并发首拉）与鉴权判定。
+// 本文件是核心路径基准：制品解析（缓存命中 / 冷回源 / 同键并发首拉）与鉴权判定。
 //
 // 测量纪律：建库、建仓、注入 ACL、播种、冷回源预热等准备段一律在 b.ResetTimer() 之前完成；
 // 需要重复的准备放在 b.StopTimer() / b.StartTimer() 之间；读路径必须完整消费内容再结束计时，
