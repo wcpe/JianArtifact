@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-11-29T18:46:25.789Z",
+  "generatedAt": "2026-12-10T19:26:40.405Z",
   "go": [
     {
       "name": "github.com/apapsch/go-jsonmerge/v2",
@@ -598,6 +598,12 @@
       "author": "Sindre Sorhus"
     },
     {
+      "name": "camelcase",
+      "version": "5.3.1",
+      "license": "MIT",
+      "author": "Sindre Sorhus"
+    },
+    {
       "name": "cli-width",
       "version": "4.1.0",
       "license": "ISC",
@@ -605,7 +611,7 @@
     },
     {
       "name": "cliui",
-      "version": "8.0.1",
+      "version": "6.0.0, 8.0.1",
       "license": "ISC",
       "author": "Ben Coe"
     },
@@ -712,6 +718,12 @@
       "author": "iamkun"
     },
     {
+      "name": "decamelize",
+      "version": "1.2.0",
+      "license": "MIT",
+      "author": "Sindre Sorhus"
+    },
+    {
       "name": "decimal.js-light",
       "version": "2.5.1",
       "license": "MIT",
@@ -722,6 +734,12 @@
       "version": "1.1.0",
       "license": "MIT",
       "author": "Ilya Kantor"
+    },
+    {
+      "name": "dijkstrajs",
+      "version": "1.0.3",
+      "license": "MIT",
+      "author": "—"
     },
     {
       "name": "dom-helpers",
@@ -782,6 +800,12 @@
       "version": "0.2.2",
       "license": "MIT",
       "author": "James Garbutt"
+    },
+    {
+      "name": "find-up",
+      "version": "4.1.0",
+      "license": "MIT",
+      "author": "Sindre Sorhus"
     },
     {
       "name": "get-caller-file",
@@ -862,6 +886,12 @@
       "author": "Luke Edwards"
     },
     {
+      "name": "locate-path",
+      "version": "5.0.0",
+      "license": "MIT",
+      "author": "Sindre Sorhus"
+    },
+    {
       "name": "loose-envify",
       "version": "1.4.0",
       "license": "MIT",
@@ -892,6 +922,30 @@
       "author": "Artem Zakharchenko"
     },
     {
+      "name": "p-limit",
+      "version": "2.3.0",
+      "license": "MIT",
+      "author": "Sindre Sorhus"
+    },
+    {
+      "name": "p-locate",
+      "version": "4.1.0",
+      "license": "MIT",
+      "author": "Sindre Sorhus"
+    },
+    {
+      "name": "p-try",
+      "version": "2.2.0",
+      "license": "MIT",
+      "author": "Sindre Sorhus"
+    },
+    {
+      "name": "path-exists",
+      "version": "4.0.0",
+      "license": "MIT",
+      "author": "Sindre Sorhus"
+    },
+    {
       "name": "path-to-regexp",
       "version": "6.3.0",
       "license": "MIT",
@@ -904,10 +958,22 @@
       "author": "Alexey Raspopov"
     },
     {
+      "name": "pngjs",
+      "version": "5.0.0",
+      "license": "MIT",
+      "author": "—"
+    },
+    {
       "name": "prop-types",
       "version": "15.8.1",
       "license": "MIT",
       "author": "—"
+    },
+    {
+      "name": "qrcode",
+      "version": "1.5.4",
+      "license": "MIT",
+      "author": "Ryan Day"
     },
     {
       "name": "react",
@@ -1012,6 +1078,12 @@
       "author": "Vsevolod Strukchinsky"
     },
     {
+      "name": "require-main-filename",
+      "version": "2.0.0",
+      "license": "ISC",
+      "author": "Ben Coe"
+    },
+    {
       "name": "reselect",
       "version": "5.2.0",
       "license": "MIT",
@@ -1028,6 +1100,12 @@
       "version": "0.28.0",
       "license": "MIT",
       "author": "—"
+    },
+    {
+      "name": "set-blocking",
+      "version": "2.0.0",
+      "license": "ISC",
+      "author": "Ben Coe"
     },
     {
       "name": "set-cookie-parser",
@@ -1156,14 +1234,20 @@
       "author": "Formidable"
     },
     {
+      "name": "which-module",
+      "version": "2.0.1",
+      "license": "ISC",
+      "author": "nexdrew"
+    },
+    {
       "name": "wrap-ansi",
-      "version": "7.0.0",
+      "version": "6.2.0, 7.0.0",
       "license": "MIT",
       "author": "Sindre Sorhus"
     },
     {
       "name": "y18n",
-      "version": "5.0.8",
+      "version": "4.0.3, 5.0.8",
       "license": "ISC",
       "author": "Ben Coe"
     },
@@ -1175,13 +1259,13 @@
     },
     {
       "name": "yargs",
-      "version": "17.7.3",
+      "version": "15.4.1, 17.7.3",
       "license": "MIT",
       "author": "—"
     },
     {
       "name": "yargs-parser",
-      "version": "21.1.1",
+      "version": "18.1.3, 21.1.1",
       "license": "ISC",
       "author": "Ben Coe"
     }
