@@ -258,7 +258,7 @@ func run() error {
 		httpserver.WithReadinessCheck(db.Ping),
 		httpserver.WithHandlers(apiHandlers),
 		httpserver.WithMiddleware(api.MiddlewareFunc(authenticator.Optional())),
-		// FR-39 补强：延迟直方图与在途并发由既有协议中间件成对维护，
+		// 延迟直方图与在途并发由既有协议中间件成对维护，
 		// *metrics.Registry 结构化满足 httpserver.ProtocolObserver，与 main.go 同一接线方式。
 		httpserver.WithProtocolObserver(metricsReg),
 		httpserver.WithProtocolMetric(func(c *gin.Context) {
