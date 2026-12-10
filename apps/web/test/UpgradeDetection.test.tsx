@@ -10,10 +10,7 @@ import { describe, expect, it } from "vitest";
 import { server } from "@jianartifact/devmock/node";
 
 import { useAuth } from "../src/auth/AuthContext";
-import {
-  LAST_SEEN_VERSION_KEY,
-  UPGRADE_PENDING_KEY,
-} from "../src/components/upgrade/store";
+import { LAST_SEEN_VERSION_KEY, UPGRADE_PENDING_KEY } from "../src/components/upgrade/store";
 import { renderWithProviders } from "./harness";
 
 // 模拟升级而来的实例：upgraded=true 时无本地基线也会写入 pending。
