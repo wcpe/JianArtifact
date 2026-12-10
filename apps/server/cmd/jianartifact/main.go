@@ -303,7 +303,7 @@ func newApplicationHandler(cfg *config.Config, svc *appServices, assets fs.FS) h
 			}
 			authenticator.Optional()(c)
 		}),
-		// FR-39 补强：在既有协议中间件内成对维护在途并发，并记录端到端延迟观察值
+		// 在既有协议中间件内成对维护在途并发，并记录端到端延迟观察值
 		// （*metrics.Registry 结构化满足 httpserver.ProtocolObserver，无需适配器）。
 		httpserver.WithProtocolObserver(svc.metricsReg),
 		httpserver.WithProtocolMetric(func(c *gin.Context) {

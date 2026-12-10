@@ -104,7 +104,7 @@ func DurationMs(c *gin.Context) int64 {
 
 // Elapsed 返回请求处理耗时（time.Duration 精度）；未记录开始时间时返回 0。
 // 口径与 DurationMs 相同（自全局中间件链入口起算），供需要亚毫秒精度的调用方
-// 使用——延迟直方图的桶边界最细到 5ms，毫秒取整会丢失分布形状（FR-39 补强）。
+// 使用——延迟直方图的桶边界最细到 5ms，毫秒取整会丢失分布形状。
 func Elapsed(c *gin.Context) time.Duration {
 	return elapsed(c, StartKey)
 }

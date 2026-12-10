@@ -81,7 +81,7 @@ type Server struct {
 	sourcePolicy            auditctx.Policy
 	ingressGate             *IngressGate
 	protocolMetric          func(*gin.Context)
-	protocolObserver        ProtocolObserver // FR-39 补强：延迟观察与在途并发（nil 表示不采集）
+	protocolObserver        ProtocolObserver // 延迟观察与在途并发采集（nil 表示不采集）
 	allowedHosts            func() []string  // 允许访问的域名白名单（nil 表示不启用限制）
 	originToken             originTokenGuard // 回源 Token 校验配置读取器（nil 表示不启用）
 }
@@ -143,7 +143,7 @@ func WithProtocolMetric(metric func(*gin.Context)) Option {
 	return func(s *Server) { s.protocolMetric = metric }
 }
 
-// ProtocolObserver 接收制品协议请求的延迟观察值与在途并发增减（FR-39 补强）。
+// ProtocolObserver 接收制品协议请求的延迟观察值与在途并发增减。
 // 由装配层注入 *metrics.Registry（结构化满足，无需适配器）；nil 表示不采集。
 type ProtocolObserver interface {
 	// ProtocolInFlightStart 在协议请求进入处理链前调用。
@@ -155,7 +155,7 @@ type ProtocolObserver interface {
 	ObserveProtocolDuration(method string, status int, elapsed time.Duration)
 }
 
-// WithProtocolObserver 注入协议请求延迟与在途并发观察器（FR-39 补强）；nil 表示不采集。
+// WithProtocolObserver 注入协议请求延迟与在途并发观察器；nil 表示不采集。
 func WithProtocolObserver(observer ProtocolObserver) Option {
 	return func(s *Server) { s.protocolObserver = observer }
 }

@@ -43,9 +43,9 @@ const (
 	runtimeHeapBytes  = metricPrefix + "runtime_heap_bytes"
 	runtimeGCTotal    = metricPrefix + "runtime_gc_total"
 
-	// protocolDurationMetric 是协议请求端到端耗时直方图（FR-39 补强，0.12.0）。
+	// protocolDurationMetric 是协议请求端到端耗时直方图。
 	protocolDurationMetric = metricPrefix + "protocol_request_duration_seconds"
-	// protocolInFlightMetric 是当前在处理的协议请求数（FR-39 补强，0.12.0）。
+	// protocolInFlightMetric 是当前在处理的协议请求数。
 	protocolInFlightMetric = metricPrefix + "protocol_requests_in_flight"
 )
 
@@ -200,7 +200,7 @@ type Registry struct {
 	blockEvents map[string]uint64
 	// resolveFailures 是解析失败结论计数，按闭集结论分区（confirmed / uncertain）。
 	resolveFailures map[string]uint64
-	// inFlight 是当前正在处理的协议请求数（FR-39 补强）：由中间件成对增减，
+	// inFlight 是当前正在处理的协议请求数：由中间件成对增减，
 	// 用原子操作读写，不与上面的互斥锁同锁（仪表是瞬时值，无需与计数一致）。
 	inFlight atomic.Int64
 }
@@ -228,7 +228,7 @@ func (r *Registry) ProtocolRequest(method string, status int, cacheResult string
 	r.mu.Unlock()
 }
 
-// ObserveProtocolDuration 记录一次协议请求的端到端耗时观察值（FR-39 补强）；标签值在内部归一化。
+// ObserveProtocolDuration 记录一次协议请求的端到端耗时观察值；标签值在内部归一化。
 // 口径由调用方保证：自请求进入全局中间件链起算，到响应写出完成，含大文件流式下载
 // （见 docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md §2）。
 func (r *Registry) ObserveProtocolDuration(method string, status int, elapsed time.Duration) {
@@ -620,7 +620,7 @@ func (e *Exposition) protocolFamily() family {
 	return f
 }
 
-// protocolDurationFamily 渲染协议请求端到端耗时直方图（FR-39 补强）；进程存在即视为可用，
+// protocolDurationFamily 渲染协议请求端到端耗时直方图；进程存在即视为可用，
 // 首抓无样本时仍输出 HELP / TYPE。桶按上界升序、+Inf 居末，随后紧跟 _sum 与 _count。
 func (e *Exposition) protocolDurationFamily() family {
 	f := family{
@@ -678,7 +678,7 @@ func (e *Exposition) protocolDurationFamily() family {
 	return f
 }
 
-// protocolInFlightFamily 渲染当前正在处理的协议请求数（FR-39 补强）；进程存在即视为可用。
+// protocolInFlightFamily 渲染当前正在处理的协议请求数；进程存在即视为可用。
 // 无标签：路径 / 仓库名 / 用户等无界值一律不做标签（ARCHITECTURE.md 标签基数约定）。
 func (e *Exposition) protocolInFlightFamily() family {
 	return family{
