@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# JianArtifact 真实服务 HTTP 压测一键复跑（FR-150，k6）——Linux / macOS 版（Git Bash 亦可）。
+# JianArtifact 真实服务 HTTP 压测一键复跑（k6）——Linux / macOS 版（Git Bash 亦可）。
 #
 # 与 scripts/load/run.ps1 同流程、报告字段名与语义等价，但实现不同源；已知差异记录在脚本尾部
 # 与 docs/OPERATIONS.md §8.3（Windows 下请优先用 .ps1）：
@@ -1039,9 +1039,9 @@ generated_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # 装置装配差异随报告一起走：这份数字「代表什么」不能只留在脚本注释里（C5）。
   # 与 apps/server/cmd/loadharness/main.go 的包注释、docs/OPERATIONS.md §8.4 同源维护。
   printf '  "assemblyNotes": [\n'
-  printf '    "写路径钩子已按生产接齐：发布账号策略（FR-109）、仓库存储配额（FR-41，含提交点复检与早拒计数）、审计（FR-38，含同事务操作审计）",\n'
-  printf '    "未装配：写入冻结（FR-135，未冻结时是空操作）、管理面安全审计、主机名白名单、回源令牌（FR-130）、blob 可写就绪自检",\n'
-  printf '    "未装配仪表盘 RecordProtocol 与 FR-142 下载计量 RecordDownload：二者是内存累计 + 定时落库（非同步写库），对延迟影响很小，但生产每次协议请求会多一次互斥锁 + 计数，故本报告延迟略偏乐观",\n'
+  printf '    "写路径钩子已按生产接齐：发布账号策略、仓库存储配额（含提交点复检与早拒计数）、审计",\n'
+  printf '    "未装配：写入冻结（未冻结时是空操作）、管理面安全审计、主机名白名单、回源令牌、blob 可写就绪自检",\n'
+  printf '    "未装配仪表盘 RecordProtocol 与下载计量 RecordDownload：二者是内存累计 + 定时落库（非同步写库），对延迟影响很小，但生产每次协议请求会多一次互斥锁 + 计数，故本报告延迟略偏乐观",\n'
   printf '    "协议路由只挂 Raw（含 Maven 包装）到 /repository 前缀，未挂 npm / OCI / cargo / pypi / goproxy / nuget",\n'
   printf '    "harness 为 dev-only 进程内装配，数据面走真实 SQLite 与 blob，但仓库 / ACL / 令牌由进程内直接播种"\n'
   printf '  ],\n'

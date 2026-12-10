@@ -1,4 +1,4 @@
-// Package main 实现 JianArtifact 的本地 HTTP 压测 harness（FR-150，dev-only）。
+// Package main 实现 JianArtifact 的本地 HTTP 压测 harness（dev-only）。
 //
 // 用途：在**单个进程内**装配完整协议栈（真实 SQLite + blob 存储 + 领域服务 + 鉴权 +
 // Raw 协议路由），注入测试专用的放行回环上游客户端与进程内桩上游，供 k6 对真实 HTTP
@@ -16,18 +16,18 @@
 //
 //  1. dev-only 旁路三处：固定开发密钥（devJWTSecret）、upstream.NewTestClient 放行回环
 //     上游、进程内直接播种仓库 / ACL / 令牌 / 制品（不经管理 API）。
-//  2. 写路径钩子已按生产接线补齐：发布账号策略（FR-109）、仓库存储配额（FR-41，含
+//  2. 写路径钩子已按生产接线补齐：发布账号策略、仓库存储配额（含
 //     流内早拒计数）与审计（FR-38，普通审计 + 原子制品操作的同事务审计）。
 //  3. 仍未装配的中间件（对数据面延迟的影响见括注）：
 //     - httpserver.WithManagementSecurityAudit（只作用于管理面端点）；
-//     - httpserver.WithAllowedHosts（主机名白名单）与 httpserver.WithOriginTokenGuard（FR-130
+//     - httpserver.WithAllowedHosts（主机名白名单）与 httpserver.WithOriginTokenGuard（回源令牌
 //     回源令牌）：两者一旦配置就同样校验协议请求，harness 一律按「未配置」运行（等价于
 //     白名单为空、回源令牌未启用），因此不引入这两道校验的开销；
 //     - blobWritableCheck 就绪自检（harness 只查 SQLite 可写）。
-//  4. 未装配的计量与统计钩子：生产的协议钩子还会调用仪表盘 RecordProtocol 与 FR-142 下载
+//  4. 未装配的计量与统计钩子：生产的协议钩子还会调用仪表盘 RecordProtocol 与下载
 //     计量 RecordDownload；两者都是**进程内累计 + 定时落库**（不是同步写库），因此对延迟
 //     数字影响很小，但生产每次协议请求会多一次互斥锁 + 计数，报告的延迟因此仍略偏乐观。
-//  5. 写入冻结窗口未装配（httpserver.WithWriteFreeze，FR-135）：未冻结时是空操作，故对
+//  5. 写入冻结窗口未装配（httpserver.WithWriteFreeze）：未冻结时是空操作，故对
 //     数字无影响，但 harness 无法复现「冻结窗口内拒绝写入」的行为。
 //  6. 格式路由只挂 Raw（含 Maven 包装）到 /repository 前缀；未挂 npm / OCI / cargo / pypi /
 //     goproxy / nuget 的专属路由，也未使用 formats.AllPrefixes()。
@@ -169,7 +169,7 @@ func run() error {
 	repoRepo := repository.NewRepoRepo(db)
 	aclRepo := repository.NewAclRepo(db)
 	assetRepo := repository.NewAssetRepo(db)
-	// 发布策略与审计存储：写路径钩子（FR-109 / FR-38）的取数与落库目标，与生产同表。
+	// 发布策略与审计存储：写路径钩子的取数与落库目标，与生产同表。
 	publishPolicyRepo := repository.NewPublishPolicyRepo(db)
 	auditLogRepo := repository.NewAuditLogRepo(db)
 	settingSvc := domain.NewSettingService(repository.NewSettingRepo(db))
@@ -228,7 +228,7 @@ func run() error {
 		AuditLogs: auditLogRepo,
 	})
 
-	// 生产写路径钩子（与 cmd/jianartifact 同一批导出构造器）：发布账号策略（FR-109）、
+	// 生产写路径钩子（与 cmd/jianartifact 同一批导出构造器）：发布账号策略、
 	// 仓库存储配额（FR-41：提交点权威复检 + 早拒计数）与审计（FR-38）。
 	// 三项都必须装配：缺失时 hosted-mixed 的写延迟会系统性偏乐观——生产每次 PUT 都要多一次
 	// 发布策略判定、一次配额预检（提交点再复检）与一次审计写入。

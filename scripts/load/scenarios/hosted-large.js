@@ -1,4 +1,4 @@
-// 场景②：hosted 大文件流式上传 / 下载（FR-150）。
+// 场景②：hosted 大文件流式上传 / 下载。
 //
 // 负载形态：固定并发（constant-vus）闭环，每迭代交替一次大文件上传与一次大文件下载，
 // 两端都消费完整正文（下载用 responseType: "binary" 并按 byteLength 记录字节数）。

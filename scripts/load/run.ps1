@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 <#
 .SYNOPSIS
-  JianArtifact 真实服务 HTTP 压测一键复跑（FR-150，k6）。
+  JianArtifact 真实服务 HTTP 压测一键复跑（k6）。
 
 .DESCRIPTION
   一条命令完成：构建 dev-only 压测 harness → 启动并等待就绪 → 跑 k6 场景 →
@@ -862,9 +862,9 @@ try {
     # 装置装配差异随报告一起走：这份数字「代表什么」不能只留在脚本注释里（C5）。
     # 与 apps/server/cmd/loadharness/main.go 的包注释、docs/OPERATIONS.md §8.4 同源维护。
     assemblyNotes    = @(
-      "写路径钩子已按生产接齐：发布账号策略（FR-109）、仓库存储配额（FR-41，含提交点复检与早拒计数）、审计（FR-38，含同事务操作审计）",
-      "未装配：写入冻结（FR-135，未冻结时是空操作）、管理面安全审计、主机名白名单、回源令牌（FR-130）、blob 可写就绪自检",
-      "未装配仪表盘 RecordProtocol 与 FR-142 下载计量 RecordDownload：二者是内存累计 + 定时落库（非同步写库），对延迟影响很小，但生产每次协议请求会多一次互斥锁 + 计数，故本报告延迟略偏乐观",
+      "写路径钩子已按生产接齐：发布账号策略、仓库存储配额（含提交点复检与早拒计数）、审计",
+      "未装配：写入冻结（未冻结时是空操作）、管理面安全审计、主机名白名单、回源令牌、blob 可写就绪自检",
+      "未装配仪表盘 RecordProtocol 与下载计量 RecordDownload：二者是内存累计 + 定时落库（非同步写库），对延迟影响很小，但生产每次协议请求会多一次互斥锁 + 计数，故本报告延迟略偏乐观",
       "协议路由只挂 Raw（含 Maven 包装）到 /repository 前缀，未挂 npm / OCI / cargo / pypi / goproxy / nuget",
       "harness 为 dev-only 进程内装配，数据面走真实 SQLite 与 blob，但仓库 / ACL / 令牌由进程内直接播种"
     )
