@@ -23,35 +23,36 @@ permissions:
 env:
   REGISTRY: ghcr.io
 
+# 质量门与 ci.yml 同一套分片：原先单 job 串行跑全量（前端 + lint + 漏洞扫描 + 四个 -race
+# 测试分片）实测已逼近 30 分钟 job 超时上限，runner 性能一波动就被超时强杀（2026-12-10
+# 五次 main 推送中三次 cancelled），dev-preview 因此停更。拆成并行 job 后墙上时间由最慢的
+# repository 分片（~8 分钟）决定，不再摇骰子。门禁强度不变：go-static 分片本身含漏洞扫描，
+# 测试分片与 ci.yml 同矩阵。
 jobs:
-  quality:
-    name: 质量门
+  fr-numbers:
+    name: 规范门禁
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
+      - name: 需求编号不得进入代码
+        run: bash scripts/check-fr-numbers.sh
 
+  frontend:
+    name: 前端质量门
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
-
       - name: 安装 Node.js
         uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: pnpm
-
-      - name: 安装 Go
-        uses: actions/setup-go@v7
-        with:
-          go-version: "1.26.11"
-          cache-dependency-path: apps/server/go.sum
-
-      - name: 安装 Go 质量工具
-        run: |
-          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-
       # 慢用例观测的历史采样（scripts/watch-slow-tests.mjs 用它算跨运行 P95）。
       # actions/cache 的 key 不可变：restore 用稳定前缀 + restore-keys 回落读最近一次；
       # save 的 key 带 run_id 才能每次写入新条目（否则首次之后全部静默命中、不再更新）。
@@ -66,10 +67,12 @@ jobs:
           key: slow-history-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             slow-history-
-
-      - name: 运行统一质量门
+      - name: 前端质量门
+        env:
+          JIAN_GATE_SCOPE: frontend
         run: bash scripts/check.sh
-
+      - name: 慢用例观测（仅告警、不阻断）
+        run: node scripts/watch-slow-tests.mjs
       # 必须用 cache/save 子 action：组合式 actions/cache 的保存半程受 post-if: success() 门控，
       # 写在步骤上的 if: always() 只对 restore 半程生效，质量门失败时历史不会被保存。
       - name: 保存慢用例历史
@@ -79,10 +82,108 @@ jobs:
           path: .tmp/slow-history.json
           key: slow-history-${{ github.run_id }}-${{ github.run_attempt }}
 
+  build-dist:
+    name: 构建前端产物
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v6
+      - name: 安装 Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: 构建并同步到后端 embed 目录
+        env:
+          JIAN_GATE_SCOPE: build-dist
+        run: bash scripts/check.sh
+      - name: 上传 embed 产物
+        uses: actions/upload-artifact@v5
+        with:
+          name: web-dist
+          path: apps/server/web/dist
+          retention-days: 1
+          if-no-files-found: error
+
+  go-static:
+    name: 后端静态检查
+    needs: build-dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/server/go.mod
+          cache-dependency-path: apps/server/go.sum
+      # 质量工具缓存：key 里钉死版本，因此只有当工具版本变化时才会失效重装。
+      # key 必须带上 Go 版本：govulncheck 用**构建它时的工具链**判定标准库漏洞版本，
+      # 若沿用旧工具链编译好的二进制，升级 toolchain 后仍会按旧版本报告标准库漏洞（实测踩过）。
+      - name: 缓存 Go 质量工具
+        uses: actions/cache@v6
+        with:
+          path: ~/go/bin
+          key: go-tools-${{ runner.os }}-go1.26.11-golangci-lint-v1.64.8-govulncheck-v1.8.0
+      - name: 安装 Go 质量工具
+        run: |
+          command -v golangci-lint >/dev/null || go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
+          command -v govulncheck >/dev/null || go install golang.org/x/vuln/cmd/govulncheck@v1.8.0
+      - name: 下载 embed 产物
+        uses: actions/download-artifact@v5
+        with:
+          name: web-dist
+          path: apps/server/web/dist
+      - name: 后端静态检查
+        env:
+          JIAN_GATE_SCOPE: go-static
+        run: bash scripts/check.sh
+
+  # 四个测试分片由矩阵生成：shard 数必须与 scripts/check.sh 的 GO_TEST_SHARD_COUNT 一致，
+  # 目前 4 片（api / repository / domain / 其余），最慢分片决定后端测试墙上时间。
+  go-test:
+    name: 后端测试（${{ matrix.shard }}）
+    needs: build-dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+      - name: 安装 Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/server/go.mod
+          cache-dependency-path: apps/server/go.sum
+      - name: 下载 embed 产物
+        uses: actions/download-artifact@v5
+        with:
+          name: web-dist
+          path: apps/server/web/dist
+      - name: 后端测试（${{ matrix.shard }}）
+        env:
+          JIAN_GATE_SCOPE: go-test-${{ matrix.shard }}
+        run: bash scripts/check.sh
+      - name: 上传覆盖率
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: go-coverage-${{ matrix.shard }}
+          path: .tmp/go-coverage-${{ matrix.shard }}.out
+          retention-days: 1
+          if-no-files-found: ignore
+
   resolve-meta:
     name: 解析版本元数据
     runs-on: ubuntu-latest
-    needs: quality
+    needs: [fr-numbers, frontend, build-dist, go-static, go-test]
     outputs:
       is_preview: ${{ steps.meta.outputs.is_preview }}
       version: ${{ steps.meta.outputs.version }}
