@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -195,6 +196,60 @@ func TestMihomoManagerBackoffPreventsCrashLoop(t *testing.T) {
 	if err := mgr.checkBackoff(1); err != nil {
 		t.Fatalf("清除退避后应可重试，得 %v", err)
 	}
+}
+
+// TestStopAllInstancesStopsRunningButKeepsBackoff 钉住路径变更的实例收敛语义。
+//
+// 设置里换 mihomo 路径的语义是「下一次拉起按新路径」——在跑实例不退出就永远
+// 没有下一次拉起，于是路径修改静默不生效（审查回归）。StopAllInstances 必须把
+// 在跑实例全部停掉，同时**保留退避计数**：路径错误导致的连续失败不该被
+// 「换了个路径」这个动作洗白，冷却还要继续保护回源链路。
+func TestStopAllInstancesStopsRunningButKeepsBackoff(t *testing.T) {
+	mgr := NewMihomoManager("", t.TempDir())
+
+	cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcessStaysAlive", "--")
+	cmd.Env = append(os.Environ(), "GO_WANT_MIHOMO_TEST_HELPER=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("启动陪跑进程：%v", err)
+	}
+	inst := &managedMihomo{
+		cmd:     cmd,
+		done:    make(chan struct{}),
+		workDir: t.TempDir(),
+	}
+	go func() {
+		_ = cmd.Wait()
+		close(inst.done)
+	}()
+	mgr.instances[7] = inst
+	mgr.recordStartupFailure(7)
+
+	mgr.StopAllInstances()
+
+	mgr.mu.Lock()
+	remaining := len(mgr.instances)
+	backoffKept := mgr.backoff[7] != nil
+	mgr.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("StopAllInstances 后不应残留实例，实际 %d 个", remaining)
+	}
+	if !backoffKept {
+		t.Fatalf("退避计数应保留（路径错误导致的连续失败不该被换路径洗白）")
+	}
+	select {
+	case <-inst.done:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("陪跑进程应被终止")
+	}
+}
+
+// TestHelperProcessStaysAlive 不是测试：是给 StopAllInstances 测试当「在跑实例」
+// 的陪跑进程，收到环境变量标记后阻塞直至被杀。
+func TestHelperProcessStaysAlive(t *testing.T) {
+	if os.Getenv("GO_WANT_MIHOMO_TEST_HELPER") != "1" {
+		return
+	}
+	select {}
 }
 
 // TestMihomoManagerStartSemRespectsContext 验证等启动锁可被 ctx 取消。
@@ -402,5 +457,46 @@ func TestMihomoManagerCapabilitiesReportsUnavailableForBrokenBinary(t *testing.T
 	caps := mgr.Capabilities(context.Background())
 	if caps.Available {
 		t.Fatal("不可执行的二进制不应报 Available=true")
+	}
+}
+
+// TestMihomoManagerInvalidateCapabilitiesPicksUpNewProvider 钉住「设置里改了路径，
+// 下一次能力探测立即反映新值」这条语义。
+//
+// 回归背景：路径读取器本身是动态的，但 Capabilities 有 30s TTL 缓存。
+// 保存设置时若不显式失效，界面在这段时间里仍显示旧路径的探测结果，
+// 运维会以为保存没生效（真机验证时就复现了这个现象）。
+func TestMihomoManagerInvalidateCapabilitiesPicksUpNewProvider(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("用 shell 脚本模拟二进制，仅适用于类 Unix")
+	}
+	dir := t.TempDir()
+	good := filepath.Join(dir, "mihomo")
+	// 一个能成功执行并打印版本的脚本：只需通过 -v 探测。
+	if err := os.WriteFile(good, []byte("#!/bin/sh\necho 'Mihomo Meta v9.9.9 test'\n"), 0o700); err != nil {
+		t.Fatalf("准备假二进制失败：%v", err)
+	}
+
+	mgr := NewMihomoManager("", dir)
+	var current string
+	mgr.SetBinProvider(func() string { return current })
+
+	// 先探测一次：此时 provider 返回空，且 configuredBin 也为空，应不可用。
+	if caps := mgr.Capabilities(context.Background()); caps.Available {
+		t.Fatal("尚未配置路径时不应可用")
+	}
+
+	// 改成可用路径：不失效的话缓存仍返回上一次的不可用结果。
+	current = good
+	mgr.InvalidateCapabilities()
+	caps := mgr.Capabilities(context.Background())
+	if !caps.Available {
+		t.Fatal("失效缓存后应按新 provider 路径探测到可用")
+	}
+	if caps.BinaryPath != good {
+		t.Fatalf("应报告新路径 %q，实际 %q", good, caps.BinaryPath)
+	}
+	if !strings.Contains(caps.Version, "v9.9.9") {
+		t.Fatalf("应解析出版本号，实际 %q", caps.Version)
 	}
 }

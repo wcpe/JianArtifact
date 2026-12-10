@@ -39,6 +39,12 @@ func (s *appServices) shutdownApplicationWithin(grace time.Duration, stopAudit, 
 	if s.outboundProxySvc != nil {
 		s.outboundProxySvc.Close()
 	}
+	// 流量采样器必须在 db.Close() 之前停：它在 parent.Done() 时会做最后一次刷盘，
+	// 与 db.Close() 并发就会丢掉内存里最后一个桶（最后 ≤15 秒流量）并打一条
+	// 误导性的「落盘失败」。Stop 幂等，且会一直等到收尾完成。
+	if s.mihomoTrafficSampler != nil {
+		s.mihomoTrafficSampler.Stop()
+	}
 	return errors.Join(ingressErr, auditErr, s.db.Close())
 }
 

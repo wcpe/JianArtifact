@@ -369,6 +369,11 @@ func newApplicationHandler(cfg *config.Config, svc *appServices, assets fs.FS) h
 			// 依赖的稳定面。**刻意只读**：仓库删除与 blob 回收不可逆，自动清理会把一次
 			// 误判变成数据丢失，清理仍交给既有作业按明确间隔执行。
 			r.GET("/api/v1/maintenance/storage-health", authMW, apiHandlers.GetStorageHealth)
+			// 受管 mihomo 的出站代理观测（仅管理员，非契约端点，admin 校验在 handler 内）。
+			// 两个端点只服务管理端展示：实时指标来自 mihomo 自身的管理 API，
+			// 趋势来自本进程的分钟采样。形状随「还能读到什么」演进，故不入契约。
+			r.GET("/api/v1/outbound-proxies/:id/stats", authMW, apiHandlers.GetOutboundProxyStats)
+			r.GET("/api/v1/outbound-proxies/:id/traffic", authMW, apiHandlers.GetOutboundProxyTraffic)
 			// 定向清理与清理任务队列（仅管理员，非契约端点）。
 			// 执行端点只把目标**移入回收站**，不做物理删除——误点可恢复。
 			r.POST("/api/v1/maintenance/cleanup/preview", authMW, apiHandlers.PreviewCleanup)
@@ -497,6 +502,9 @@ func run() error {
 	// 它必须在 scheduler.Start 之前挂上：回源请求随时可能开始产生采样，
 	// 早一秒开始刷盘就少一段只存在内存里、等不到落盘就关停的数据。
 	svc.upstreamHealthSvc.Start(ctx)
+	// 受管 mihomo 的流量采样：周期读取各实例的累计字节并折算增量落盘。
+	// 只在有 kind=mihomo 代理且其实例在跑时产生数据，其余情况空转（每轮遍历一次列表）。
+	svc.mihomoTrafficSampler.Start(ctx)
 	// 维护类周期作业的统一调度器（作业已在 wiring 装配期注册完毕）。
 	svc.scheduler.Start(ctx)
 	// 搜索索引的后台异步回填。一次性任务、不阻塞启动（这里只是挂 goroutine），

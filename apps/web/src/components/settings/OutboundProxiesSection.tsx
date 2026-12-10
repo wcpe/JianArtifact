@@ -14,27 +14,22 @@ import {
   TextInput,
   Tooltip,
 } from "@mantine/core";
-import {
-  IconCheck,
-  IconEdit,
-  IconNetwork,
-  IconPlugConnected,
-  IconPlus,
-  IconTrash,
-  IconX,
-} from "@tabler/icons-react";
+import { IconEdit, IconNetwork, IconPlugConnected, IconPlus, IconTrash } from "@tabler/icons-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
   createOutboundProxy,
   deleteOutboundProxy,
+  getSettings,
   listOutboundProxies,
   testOutboundProxy,
   updateOutboundProxy,
+  putSettings,
 } from "../../api/endpoints";
 import type { OutboundProxy, OutboundProxyKind, TestOutboundProxyResult } from "../../api/types";
 import { OpsSection } from "../ops/OpsKit";
+import { MihomoRuntimeCard, ProxyRowTraffic } from "./MihomoRuntimeCard";
 import { invalidateAsyncCache, useAsync } from "../../hooks/useAsync";
 import { confirmDanger, notifyError, notifySuccess } from "../../lib/feedback";
 
@@ -82,6 +77,21 @@ export function OutboundProxiesSection() {
   const { t } = useTranslation();
   const state = useAsync(listOutboundProxies, [], { cacheKey: "settings:outbound-proxies" });
   const data = state.data;
+  // 已配置的 mihomo 路径（实例级设置）。
+  //
+  // 为什么要单独再拉一次 /settings：代理列表响应里的 `mihomoBinary` 是后端**解析后的
+  // 生效路径**，不是用户配置值，而且探测失败时后端会直接省略该字段。编辑弹窗必须用
+  // 「配置值」回填——用生效路径回填时，一旦解析失败输入框就是空的，用户点保存就把
+  // 原配置写成空串（等于静默清空）。因此这里取 settings 的 `mihomoBin`。
+  //
+  // 与 SettingsPage 共用 `settings:service` 缓存键：同键同语义（都是 getSettings），
+  // 命中缓存时 useAsync 会直接回放并后台静默刷新，不会多打一次请求。
+  const settingsState = useAsync(getSettings, [], { cacheKey: "settings:service" });
+  // null 表示「还没拿到配置值」（首载中或请求失败）—— 与「配置值就是空串」必须区分：
+  // 空串是合法配置（回到自动探测），但未取到值时不能允许用空串覆盖。
+  const configuredBin = settingsState.data?.mihomoBin ?? null;
+  // 后端解析后的生效路径（OutboundProxyList.mihomoBinary，不可用时省略）。
+  const effectiveBin = data?.mihomoBinary?.trim() || "";
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<OutboundProxy | null>(null);
@@ -92,11 +102,58 @@ export function OutboundProxiesSection() {
   const [testUrl, setTestUrl] = useState("https://libraries.minecraft.net/");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestOutboundProxyResult | null>(null);
+  // Mihomo 二进制路径编辑弹窗（与代理表单分开：它改的是实例级设置，不是某个代理）。
+  const [binEditOpen, setBinEditOpen] = useState(false);
+  const [binValue, setBinValue] = useState("");
+  const [binSaving, setBinSaving] = useState(false);
 
   const openCreate = () => {
     setEditing(null);
     setForm(EMPTY_FORM);
     setModalOpen(true);
+  };
+
+  // 保存 Mihomo 二进制路径。校验放在前端只做「明显非法」的拦截（空字节 / 超长），
+  // 是否真的存在、是否可执行交给服务端下一次探测判定——前端无法确认远端文件系统状态，
+  // 谎报「路径有效」比不校验更糟。
+  const saveMihomoBin = async () => {
+    if (binValue.includes("\u0000") || binValue.length > 512) {
+      notifyError(t("outboundProxies.mihomoBinInvalid"));
+      return;
+    }
+    setBinSaving(true);
+    try {
+      await putSettings({ mihomoBin: binValue.trim() });
+      setBinEditOpen(false);
+      notifySuccess(t("outboundProxies.mihomoBinSaved"));
+      // 能力探测在服务端有 30s 缓存，但保存时清过缓存，重新拉一次即可看到新状态。
+      invalidateAsyncCache("settings:outbound-proxies");
+      state.reload();
+      // settings 缓存也要失效并重拉：否则本分区手里的 configuredBin 还是旧值，
+      // 再次打开弹窗会回填上一次的内容，用户会以为自己没保存成功。
+      invalidateAsyncCache("settings:service");
+      settingsState.reload();
+    } catch (err) {
+      notifyError(err);
+    } finally {
+      setBinSaving(false);
+    }
+  };
+
+  // 打开「Mihomo 二进制路径」编辑弹窗。
+  //
+  // 回填源固定为**已配置值** configuredBin：
+  //  - 用生效路径（effectiveBin）回填时，配了但探测失败 → 预填空 → 保存即清空配置；
+  //  - 且生效路径可能是相对路径解析/软链接后的结果，回填后用户再保存等于把
+  //    「默认探测得到的路径」固化成了显式配置，语义被悄悄改变。
+  // 配置值还没取到时宁可不让编辑，也不能给一个空框让人误存。
+  const openBinEdit = () => {
+    if (configuredBin === null) {
+      notifyError(t("outboundProxies.mihomoBinUnavailable"));
+      return;
+    }
+    setBinValue(configuredBin);
+    setBinEditOpen(true);
   };
 
   const openEdit = (proxy: OutboundProxy) => {
@@ -220,27 +277,29 @@ export function OutboundProxiesSection() {
         <Text size="xs" c="dimmed">
           {t("outboundProxies.description")}
         </Text>
-        {/* 本机 Mihomo 运行时可用性提示 */}
+        {/* 本机 Mihomo 运行时信息卡：版本、二进制路径、可用状态与路径编辑入口。
+            原先这里只是一个把版本号塞进文案的徽章，用户看不到装在哪、也改不了路径。 */}
         {data ? (
-          <Group gap="xs" wrap="wrap">
-            <Badge
-              size="sm"
-              variant="light"
-              color={data.mihomoAvailable ? "teal" : "yellow"}
-              leftSection={data.mihomoAvailable ? <IconCheck size={12} /> : <IconX size={12} />}
-            >
-              {data.mihomoAvailable
-                ? t("outboundProxies.mihomoAvailable", {
-                    version: data.mihomoVersion || "mihomo",
-                  })
-                : t("outboundProxies.mihomoUnavailable")}
-            </Badge>
-            {!data.mihomoAvailable ? (
-              <Text size="xs" c="dimmed">
-                {t("outboundProxies.mihomoInstallHint")}
-              </Text>
-            ) : null}
-          </Group>
+          <MihomoRuntimeCard
+            capabilities={data}
+            editable
+            // 流量观测挂到「优先已启用的」mihomo 代理上：停用的代理通常没有运行实例，
+            // 挂在它上面会长期显示「没有运行中的实例」，看着像功能坏了。
+            // 没有 mihomo 代理时传 null，面板整体不渲染。
+            //
+            // 已知取舍（本次不修）：卡片与表格行会对同一个代理各轮询一次
+            // /outbound-proxies/{id}/stats，即每 5s 有两个请求打同一端点。
+            // 彻底消除需要把轮询提升为外层共享数据源（context 或缓存分发），
+            // 会牵连 ProxyRowTraffic 的渲染结构与 props 传递；相对当前收益
+            // （单节点本地端点重复 1 次 / 5s）改动面过大，故先记录不重构。
+            mihomoProxyId={
+              (
+                data.items.find((it) => it.kind === "mihomo" && it.enabled) ??
+                data.items.find((it) => it.kind === "mihomo")
+              )?.id ?? null
+            }
+            onEditBin={openBinEdit}
+          />
         ) : null}
 
         {state.error ? (
@@ -259,6 +318,7 @@ export function OutboundProxiesSection() {
                 <Table.Th>{t("outboundProxies.colKind")}</Table.Th>
                 <Table.Th>{t("outboundProxies.colPreview")}</Table.Th>
                 <Table.Th>{t("outboundProxies.colStatus")}</Table.Th>
+                <Table.Th>{t("outboundProxies.colTraffic")}</Table.Th>
                 <Table.Th>{t("outboundProxies.colRepos")}</Table.Th>
                 <Table.Th ta="right">{t("outboundProxies.colActions")}</Table.Th>
               </Table.Tr>
@@ -292,6 +352,11 @@ export function OutboundProxiesSection() {
                     <Badge size="xs" variant="dot" color={item.enabled ? "teal" : "gray"}>
                       {item.enabled ? t("outboundProxies.enabled") : t("outboundProxies.disabled")}
                     </Badge>
+                  </Table.Td>
+                  <Table.Td>
+                    {/* 只有 mihomo 代理有管理 API 可取实时量；其余类型显示占位符，
+                        不用 0 冒充（0 会被读成「确实没流量」）。 */}
+                    <ProxyRowTraffic proxy={item} />
                   </Table.Td>
                   <Table.Td>
                     {item.boundRepositories.length > 0 ? (
@@ -454,6 +519,60 @@ export function OutboundProxiesSection() {
               onClick={handleRunTest}
             >
               {t("outboundProxies.runTest")}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
+      {/* Mihomo 二进制路径编辑。与代理表单分开：改的是实例级设置，不是某个代理。 */}
+      <Modal
+        opened={binEditOpen}
+        onClose={() => setBinEditOpen(false)}
+        title={t("outboundProxies.mihomoBinTitle")}
+        centered
+      >
+        <Stack gap="sm">
+          <Text size="xs" c="dimmed">
+            {t("outboundProxies.mihomoBinHelp")}
+          </Text>
+          <TextInput
+            label={t("outboundProxies.mihomoBinLabel")}
+            placeholder={t("outboundProxies.mihomoBinPlaceholder")}
+            value={binValue}
+            onChange={(e) => setBinValue(e.currentTarget.value)}
+            data-testid="mihomo-bin-input"
+            // 完整路径可能很长，单行输入会看不全，用等宽字体便于核对分隔符。
+            styles={{ input: { fontFamily: "monospace", fontSize: 12 } }}
+          />
+          {/* 生效路径只读展示：输入框里是「你配的」，这里才是「实际用的」。
+              两个值分开显示，用户才能判断自己配的路径到底有没有被解析成功。 */}
+          {effectiveBin ? (
+            <Text size="xs" c="dimmed" data-testid="mihomo-bin-effective">
+              {t("outboundProxies.mihomoBinEffective", { path: effectiveBin })}
+            </Text>
+          ) : null}
+          {/* 配了路径却拿不到生效路径 → 解析失败（文件不存在 / 不可执行 / 探测未命中），
+              必须显式告警：否则用户看到输入框里「有值」会以为一切正常。
+              判定基准是**已保存的配置值**而不是正在输入的 binValue：否则用户刚敲下第一个
+              字符就会看到「路径不可用」，而那一刻根本还没保存、也谈不上解析结果。 */}
+          {configuredBin?.trim() && !effectiveBin ? (
+            <Alert color="yellow" variant="light" data-testid="mihomo-bin-unresolved">
+              {t("outboundProxies.mihomoBinUnresolved")}
+            </Alert>
+          ) : null}
+          {/* 两个值不相等不一定是错（相对路径、软链接、指向同一文件的不同写法），
+              但用户可能把「别的探测来源命中的路径」误当成自己配的，所以给出提示。 */}
+          {configuredBin?.trim() && effectiveBin && configuredBin.trim() !== effectiveBin ? (
+            <Alert color="yellow" variant="light" data-testid="mihomo-bin-mismatch">
+              {t("outboundProxies.mihomoBinMismatch")}
+            </Alert>
+          ) : null}
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setBinEditOpen(false)}>
+              {t("common.cancel")}
+            </Button>
+            <Button loading={binSaving} onClick={saveMihomoBin} data-testid="mihomo-bin-save">
+              {t("common.save")}
             </Button>
           </Group>
         </Stack>

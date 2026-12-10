@@ -30,67 +30,69 @@ import (
 
 // appServices 汇集装配后的持久化连接、领域服务与鉴权依赖，供 run 及 CLI 子命令复用。
 type appServices struct {
-	db                  *persistence.DB
-	users               *repository.UserRepo
-	authSvc             *domain.AuthService
-	mfaSvc              *domain.SecurityMfaService      // 强认证（因子密钥缺失时装配失败，不做降级服务）
-	incidentSvc         *domain.SecurityIncidentService // 事故处置
-	findingSvc          *domain.SecurityFindingService  // 安全治理 規則検出投影
-	securityAudit       *domain.SecurityAuditService
-	securityAuditQuery  *api.SecurityAuditQuery
-	admission           *domain.AdmissionService
-	ingressGate         httpserver.IngressGate
-	userSvc             *domain.UserService
-	tokenSvc            *domain.TokenService
-	repoSvc             *domain.RepositoryService
-	cargoSvc            *domain.CargoService
-	ociSvc              *domain.OCIService
-	formatMetadataSvc   *domain.FormatMetadataService
-	publishPolicySvc    *domain.PublishPolicyService
-	userGroupSvc        *domain.UserGroupService     // 用户组（授权主体之一）的 CRUD 与成员维护
-	searchIndexSvc      *domain.SearchIndexService   // 搜索索引后台回填与全量重建
-	storageHealthSvc    *domain.StorageHealthService // 存储体检（只读，不做清理）
-	cleanupSvc          *domain.CleanupService       // 定向清理（移入回收站）
-	cleanTaskRepo       *repository.CleanTaskRepo    // 清理任务队列
-	trashSvc            *domain.TrashService         // 回收站（恢复 / 彻底删除 / 清空）
-	assetSvc            *domain.AssetService
-	migrationSvc        *domain.MigrationService
-	settingSvc          *domain.SettingService
-	auditLogs           *repository.AuditLogRepo                // 审计日志
-	auditObservability  *repository.AuditObservabilityRepo      // 统一审计读模型
-	operationsMetrics   *repository.OperationsObservabilityRepo // 当前节点业务与主机读模型
-	operationsAlertRepo *repository.OperationsAlertRepo         // v0.8.0：运维告警去重持久化
-	assetDownloadRepo   *repository.AssetDownloadRepo           // 制品下载计量明细
-	pinnedRepo          *repository.PinnedRepoRepo              // 置顶仓库（用户级 + 全局兜底）
-	dashboardSvc        *domain.OperationsDashboardService
-	assetDownloadSvc    *domain.AssetDownloadService
-	hostMonitoringSvc   *domain.HostMonitoringService
-	backupSvc           *domain.BackupService      // 节点备份包生成与登记
-	backupDrillSvc      *domain.BackupDrillService // 恢复演练与校验报告
-	freeze              *domain.FreezeController   // 全局共享的运行时写入冻结控制器
-	restoreSvc          *domain.RestoreService
-	backupImports       *domain.BackupImportService // 导入记录与 URL 拉取
-	backupUploads       *domain.BackupUploadService // 分片上传（Web 第三通道）
-	backupAdopt         *domain.BackupAdoptService  // 未管理备份包的扫描与导入
-	auditAttentionKey   []byte                      // 由启动密钥派生的关注标识签名输入
-	nodeIdentity        *domain.NodeIdentity
-	syncTokenSet        bool             // 历史集群状态兼容字段；主备不再以环境令牌配置
-	publicURL           string           // 备用节点从启动配置读取的只读协议回退 URL
-	upstreamClient      *upstream.Client // 回源客户端（web 改回源超时时 SetTimeout）
-	store               auth.Store
-	jwt                 *auth.JWTManager
-	metricsReg          *metrics.Registry              // 进程内指标登记（协议请求计数）
-	metricsExp          *metrics.Exposition            // /metrics 文本暴露渲染器
-	scheduler           *scheduler.Scheduler           // 维护类周期作业调度器
-	restartSvc          *domain.RestartService         // 一键重启（能力预检 + 延迟触发）
-	restartCh           chan struct{}                  // 重启请求信号，由 main 的 select 接收
-	quotaSvc            *domain.RepoQuotaService       // 仓库存储配额（预检早拒 + 提交点权威复检）
-	upstreamHealthSvc   *domain.UpstreamHealthService  // 上游健康历史采样
-	upstreamHealthRepo  *repository.UpstreamHealthRepo // 上游健康历史读写（查询端点 + 保留清理）
-	upstreamProbeSvc    *domain.UpstreamProbeService   // upstream-probe 调度作业
-	outboundProxySvc    *domain.OutboundProxyService   // 全局出站代理池与受管 Mihomo 生命周期
-	oidcDeps            *api.OIDCDeps                  // OIDC 登录端点依赖（nil = 未启用）
-	ldapAuth            api.LDAPAuthenticator          // LDAP 目录侧校验（nil = 未启用）
+	db                   *persistence.DB
+	users                *repository.UserRepo
+	authSvc              *domain.AuthService
+	mfaSvc               *domain.SecurityMfaService      // 强认证（因子密钥缺失时装配失败，不做降级服务）
+	incidentSvc          *domain.SecurityIncidentService // 事故处置
+	findingSvc           *domain.SecurityFindingService  // 安全治理 規則検出投影
+	securityAudit        *domain.SecurityAuditService
+	securityAuditQuery   *api.SecurityAuditQuery
+	admission            *domain.AdmissionService
+	ingressGate          httpserver.IngressGate
+	userSvc              *domain.UserService
+	tokenSvc             *domain.TokenService
+	repoSvc              *domain.RepositoryService
+	cargoSvc             *domain.CargoService
+	ociSvc               *domain.OCIService
+	formatMetadataSvc    *domain.FormatMetadataService
+	publishPolicySvc     *domain.PublishPolicyService
+	userGroupSvc         *domain.UserGroupService      // 用户组（授权主体之一）的 CRUD 与成员维护
+	searchIndexSvc       *domain.SearchIndexService    // 搜索索引后台回填与全量重建
+	mihomoTrafficSampler *domain.MihomoTrafficSampler  // 受管 mihomo 流量分钟采样
+	mihomoTrafficRepo    *repository.MihomoTrafficRepo // 流量采样读写（趋势端点也用）
+	storageHealthSvc     *domain.StorageHealthService  // 存储体检（只读，不做清理）
+	cleanupSvc           *domain.CleanupService        // 定向清理（移入回收站）
+	cleanTaskRepo        *repository.CleanTaskRepo     // 清理任务队列
+	trashSvc             *domain.TrashService          // 回收站（恢复 / 彻底删除 / 清空）
+	assetSvc             *domain.AssetService
+	migrationSvc         *domain.MigrationService
+	settingSvc           *domain.SettingService
+	auditLogs            *repository.AuditLogRepo                // 审计日志
+	auditObservability   *repository.AuditObservabilityRepo      // 统一审计读模型
+	operationsMetrics    *repository.OperationsObservabilityRepo // 当前节点业务与主机读模型
+	operationsAlertRepo  *repository.OperationsAlertRepo         // v0.8.0：运维告警去重持久化
+	assetDownloadRepo    *repository.AssetDownloadRepo           // 制品下载计量明细
+	pinnedRepo           *repository.PinnedRepoRepo              // 置顶仓库（用户级 + 全局兜底）
+	dashboardSvc         *domain.OperationsDashboardService
+	assetDownloadSvc     *domain.AssetDownloadService
+	hostMonitoringSvc    *domain.HostMonitoringService
+	backupSvc            *domain.BackupService      // 节点备份包生成与登记
+	backupDrillSvc       *domain.BackupDrillService // 恢复演练与校验报告
+	freeze               *domain.FreezeController   // 全局共享的运行时写入冻结控制器
+	restoreSvc           *domain.RestoreService
+	backupImports        *domain.BackupImportService // 导入记录与 URL 拉取
+	backupUploads        *domain.BackupUploadService // 分片上传（Web 第三通道）
+	backupAdopt          *domain.BackupAdoptService  // 未管理备份包的扫描与导入
+	auditAttentionKey    []byte                      // 由启动密钥派生的关注标识签名输入
+	nodeIdentity         *domain.NodeIdentity
+	syncTokenSet         bool             // 历史集群状态兼容字段；主备不再以环境令牌配置
+	publicURL            string           // 备用节点从启动配置读取的只读协议回退 URL
+	upstreamClient       *upstream.Client // 回源客户端（web 改回源超时时 SetTimeout）
+	store                auth.Store
+	jwt                  *auth.JWTManager
+	metricsReg           *metrics.Registry              // 进程内指标登记（协议请求计数）
+	metricsExp           *metrics.Exposition            // /metrics 文本暴露渲染器
+	scheduler            *scheduler.Scheduler           // 维护类周期作业调度器
+	restartSvc           *domain.RestartService         // 一键重启（能力预检 + 延迟触发）
+	restartCh            chan struct{}                  // 重启请求信号，由 main 的 select 接收
+	quotaSvc             *domain.RepoQuotaService       // 仓库存储配额（预检早拒 + 提交点权威复检）
+	upstreamHealthSvc    *domain.UpstreamHealthService  // 上游健康历史采样
+	upstreamHealthRepo   *repository.UpstreamHealthRepo // 上游健康历史读写（查询端点 + 保留清理）
+	upstreamProbeSvc     *domain.UpstreamProbeService   // upstream-probe 调度作业
+	outboundProxySvc     *domain.OutboundProxyService   // 全局出站代理池与受管 Mihomo 生命周期
+	oidcDeps             *api.OIDCDeps                  // OIDC 登录端点依赖（nil = 未启用）
+	ldapAuth             api.LDAPAuthenticator          // LDAP 目录侧校验（nil = 未启用）
 }
 
 // openServices 打开数据库、执行迁移并装配领域服务。调用方负责在返回的 db 上 Close。
@@ -216,6 +218,18 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 		_ = db.Close()
 		return nil, fmt.Errorf("初始化出站代理服务：%w", err)
 	}
+	// 设置里的 mihomo 路径优先于环境变量：运维改完保存即生效（下一次拉起实例时按新路径），
+	// 不必重启进程。空值回落环境变量与默认探测，保持既有部署行为不变。
+	// 只读不写：这里在能力探测前注入，不参与事务，也不需要写栅栏。
+	mihomoMgr.SetBinProvider(func() string { return settingSvc.MihomoBin() })
+	// 路径真的改了就让能力缓存失效：Capabilities 有 30s TTL，而读取器虽是动态值，
+	// 不清缓存的话保存后最长 30 秒内界面仍显示旧路径的探测结果（看起来像没保存）。
+	// 同时停掉全部在跑实例：换路径的语义是「下一次拉起按新路径」，而在跑实例
+	// 不退出就永远不会有下一次拉起（审查回归）——停止后下一次回源按新路径惰性拉起。
+	settingSvc.SetMihomoBinChangeHook(func() {
+		mihomoMgr.InvalidateCapabilities()
+		mihomoMgr.StopAllInstances()
+	})
 	upstreamClient.SetProxyResolver(outboundProxySvc.ResolveTransport)
 	repoSvc.SetOutboundProxyValidator(outboundProxySvc.Exists)
 	// 全局共享的冻结控制器。复制退役后不再有角色派生的静态只读栅栏，
@@ -438,6 +452,15 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	upstreamHealthRepo := repository.NewUpstreamHealthRepo(db)
 	upstreamHealthSvc := domain.NewUpstreamHealthService(upstreamHealthRepo)
 	assetSvc.SetUpstreamHealthService(upstreamHealthSvc)
+	// 受管 mihomo 的流量采样：把各实例的累计字节折算成分钟增量落盘。
+	// proxyID 回调传的是 outboundProxySvc.MihomoProxyIDs——只采样 kind=mihomo，
+	// http/socks5 代理没有管理 API，取不到数。
+	mihomoTrafficRepo := repository.NewMihomoTrafficRepo(db)
+	mihomoTrafficSampler := domain.NewMihomoTrafficSampler(
+		outboundProxySvc, mihomoTrafficRepo,
+		func(context.Context) []int64 { return outboundProxySvc.MihomoProxyIDs() },
+		30*time.Second,
+	)
 	// 维护类周期作业统一经调度器驱动（间隔 0 禁用；启动不立即执行）。
 	schedulerSvc := scheduler.New()
 	// 一键重启。单元名与作用域只来自启动配置（环境变量），
@@ -490,6 +513,11 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	// 上游健康历史的 30 天保留由 storage-cleanup **顺带清理**（规格 §2.2 明确不新增作业）。
 	// 只清理 upstream_health_minute 一张表，不波及 host_metric_minute 等同类分钟表。
 	storageCleanupSvc.SetUpstreamHealthRepo(upstreamHealthRepo)
+	// mihomo 分钟级流量历史同样由 storage-cleanup 顺带裁剪（30 天保留）。
+	// 该表每个 mihomo 代理每分钟最多一行，不裁剪会随运行时长无限增长。
+	if mihomoTrafficRepo != nil {
+		storageCleanupSvc.SetMihomoTrafficRepo(mihomoTrafficRepo)
+	}
 	registerStorageCleanupJob(schedulerSvc,
 		effectivePolicyDuration(settingSvc.StorageCleanupIntervalSecs, cfg.StorageCleanupInterval),
 		func() (domain.StorageCleanupResult, error) {
@@ -682,57 +710,59 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 			})
 			return s
 		}(),
-		userSvc:             userSvc,
-		tokenSvc:            tokenSvc,
-		repoSvc:             repoSvc,
-		cargoSvc:            cargoSvc,
-		ociSvc:              ociSvc,
-		formatMetadataSvc:   formatMetadataSvc,
-		publishPolicySvc:    publishPolicySvc,
-		userGroupSvc:        userGroupSvc,
-		searchIndexSvc:      searchIndexSvc,
-		storageHealthSvc:    storageHealthSvc,
-		cleanupSvc:          cleanupSvc,
-		cleanTaskRepo:       cleanTaskRepo,
-		trashSvc:            trashSvc,
-		quotaSvc:            quotaSvc,
-		upstreamHealthSvc:   upstreamHealthSvc,
-		upstreamHealthRepo:  upstreamHealthRepo,
-		upstreamProbeSvc:    upstreamProbeSvc,
-		outboundProxySvc:    outboundProxySvc,
-		assetSvc:            assetSvc,
-		migrationSvc:        migrationSvc,
-		settingSvc:          settingSvc,
-		auditLogs:           auditLogRepo,
-		auditObservability:  auditObservabilityRepo,
-		operationsMetrics:   operationsMetrics,
-		operationsAlertRepo: operationsAlertRepo,
-		dashboardSvc:        dashboardSvc,
-		assetDownloadSvc:    assetDownloadSvc,
-		assetDownloadRepo:   assetDownloadRepo,
-		pinnedRepo:          pinnedRepo,
-		hostMonitoringSvc:   hostMonitoringSvc,
-		backupSvc:           backupSvc,
-		backupDrillSvc:      backupDrillSvc,
-		restoreSvc:          restoreSvc,
-		backupImports:       backupImportsSvc,
-		backupUploads:       domain.NewBackupUploadService(repository.NewBackupUploadRepo(db), backupAdoptSvc, cfg.DataDir),
-		backupAdopt:         backupAdoptSvc,
-		freeze:              freeze,
-		auditAttentionKey:   append([]byte(nil), cfg.JWTSecret...),
-		nodeIdentity:        nodeIdentity,
-		syncTokenSet:        false,
-		publicURL:           publicURL,
-		upstreamClient:      upstreamClient,
-		store:               domain.NewAuthStore(userRepo, tokenRepo, revokedRepo),
-		jwt:                 jwtMgr,
-		metricsReg:          metricsReg,
-		metricsExp:          metricsExp,
-		scheduler:           schedulerSvc,
-		restartSvc:          restartSvc,
-		restartCh:           restartCh,
-		oidcDeps:            oidcDeps,
-		ldapAuth:            ldapAuth,
+		userSvc:              userSvc,
+		tokenSvc:             tokenSvc,
+		repoSvc:              repoSvc,
+		cargoSvc:             cargoSvc,
+		ociSvc:               ociSvc,
+		formatMetadataSvc:    formatMetadataSvc,
+		publishPolicySvc:     publishPolicySvc,
+		userGroupSvc:         userGroupSvc,
+		searchIndexSvc:       searchIndexSvc,
+		mihomoTrafficSampler: mihomoTrafficSampler,
+		mihomoTrafficRepo:    mihomoTrafficRepo,
+		storageHealthSvc:     storageHealthSvc,
+		cleanupSvc:           cleanupSvc,
+		cleanTaskRepo:        cleanTaskRepo,
+		trashSvc:             trashSvc,
+		quotaSvc:             quotaSvc,
+		upstreamHealthSvc:    upstreamHealthSvc,
+		upstreamHealthRepo:   upstreamHealthRepo,
+		upstreamProbeSvc:     upstreamProbeSvc,
+		outboundProxySvc:     outboundProxySvc,
+		assetSvc:             assetSvc,
+		migrationSvc:         migrationSvc,
+		settingSvc:           settingSvc,
+		auditLogs:            auditLogRepo,
+		auditObservability:   auditObservabilityRepo,
+		operationsMetrics:    operationsMetrics,
+		operationsAlertRepo:  operationsAlertRepo,
+		dashboardSvc:         dashboardSvc,
+		assetDownloadSvc:     assetDownloadSvc,
+		assetDownloadRepo:    assetDownloadRepo,
+		pinnedRepo:           pinnedRepo,
+		hostMonitoringSvc:    hostMonitoringSvc,
+		backupSvc:            backupSvc,
+		backupDrillSvc:       backupDrillSvc,
+		restoreSvc:           restoreSvc,
+		backupImports:        backupImportsSvc,
+		backupUploads:        domain.NewBackupUploadService(repository.NewBackupUploadRepo(db), backupAdoptSvc, cfg.DataDir),
+		backupAdopt:          backupAdoptSvc,
+		freeze:               freeze,
+		auditAttentionKey:    append([]byte(nil), cfg.JWTSecret...),
+		nodeIdentity:         nodeIdentity,
+		syncTokenSet:         false,
+		publicURL:            publicURL,
+		upstreamClient:       upstreamClient,
+		store:                domain.NewAuthStore(userRepo, tokenRepo, revokedRepo),
+		jwt:                  jwtMgr,
+		metricsReg:           metricsReg,
+		metricsExp:           metricsExp,
+		scheduler:            schedulerSvc,
+		restartSvc:           restartSvc,
+		restartCh:            restartCh,
+		oidcDeps:             oidcDeps,
+		ldapAuth:             ldapAuth,
 	}, nil
 }
 
@@ -1027,6 +1057,8 @@ func (s *appServices) handlers(version string, checks []func() error) *api.Handl
 		Trash:                   s.trashSvc,           // 回收站（恢复 / 彻底删除 / 清空）
 		UpstreamHealth:          s.upstreamHealthRepo, // 上游健康历史查询
 		OutboundProxies:         s.outboundProxySvc,   // 全局出站代理池与受管 Mihomo
+		OutboundStats:           s.outboundProxySvc,   // 受管 mihomo 实时指标（流量 / 连接数）
+		MihomoTraffic:           s.mihomoTrafficRepo,  // mihomo 流量分钟采样（趋势端点）
 		UpstreamClient:          s.upstreamClient,     // 回源客户端（供代理连通性探测复用）
 		MaintenanceJobs:         s.scheduler,          // 维护作业清单与手动触发
 		Restart:                 s.restartSvc,         // 一键重启（先回响应，再重启）

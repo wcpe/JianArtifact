@@ -264,9 +264,14 @@ func validateAndNormalizeMihomoNode(in map[string]any) (map[string]any, string, 
 }
 
 // RenderMihomoRuntimeYAML 生成最小化、沙箱化的 Mihomo 运行配置：
-// 仅监听 127.0.0.1:<listenPort>、关闭 allow-lan、不暴露 external-controller/tun，
+// 仅监听 127.0.0.1:<listenPort>、关闭 allow-lan、不暴露 tun，
 // 并绑定随机鉴权凭据，防止宿主机上其它非授权进程借用该本地代理端口。
-func RenderMihomoRuntimeYAML(node map[string]any, listenPort int, authUser, authPass string) ([]byte, error) {
+//
+// apiPort > 0 时额外开启 external-controller（仅回环），用于本进程读取
+// 流量与连接数做可视化。该端口同样只绑 127.0.0.1，并用独立的随机 secret 保护——
+// 它与 mixed-port 的鉴权是两套机制，不能复用同一口令，否则任一处泄露会同时失守。
+// apiPort == 0 表示不开启管理 API（纯转发场景，攻击面更小）。
+func RenderMihomoRuntimeYAML(node map[string]any, listenPort int, authUser, authPass string, apiPort int, apiSecret string) ([]byte, error) {
 	if listenPort < 1 || listenPort > 65535 {
 		return nil, errors.New("监听端口非法")
 	}
@@ -292,6 +297,13 @@ func RenderMihomoRuntimeYAML(node map[string]any, listenPort int, authUser, auth
 				"proxies": []string{"upstream-node"},
 			},
 		},
+	}
+	if apiPort > 0 {
+		if apiSecret == "" {
+			return nil, errors.New("开启管理 API 时必须提供 secret")
+		}
+		cfg["external-controller"] = fmt.Sprintf("127.0.0.1:%d", apiPort)
+		cfg["secret"] = apiSecret
 	}
 	return yaml.Marshal(cfg)
 }

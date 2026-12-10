@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -32,12 +33,21 @@ type MihomoCapabilities struct {
 
 type managedMihomo struct {
 	configHash string
+	// generation 是本实例的启动代际号（管理器级单调递增）：流量采样据它识别
+	// 「累计值来自另一个进程」——没有它，新实例累计值超过旧实例时会被当成正增量混记。
+	generation int64
 	port       int
 	workDir    string
 	cmd        *exec.Cmd
 	done       chan struct{}
 	stderr     *tailBuffer
 	transport  *http.Transport
+
+	// apiPort / apiSecret 是同一进程上 external-controller 的监听端口与 secret，
+	// 仅供本进程查流量与连接数（见 mihomo_api.go）。它为 0 表示本次启动没有开启
+	// 管理 API（例如显式关闭），此时所有统计调用直接返回「不可用」而不是报错。
+	apiPort   int
+	apiSecret string
 }
 
 // mihomoStderrTailBytes 是保留的子进程 stderr 尾部字节数。
@@ -110,8 +120,13 @@ func (t *tailBuffer) String() string {
 type MihomoManager struct {
 	mu            sync.Mutex
 	configuredBin string
-	dataDir       string
-	instances     map[int64]*managedMihomo
+	// binProvider 非 nil 时优先于 configuredBin 现读路径，用于「设置里改了就生效」
+	// 而不必重启进程。它返回空串表示未配置，回落到 configuredBin 与默认探测。
+	// 用回调而不是每次重建 MihomoManager：管理器持有 instances / backoff / startSem，
+	// 重建会丢掉全部运行态并让在跑的代理无法再被回收。
+	binProvider func() string
+	dataDir     string
+	instances   map[int64]*managedMihomo
 	// backoff 记录每个代理 ID 的启动失败冷却状态（见 mihomoStartupBackoffBase）。
 	backoff map[int64]*mihomoBackoff
 	// startSem 按代理 ID 提供启动互斥：启动含进程派生与最长 5s 端口等待，
@@ -121,9 +136,14 @@ type MihomoManager struct {
 	// Mutex.Lock 不感知 ctx，排队的请求在客户端已放弃后仍会继续等下去。
 	startSem map[int64]chan struct{}
 	// capCached / capAt 缓存二进制能力探测结果（见 mihomoCapabilityTTL）。
+	// capGen 是失效代际号：探测在锁外进行，回写前比对它，避免把「按旧路径
+	// 探测到的结果」在 InvalidateCapabilities 之后又写回缓存。
 	capMu     sync.Mutex
 	capCached *MihomoCapabilities
 	capAt     time.Time
+	capGen    uint64
+	// instanceGen 是实例代际号分配器（原子，单调递增，不回绕——进程生命周期内启动次数有限）。
+	instanceGen atomic.Int64
 }
 
 // startSemFor 返回某个代理 ID 的启动信号量（惰性创建，容量 1）。
@@ -176,6 +196,12 @@ func NewMihomoManager(configuredBin, dataDir string) *MihomoManager {
 const mihomoCapabilityTTL = 30 * time.Second
 
 // Capabilities 探测本机可用的 mihomo 二进制与版本信息（带短 TTL 缓存）。
+//
+// 代际号（capGen）解决一个具体的覆盖问题：探测在锁外进行（要 fork 子进程，
+// 绝不能持锁），若期间有人保存了新的二进制路径并调用 InvalidateCapabilities，
+// 探测回来时会**无条件**把「按旧路径得到的结果」写回缓存——界面于是继续显示
+// 旧路径的探测结果，正是 InvalidateCapabilities 想消除的症状。
+// 因此：探测前取号，回写前比对，号变了就丢弃本次结果（下一次调用会重新探测）。
 func (m *MihomoManager) Capabilities(ctx context.Context) MihomoCapabilities {
 	m.capMu.Lock()
 	if m.capCached != nil && time.Since(m.capAt) < mihomoCapabilityTTL {
@@ -183,12 +209,15 @@ func (m *MihomoManager) Capabilities(ctx context.Context) MihomoCapabilities {
 		m.capMu.Unlock()
 		return caps
 	}
+	gen := m.capGen
 	m.capMu.Unlock()
 
 	caps := m.probeCapabilities(ctx)
 	m.capMu.Lock()
-	m.capCached = &caps
-	m.capAt = time.Now()
+	if m.capGen == gen {
+		m.capCached = &caps
+		m.capAt = time.Now()
+	}
 	m.capMu.Unlock()
 	return caps
 }
@@ -225,12 +254,56 @@ func (m *MihomoManager) probeCapabilities(ctx context.Context) MihomoCapabilitie
 	}
 }
 
-func (m *MihomoManager) resolveBinary() (string, error) {
-	if m.configuredBin != "" {
-		if st, err := os.Stat(m.configuredBin); err == nil && !st.IsDir() {
-			return m.configuredBin, nil
+// SetBinProvider 注入运行期二进制路径读取器（设置项）。
+// 传 nil 恢复为只用构造时的 configuredBin。调用会清空能力缓存，
+// 使「刚在设置里改了路径」下一次探测即生效（否则要等 mihomoCapabilityTTL 过期）。
+func (m *MihomoManager) SetBinProvider(provider func() string) {
+	m.mu.Lock()
+	m.binProvider = provider
+	m.mu.Unlock()
+	// 能力缓存由 capMu 保护，必须用那把锁清；混用 m.mu 属数据竞态。
+	m.InvalidateCapabilities()
+}
+
+// InvalidateCapabilities 丢弃已缓存的能力探测结果，使下一次 Capabilities 真正重探。
+//
+// 由设置写入侧在 mihomo 路径**实际变更后**调用。没有它，路径读取器虽然已是动态值，
+// 30s 缓存窗口内仍会把旧路径的探测结果（版本/可用状态）交给界面，看起来像没保存成功。
+func (m *MihomoManager) InvalidateCapabilities() {
+	m.capMu.Lock()
+	m.capCached = nil
+	m.capAt = time.Time{}
+	// 递增代际号：若有探测正在锁外进行，它回来时会发现号变了而放弃回写，
+	// 否则它会用旧路径的探测结果把刚清掉的缓存又填回去。
+	m.capGen++
+	m.capMu.Unlock()
+}
+
+// effectiveConfiguredBin 返回当前应使用的显式路径（可能为空，表示走默认探测）。
+//
+// binProvider 由 SetBinProvider 在 m.mu 下写入，因此这里必须同样在 m.mu 下读取：
+// 目前它只在装配期写一次，但运行期重设与探测并发时无锁读就是数据竞态
+// （-race 会直接报）。读取后必须**先释放锁再调用 provider**——provider 内部会查库，
+// 持锁执行数据库 IO 是明确的禁忌。
+func (m *MihomoManager) effectiveConfiguredBin() string {
+	m.mu.Lock()
+	provider := m.binProvider
+	m.mu.Unlock()
+	if provider != nil {
+		if v := strings.TrimSpace(provider()); v != "" {
+			return v
 		}
-		if resolved, err := exec.LookPath(m.configuredBin); err == nil {
+	}
+	return m.configuredBin
+}
+
+func (m *MihomoManager) resolveBinary() (string, error) {
+	configured := m.effectiveConfiguredBin()
+	if configured != "" {
+		if st, err := os.Stat(configured); err == nil && !st.IsDir() {
+			return configured, nil
+		}
+		if resolved, err := exec.LookPath(configured); err == nil {
 			return resolved, nil
 		}
 		return "", ErrMihomoNotInstalled
@@ -416,7 +489,18 @@ func (m *MihomoManager) startOnce(ctx context.Context, bin string, proxyID int64
 	if err != nil {
 		return nil, false, fmt.Errorf("upstream: 生成 Mihomo 本地认证口令失败：%w", err)
 	}
-	yamlBytes, err := RenderMihomoRuntimeYAML(node, port, authUser, authPass)
+	// 管理 API 端口与 secret：仅用于本进程读取流量/连接数。
+	// secret 独立于 mixed-port 的认证口令——两者是不同机制，共用口令会让
+	// 任一处泄露同时失守代理端口与管理接口。
+	apiPort, err := pickFreeLoopbackPort()
+	if err != nil {
+		return nil, false, fmt.Errorf("upstream: 分配 Mihomo 管理 API 端口失败：%w", err)
+	}
+	apiSecret, err := randomHexSecret(24)
+	if err != nil {
+		return nil, false, fmt.Errorf("upstream: 生成 Mihomo 管理 API 口令失败：%w", err)
+	}
+	yamlBytes, err := RenderMihomoRuntimeYAML(node, port, authUser, authPass, apiPort, apiSecret)
 	if err != nil {
 		return nil, false, err
 	}
@@ -447,11 +531,14 @@ func (m *MihomoManager) startOnce(ctx context.Context, bin string, proxyID int64
 	}
 	inst := &managedMihomo{
 		configHash: configHash,
+		generation: m.instanceGen.Add(1),
 		port:       port,
 		workDir:    workDir,
 		cmd:        cmd,
 		done:       make(chan struct{}),
 		stderr:     stderr,
+		apiPort:    apiPort,
+		apiSecret:  apiSecret,
 	}
 	go func() {
 		_ = cmd.Wait()
@@ -561,6 +648,33 @@ func (m *MihomoManager) Invalidate(proxyID int64) {
 	m.stopInstance(inst)
 }
 
+// StopAllInstances 停止全部在跑的受管实例但不清退管理器本身：
+// 二进制路径变更后调用——设置里换路径的语义是「下一次拉起按新路径」，
+// 而在跑实例不退出就永远不会发生下一次拉起，路径改了等于没改。
+// 停止后旧实例上的在途回源会中断（换二进制的固有你中断面，管理员显式动作），
+// 下一次回源按新路径惰性拉起。退避计数保留：路径错误导致的连续失败不该被换路径动作洗白。
+func (m *MihomoManager) StopAllInstances() {
+	if m == nil {
+		return
+	}
+	pending := m.sweepInstances()
+	// 并发停止：钩子在设置写入的请求路径上同步执行，串行「每个最多等 2s」会把
+	// 设置保存拖成 N×2s 直到请求超时。并发后最坏只等一个实例的退出窗口（OCR 回归）。
+	m.stopInstancesConcurrently(pending, mihomoShutdownBudget)
+}
+
+// sweepInstances 锁内摘取全部实例并清空 map；调用方负责在解锁后停止它们。
+func (m *MihomoManager) sweepInstances() []*managedMihomo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pending := make([]*managedMihomo, 0, len(m.instances))
+	for id, inst := range m.instances {
+		pending = append(pending, inst)
+		delete(m.instances, id)
+	}
+	return pending
+}
+
 // Close 停止全部受管 mihomo 子进程并清理临时配置目录（优雅停机调用）。
 func (m *MihomoManager) Close() {
 	if m == nil {
@@ -568,17 +682,19 @@ func (m *MihomoManager) Close() {
 	}
 	// 锁内只摘取全部实例并清空 map，解锁后再逐个停止：
 	// 停机路径同样不能用「持锁 Kill + 等待 2s × N」把关停时间拖长（#13）。
-	m.mu.Lock()
-	pending := make([]*managedMihomo, 0, len(m.instances))
-	for id, inst := range m.instances {
-		pending = append(pending, inst)
-		delete(m.instances, id)
-	}
-	m.mu.Unlock()
+	pending := m.sweepInstances()
 	// 并发停止并加总超时：stopInstance 每个实例最多等 2s 子进程退出，
 	// 串行停止在代理多时会把关停拖过编排器的 TimeoutStopSec——一旦被 SIGKILL，
 	// 恰好留下本段要避免的孤儿 mihomo 与含明文配置的工作目录。
 	// 整段回收因此必须有自己的预算，宁可放弃清理也要让关停走完。
+	m.stopInstancesConcurrently(pending, mihomoShutdownBudget)
+}
+
+// stopInstancesConcurrently 并发停止一批实例，总耗时以 budget 为上限。
+func (m *MihomoManager) stopInstancesConcurrently(pending []*managedMihomo, budget time.Duration) {
+	if len(pending) == 0 {
+		return
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -594,9 +710,9 @@ func (m *MihomoManager) Close() {
 	}()
 	select {
 	case <-done:
-	case <-time.After(mihomoShutdownBudget):
-		log.Printf("mihomo 停机回收超出 %s 预算，仍有 %d 个实例未确认退出；下次启动会清扫其工作目录",
-			mihomoShutdownBudget, len(pending))
+	case <-time.After(budget):
+		log.Printf("mihomo 实例回收超出 %s 预算，仍有 %d 个实例未确认退出；下次启动会清扫其工作目录",
+			budget, len(pending))
 	}
 }
 
@@ -614,6 +730,15 @@ func (m *MihomoManager) takeInstance(proxyID int64) *managedMihomo {
 	}
 	delete(m.instances, proxyID)
 	return inst
+}
+
+// currentInstance 在锁内取回指定代理当前运行的实例（不摘除），不存在返回 nil。
+// 与 takeInstance 的区别：这是只读快照，用于查询统计等旁路读，
+// 不做摘除——摘除意味着「这个实例归我了，用完要停」，而查统计不该改变生命周期。
+func (m *MihomoManager) currentInstance(proxyID int64) *managedMihomo {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.instances[proxyID]
 }
 
 // CleanupStaleWorkDirs 删除上次运行遗留的 mihomo 工作目录（含明文节点配置）。

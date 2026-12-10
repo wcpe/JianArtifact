@@ -15,6 +15,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
 	"github.com/wcpe/jianartifact/apps/server/internal/blobstore"
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
+	"github.com/wcpe/jianartifact/apps/server/internal/persistence"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 	"github.com/wcpe/jianartifact/apps/server/internal/upstream"
 )
@@ -24,6 +25,8 @@ type outboundProxyTestEnv struct {
 	repoRepo  *repository.RepoRepo
 	proxySvc  *domain.OutboundProxyService
 	auditLogs *repository.AuditLogRepo
+	// db 供需要直接建仓储的用例使用（如流量趋势端点要挂 MihomoTraffic 只读仓储）。
+	db *persistence.DB
 }
 
 func newOutboundProxyTestEnv(t *testing.T) *outboundProxyTestEnv {
@@ -67,6 +70,7 @@ func newOutboundProxyTestEnv(t *testing.T) *outboundProxyTestEnv {
 		repoRepo:  repoRepo,
 		proxySvc:  proxySvc,
 		auditLogs: auditLogs,
+		db:        db,
 	}
 }
 

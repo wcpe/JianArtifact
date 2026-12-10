@@ -103,6 +103,8 @@ import type {
   UpdateOutboundProxyRequest,
   TestOutboundProxyRequest,
   TestOutboundProxyResult,
+  OutboundProxyStats,
+  OutboundProxyTraffic,
 } from "./types";
 
 export interface OperationsObservabilityQuery {
@@ -1280,6 +1282,17 @@ export interface SettingsConfig {
   originTokenHeader: string;
   /** 回源 Token 值（粘贴到 CDN 回源请求头规则）。 */
   originTokenValue: string;
+  /**
+   * 受管 mihomo 可执行文件路径（节点本地，**已配置值**）。
+   * 空串表示按默认顺序探测：JIAN_MIHOMO_BIN → data/bin/mihomo → PATH。
+   *
+   * 与 `OutboundProxyList.mihomoBinary`（后端**解析后**的生效路径）是两个概念：
+   * 配了但探测失败时本字段仍有值、而 mihomoBinary 会被省略，界面必须用本字段
+   * 回填输入框，否则用户一保存就会把原配置写成空串。
+   *
+   * 声明为可选只为兼容旧后端；normalizeSettings 会把它补齐成 string。
+   */
+  mihomoBin?: string;
   /** 自动备份间隔（秒），0 = 关闭（运行时可改，保存后作业下一轮生效）。 */
   backupAutoInterval: number;
   /** 保留最近 N 份自动备份，0 = 不按份数限制。 */
@@ -1363,6 +1376,11 @@ function normalizeSettings(raw: SettingsConfig): SettingsConfig {
     originTokenEnabled: raw.originTokenEnabled ?? false,
     originTokenHeader: raw.originTokenHeader ?? "",
     originTokenValue: raw.originTokenValue ?? "",
+    // mihomoBin 必须在这里显式透传：本函数是**逐字段重建**新对象，漏一个键就等于
+    // 该字段对调用方永远 undefined（编辑弹窗回填时会被读成「未配置」）。
+    // 空串是合法取值（表示「回到自动探测」），因此只能用 ?? 判 undefined，
+    // 写成 `|| ""` 表面等价、但一旦将来默认值变成非空串就会把用户的清空操作吞掉。
+    mihomoBin: raw.mihomoBin ?? "",
     // 三项备份配置同样做兜底：0 是有意义的取值（关闭 / 不限制），
     // 因此只能用 ?? 判 undefined，不能写成 `|| 7` 之类会把 0 变成默认值的写法。
     backupAutoInterval: raw.backupAutoInterval ?? 0,
@@ -2482,4 +2500,21 @@ export function testOutboundProxy(
     // 显式放宽到 30s，让客户端只在服务端真正超时之后才放弃（#1）。
     timeoutMs: 30_000,
   });
+}
+
+// —— 受管 Mihomo 观测（非契约端点，仅管理员） ——
+
+/** 读取某出站代理当前运行实例的实时指标（流量 / 连接数）。 */
+export function getOutboundProxyStats(id: number): Promise<OutboundProxyStats> {
+  return request<OutboundProxyStats>(`/outbound-proxies/${id}/stats`);
+}
+
+/** 读取某出站代理的分钟级流量趋势。from/to 为 RFC3339 或 Unix 秒。 */
+export function getOutboundProxyTraffic(
+  id: number,
+  from: string,
+  to: string,
+): Promise<OutboundProxyTraffic> {
+  const q = new URLSearchParams({ from, to }).toString();
+  return request<OutboundProxyTraffic>(`/outbound-proxies/${id}/traffic?${q}`);
 }

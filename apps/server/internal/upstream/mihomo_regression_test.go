@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"encoding/json"
 	"net/url"
 	"strings"
 	"testing"
@@ -158,5 +159,45 @@ func TestValidateStandardProxyURLStripsUserinfo(t *testing.T) {
 	if parseErr != nil || u.User == nil {
 		// 规范化地址保留 userinfo 供运行期认证使用，但绝不出现在预览里。
 		t.Logf("normalized=%q", normalized)
+	}
+}
+
+// TestMihomoConnectionsResponseAcceptsStringID 钉住 /connections 的兼容解析。
+//
+// 真实故障：mihomo v1.19.34 的 connections[].id 是**字符串**，早先把该字段
+// 声明成 int64，导致整个响应解析失败，进而把一次正常的读取误报成
+// 「该代理类型不提供流量统计」（真机验证时复现）。我们并不使用 id，
+// 因此这里断言两种形态（字符串 / 数字）都能解析出正确条数与总量。
+func TestMihomoConnectionsResponseAcceptsStringID(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "字符串 id",
+			body: `{"downloadTotal":2048,"uploadTotal":1024,"connections":[{"id":"abc-1"},{"id":"abc-2"}]}`,
+		},
+		{
+			name: "数字 id",
+			body: `{"downloadTotal":2048,"uploadTotal":1024,"connections":[{"id":1},{"id":2}]}`,
+		},
+		{
+			name: "缺少 id 字段",
+			body: `{"downloadTotal":2048,"uploadTotal":1024,"connections":[{},{}]}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var resp mihomoConnectionsResponse
+			if err := json.Unmarshal([]byte(tc.body), &resp); err != nil {
+				t.Fatalf("解析失败（这正是真机上的故障形态）：%v", err)
+			}
+			if resp.UploadTotal != 1024 || resp.DownloadTotal != 2048 {
+				t.Fatalf("总量解析错误：%+v", resp)
+			}
+			if len(resp.Connections) != 2 {
+				t.Fatalf("连接数应为 2，实际 %d", len(resp.Connections))
+			}
+		})
 	}
 }

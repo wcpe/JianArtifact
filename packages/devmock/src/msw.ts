@@ -1978,6 +1978,10 @@ export const handlers = [
     const parts = mockDurationToParts(base.backupAutoInterval);
     return HttpResponse.json({
       ...base,
+      // mihomo 路径配置（实例级）：mock 的 store.settings() 里没有这个字段，
+      // 这里单独回显本文件保存的值。不回显的话，保存成功后再打开编辑弹窗会回填空值，
+      // 看起来像「保存没生效」（前端现在用配置值而不是生效路径回填，会直接暴露这一点）。
+      mihomoBin: mockMihomoBin,
       backupAutoIntervalExpr: mockFormatDurationHuman(base.backupAutoInterval),
       backupAutoIntervalValue: parts.value,
       backupAutoIntervalUnit: parts.unit,
@@ -2025,6 +2029,8 @@ export const handlers = [
       backupRetentionDays?: number;
       // 间隔的人类表达（"5m"/"2h"/"1d"…），优先级高于秒字段。
       backupAutoIntervalExpr?: string;
+      // 受管 mihomo 可执行文件路径（实例级，与代理池无关；空串 = 回到自动探测）。
+      mihomoBin?: string;
       // 运行期策略 13 项（逐项保存时每次只带一个键）。
       blobGcInterval?: number;
       storageCleanupInterval?: number;
@@ -2041,6 +2047,12 @@ export const handlers = [
       capacityCacheTtlSeconds?: number;
     };
     const current = store.settings();
+    // mihomo 路径由本文件独立保存（mock 的 store.settings() 没有该字段）。
+    // 用 typeof 判断而不是真值：空串是合法值（= 回到自动探测），`body.mihomoBin || ...`
+    // 会把用户的「清空」操作吞掉。
+    if (typeof body.mihomoBin === "string") {
+      mockMihomoBin = body.mihomoBin.trim();
+    }
     // 表达式优先：与后端 resolveBackupAutoInterval 的口径一致。
     const nextInterval = (() => {
       if (typeof body.backupAutoIntervalExpr === "string") {
@@ -2051,62 +2063,60 @@ export const handlers = [
         ? body.backupAutoInterval
         : current.backupAutoInterval;
     })();
-    return HttpResponse.json(
-      store.updateSettings({
-        anonymousAccess:
-          typeof body.anonymousAccess === "boolean"
-            ? body.anonymousAccess
-            : current.anonymousAccess,
-        publicUrl: typeof body.publicUrl === "string" ? body.publicUrl : current.publicUrl,
-        upstreamTimeout:
-          typeof body.upstreamTimeout === "number" ? body.upstreamTimeout : current.upstreamTimeout,
-        allowedHosts: Array.isArray(body.allowedHosts)
-          ? body.allowedHosts.map((item) => String(item).trim()).filter(Boolean)
-          : current.allowedHosts,
-        originTokenEnabled:
-          typeof body.originTokenEnabled === "boolean"
-            ? body.originTokenEnabled
-            : current.originTokenEnabled,
-        originTokenHeader:
-          typeof body.originTokenHeader === "string"
-            ? body.originTokenHeader
-            : current.originTokenHeader,
-        originTokenValue:
-          typeof body.originTokenValue === "string"
-            ? body.originTokenValue
-            : current.originTokenValue,
-        // 三项都按 `typeof === "number"` 判断而非真值判断——0 是合法取值
-        // （关闭 / 不限制），用 `body.x || current.x` 会把 0 悄悄吞回存量值。
-        backupAutoInterval: nextInterval,
-        backupKeepLast:
-          typeof body.backupKeepLast === "number" ? body.backupKeepLast : current.backupKeepLast,
-        backupRetentionDays:
-          typeof body.backupRetentionDays === "number"
-            ? body.backupRetentionDays
-            : current.backupRetentionDays,
-        // 运行期策略 13 项同口径：用 `typeof === "number"` 而非真值判断，
-        // 否则 0（禁用作业 / 不限制）会被当成"没传"而悄悄保留旧值。
-        blobGcInterval: num(body.blobGcInterval, current.blobGcInterval),
-        storageCleanupInterval: num(body.storageCleanupInterval, current.storageCleanupInterval),
-        backupOrphanCleanupInterval: num(
-          body.backupOrphanCleanupInterval,
-          current.backupOrphanCleanupInterval,
-        ),
-        trashGcInterval: num(body.trashGcInterval, current.trashGcInterval),
-        upstreamProbeInterval: num(body.upstreamProbeInterval, current.upstreamProbeInterval),
-        backupOrphanGraceHours: num(body.backupOrphanGraceHours, current.backupOrphanGraceHours),
-        storageMetadataRetentionDays: num(
-          body.storageMetadataRetentionDays,
-          current.storageMetadataRetentionDays,
-        ),
-        storageTempMaxAgeHours: num(body.storageTempMaxAgeHours, current.storageTempMaxAgeHours),
-        trashRetentionDays: num(body.trashRetentionDays, current.trashRetentionDays),
-        trashMaxBytes: num(body.trashMaxBytes, current.trashMaxBytes),
-        autoBlockBaseSeconds: num(body.autoBlockBaseSeconds, current.autoBlockBaseSeconds),
-        searchTimeoutSeconds: num(body.searchTimeoutSeconds, current.searchTimeoutSeconds),
-        capacityCacheTtlSeconds: num(body.capacityCacheTtlSeconds, current.capacityCacheTtlSeconds),
-      }),
-    );
+    const updated = store.updateSettings({
+      anonymousAccess:
+        typeof body.anonymousAccess === "boolean" ? body.anonymousAccess : current.anonymousAccess,
+      publicUrl: typeof body.publicUrl === "string" ? body.publicUrl : current.publicUrl,
+      upstreamTimeout:
+        typeof body.upstreamTimeout === "number" ? body.upstreamTimeout : current.upstreamTimeout,
+      allowedHosts: Array.isArray(body.allowedHosts)
+        ? body.allowedHosts.map((item) => String(item).trim()).filter(Boolean)
+        : current.allowedHosts,
+      originTokenEnabled:
+        typeof body.originTokenEnabled === "boolean"
+          ? body.originTokenEnabled
+          : current.originTokenEnabled,
+      originTokenHeader:
+        typeof body.originTokenHeader === "string"
+          ? body.originTokenHeader
+          : current.originTokenHeader,
+      originTokenValue:
+        typeof body.originTokenValue === "string"
+          ? body.originTokenValue
+          : current.originTokenValue,
+      // 三项都按 `typeof === "number"` 判断而非真值判断——0 是合法取值
+      // （关闭 / 不限制），用 `body.x || current.x` 会把 0 悄悄吞回存量值。
+      backupAutoInterval: nextInterval,
+      backupKeepLast:
+        typeof body.backupKeepLast === "number" ? body.backupKeepLast : current.backupKeepLast,
+      backupRetentionDays:
+        typeof body.backupRetentionDays === "number"
+          ? body.backupRetentionDays
+          : current.backupRetentionDays,
+      // 运行期策略 13 项同口径：用 `typeof === "number"` 而非真值判断，
+      // 否则 0（禁用作业 / 不限制）会被当成"没传"而悄悄保留旧值。
+      blobGcInterval: num(body.blobGcInterval, current.blobGcInterval),
+      storageCleanupInterval: num(body.storageCleanupInterval, current.storageCleanupInterval),
+      backupOrphanCleanupInterval: num(
+        body.backupOrphanCleanupInterval,
+        current.backupOrphanCleanupInterval,
+      ),
+      trashGcInterval: num(body.trashGcInterval, current.trashGcInterval),
+      upstreamProbeInterval: num(body.upstreamProbeInterval, current.upstreamProbeInterval),
+      backupOrphanGraceHours: num(body.backupOrphanGraceHours, current.backupOrphanGraceHours),
+      storageMetadataRetentionDays: num(
+        body.storageMetadataRetentionDays,
+        current.storageMetadataRetentionDays,
+      ),
+      storageTempMaxAgeHours: num(body.storageTempMaxAgeHours, current.storageTempMaxAgeHours),
+      trashRetentionDays: num(body.trashRetentionDays, current.trashRetentionDays),
+      trashMaxBytes: num(body.trashMaxBytes, current.trashMaxBytes),
+      autoBlockBaseSeconds: num(body.autoBlockBaseSeconds, current.autoBlockBaseSeconds),
+      searchTimeoutSeconds: num(body.searchTimeoutSeconds, current.searchTimeoutSeconds),
+      capacityCacheTtlSeconds: num(body.capacityCacheTtlSeconds, current.capacityCacheTtlSeconds),
+    });
+    // 响应里带上 mihomoBin，与 GET /settings 同口径：前端保存后会重拉并据此回填。
+    return HttpResponse.json({ ...updated, mihomoBin: mockMihomoBin });
   }),
 
   // 当前节点统一审计观测。旧 /audit-logs 仍保留在下方兼容既有页面。
@@ -4579,6 +4589,82 @@ export const handlers = [
       message: "上游响应 HTTP 200",
     });
   }),
+
+  // —— 受管 mihomo 观测：实时指标 + 分钟级流量趋势 ——
+  //
+  // 这两个端点是非契约端点（形状见 apps/server/internal/api/outbound_proxy_stats_handlers.go），
+  // 但不加 handler 的后果很吵：设置页每 5s 打一次 /stats，MSW 对未匹配请求按网络错误
+  // 透传，控制台被刷红、流量面板永远停在错误态，等于在 mock 模式下无法验收这块 UI。
+  //
+  // 口径与真实服务端保持一致：非 mihomo 类型 / 无运行实例返回 available=false + reason，
+  // 而不是用 0 冒充流量（0 会被读成「确实没流量」，与「读不到」是两回事）。
+  http.get("*/api/v1/outbound-proxies/:id/stats", ({ request, params }) => {
+    const denied = adminUnauthorized(request);
+    if (denied) {
+      return denied;
+    }
+    const id = Number(params.id);
+    const target = mockOutboundProxies.find((p) => p.id === id);
+    if (!target) {
+      return err("not_found", "出站代理不存在", 404);
+    }
+    if (target.kind !== "mihomo") {
+      return HttpResponse.json({
+        proxyId: id,
+        available: false,
+        reason: "该代理类型不提供流量统计（仅 Mihomo 受管节点支持）",
+        uploadBytes: 0,
+        downloadBytes: 0,
+        activeConnections: 0,
+      });
+    }
+    const counters = mockTrafficCounters(id);
+    return HttpResponse.json({
+      proxyId: id,
+      available: true,
+      uploadBytes: counters.uploadBytes,
+      downloadBytes: counters.downloadBytes,
+      activeConnections: 2,
+    });
+  }),
+
+  http.get("*/api/v1/outbound-proxies/:id/traffic", ({ request, params }) => {
+    const denied = adminUnauthorized(request);
+    if (denied) {
+      return denied;
+    }
+    const id = Number(params.id);
+    const target = mockOutboundProxies.find((p) => p.id === id);
+    if (!target) {
+      return err("not_found", "出站代理不存在", 404);
+    }
+    const url = new URL(request.url);
+    const toSec = parseMockTrafficTime(url.searchParams.get("to"), Math.floor(Date.now() / 1000));
+    const fromSec = parseMockTrafficTime(url.searchParams.get("from"), toSec - 3600);
+    // 校验口径与后端一致：from 必须早于 to，跨度上限 7 天。
+    if (fromSec >= toSec) {
+      return err("bad_request", "from 必须早于 to", 400);
+    }
+    if (toSec - fromSec > 7 * 24 * 3600) {
+      return err("bad_request", "时间跨度不得超过 7 天", 400);
+    }
+    // 非 mihomo 类型本就没有采样：返回空 points，界面落到「没有采样数据」。
+    const points = target.kind === "mihomo" ? mockTrafficPoints(id, fromSec, toSec) : [];
+    let totalUpload = 0;
+    let totalDownload = 0;
+    for (const p of points) {
+      totalUpload += p.uploadBytes;
+      totalDownload += p.downloadBytes;
+    }
+    return HttpResponse.json({
+      proxyId: id,
+      from: new Date(fromSec * 1000).toISOString(),
+      to: new Date(toSec * 1000).toISOString(),
+      points,
+      totalUpload,
+      totalDownload,
+    });
+  }),
 ];
 
 interface MockOutboundProxy {
@@ -4647,6 +4733,14 @@ function decorateRepoOutboundProxyName<T extends { outboundProxyId?: number }>(
 let mockOutboundProxySeq = 0;
 const mockOutboundProxies: MockOutboundProxy[] = [];
 
+// mockMihomoBin 是「用户配置的 mihomo 路径」这一实例级设置的 mock 值。
+//
+// 为什么不复用 GET /outbound-proxies 里的 mihomoBinary：那是后端**解析后的生效路径**，
+// 两者语义不同（配置值可能为空 = 自动探测，也可能配了但解析失败）。编辑弹窗用配置值
+// 回填、用生效路径做提示，mock 必须能分别给出这两个数，否则验收不到「配置失败」分支。
+// 默认空串 = 未配置（与真实后端的初始状态一致），此时生效路径仍由代理列表给出。
+let mockMihomoBin = "";
+
 // mockOutboundProxiesSeed 返回种子代理池的**新副本**。
 // 每次返回新对象，避免 reset 后残留上一条用例的字段改动。
 function mockOutboundProxiesSeed(): MockOutboundProxy[] {
@@ -4692,4 +4786,68 @@ function maxOutboundProxyId(): number {
 export function resetMockOutboundProxies(): void {
   mockOutboundProxies.splice(0, mockOutboundProxies.length, ...mockOutboundProxiesSeed());
   mockOutboundProxySeq = maxOutboundProxyId();
+  // mihomo 路径同属本文件侧的代理运行配置，一并复位：否则上一条用例保存的路径
+  // 会带进下一条用例的编辑弹窗回填值里。
+  mockMihomoBin = "";
+}
+
+// mockTrafficEpochMs 是本次 mock 会话的时间原点，用于生成**单调递增**的累计字节。
+//
+// 为什么不能返回固定值：界面显示的速率是相邻两次采样的差分再除以间隔，
+// 累计值不变时差分恒为 0，面板会稳定显示 0 B/s——那是「确实没流量」的样子，
+// 正好是这次要修的反面。
+const mockTrafficEpochMs = Date.now();
+
+// mockTrafficCounters 按「会话已过秒数 × 恒定速率」生成当前累计收发字节。
+// 结果随时间单调上升，因此前端算出的速率是一个稳定的正数，能看出曲线在动。
+function mockTrafficCounters(id: number): { uploadBytes: number; downloadBytes: number } {
+  const elapsedSec = Math.max(Math.floor((Date.now() - mockTrafficEpochMs) / 1000), 1);
+  return {
+    uploadBytes: elapsedSec * (1024 + id * 64),
+    downloadBytes: elapsedSec * (4096 + id * 256),
+  };
+}
+
+// parseMockTrafficTime 解析 from / to：支持 RFC3339 与 Unix 秒，解析失败用兜底值。
+// 与后端 parseTrafficTime 同口径，避免 mock 与真机对同一请求给出不同区间。
+function parseMockTrafficTime(raw: string | null, fallbackSec: number): number {
+  const text = (raw ?? "").trim();
+  if (!text) {
+    return fallbackSec;
+  }
+  if (/^\d+$/.test(text)) {
+    return Number(text);
+  }
+  const parsed = Date.parse(text);
+  return Number.isNaN(parsed) ? fallbackSec : Math.floor(parsed / 1000);
+}
+
+// mockTrafficPoints 生成分钟桶序列。
+//
+// 波形由桶序号确定：同一时段的多次查询返回同一份数据，切换 1h/6h/24h 或重试时
+// 曲线不会无缘无故换形状（随机值会让人以为是真实流量在变）。
+// 少量桶留空（phase 命中 0）以模拟真实数据里的断点，顺带验证图表的缺口处理。
+function mockTrafficPoints(
+  id: number,
+  fromSec: number,
+  toSec: number,
+): Array<{ bucket: string; uploadBytes: number; downloadBytes: number }> {
+  // 对齐到分钟边界：桶按分钟落盘，不对齐会漏算首尾两个桶（与后端一致）。
+  const fromBucket = Math.floor(fromSec / 60) * 60;
+  const toBucket = Math.floor(toSec / 60) * 60;
+  const points: Array<{ bucket: string; uploadBytes: number; downloadBytes: number }> = [];
+  for (let bucket = fromBucket; bucket <= toBucket; bucket += 60) {
+    const minuteIndex = bucket / 60 + id * 7;
+    const phase = minuteIndex % 97;
+    if (phase === 0) {
+      continue;
+    }
+    const wave = 1 + Math.sin(phase / 6);
+    points.push({
+      bucket: new Date(bucket * 1000).toISOString(),
+      uploadBytes: Math.round((2 + wave * 3) * 1024),
+      downloadBytes: Math.round((6 + wave * 11) * 4096),
+    });
+  }
+  return points;
 }

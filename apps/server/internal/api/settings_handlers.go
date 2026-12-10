@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -89,6 +90,8 @@ type SettingsResponse struct {
 	OriginTokenEnabled bool     `json:"originTokenEnabled"`
 	OriginTokenHeader  string   `json:"originTokenHeader"`
 	OriginTokenValue   string   `json:"originTokenValue"`
+	// 受管 mihomo 可执行文件路径（节点本地；空 = 按默认顺序探测）。
+	MihomoBin string `json:"mihomoBin"`
 	// 自动备份与保留策略（运行时可改，保存后由作业下一轮读取生效）。
 	BackupAutoInterval  int `json:"backupAutoInterval"`
 	BackupKeepLast      int `json:"backupKeepLast"`
@@ -152,6 +155,8 @@ type SettingsRequest struct {
 	OriginTokenEnabled *bool     `json:"originTokenEnabled,omitempty"`
 	OriginTokenHeader  *string   `json:"originTokenHeader,omitempty"`
 	OriginTokenValue   *string   `json:"originTokenValue,omitempty"`
+	// 受管 mihomo 可执行文件路径（空串 = 回到默认探测顺序，是合法取值）。
+	MihomoBin *string `json:"mihomoBin,omitempty"`
 	// 自动备份三项（0 分别表示关闭 / 不限制，是合法取值）。
 	BackupAutoInterval  *int `json:"backupAutoInterval,omitempty"`
 	BackupKeepLast      *int `json:"backupKeepLast,omitempty"`
@@ -227,6 +232,7 @@ func (h *Handlers) settingsSnapshot() SettingsResponse {
 		OriginTokenEnabled: tokenEnabled,
 		OriginTokenHeader:  tokenHeader,
 		OriginTokenValue:   tokenValue,
+		MihomoBin:          h.settingServiceOrZero().MihomoBin(),
 		// 三项备份配置：0 是有意义的取值（关闭 / 不限制），照实返回不做回退，
 		// 否则界面无法区分"关闭"与"未配置"，也就无法把开关拨回关闭。
 		BackupAutoInterval:          h.settingServiceOrZero().BackupAutoIntervalSecs(),
@@ -741,6 +747,7 @@ func (h *Handlers) PutSettings(c *gin.Context) {
 		OriginTokenEnabled:  req.OriginTokenEnabled,
 		OriginTokenHeader:   req.OriginTokenHeader,
 		OriginTokenValue:    req.OriginTokenValue,
+		MihomoBin:           req.MihomoBin,
 		BackupAutoInterval:  intervalSecs,
 		BackupKeepLast:      req.BackupKeepLast,
 		BackupRetentionDays: req.BackupRetentionDays,
@@ -860,6 +867,11 @@ func validateSettingsRequest(req SettingsRequest, curEnabled bool, curHeader, cu
 	}
 	if req.AllowedHosts != nil {
 		if err := validateHostList(*req.AllowedHosts); err != nil {
+			return err
+		}
+	}
+	if req.MihomoBin != nil {
+		if err := validateMihomoBinPath(*req.MihomoBin); err != nil {
 			return err
 		}
 	}
@@ -993,6 +1005,47 @@ func validateHostname(host string) error {
 func validateSecs(v int) error {
 	if v < minConfigSecs || v > maxConfigSecs {
 		return fmt.Errorf("取值须在 %d–%d 之间", minConfigSecs, maxConfigSecs)
+	}
+	return nil
+}
+
+// validateMihomoBinPath 校验受管 mihomo 的二进制路径。
+//
+// 为什么只做形状校验、不在这里 os.Stat：这个值来自请求体（管理员填的），
+// 在请求路径上对用户输入做文件系统探测属于「不可控数据用于路径表达式」，
+// 静态分析会（正确地）报出来。更要紧的是语义：**「这个文件能不能用」的权威答案
+// 是能力探测**（`mihomo -v`，一并检查架构、动态库、执行位），前端也已把
+// 「已配置的路径当前不可用」显示出来。在这里 Stat 只能回答「此刻有没有这个文件」，
+// 既区分不了「还没装」与「写错了」，又会堵死「先配好、后装二进制」的顺序。
+//
+// 因此这里只挡明显非法的形状，既保留早期反馈，又不对用户输入做越权的探测：
+//   - 空串：回到自动探测（环境变量 → 数据目录 → PATH），合法；
+//   - 纯命令名（如 mihomo）：交给 PATH 解析，合法；
+//   - 含路径分隔符：必须是绝对路径，且不得包含上级目录引用（`..`）。
+func validateMihomoBinPath(v string) error {
+	trimmed := strings.TrimSpace(v)
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > 512 {
+		return errors.New("mihomo 二进制路径过长（上限 512 字节）")
+	}
+	if strings.ContainsRune(trimmed, 0) {
+		return errors.New("mihomo 二进制路径含非法字符")
+	}
+	if !strings.ContainsAny(trimmed, `/\`) {
+		// 纯命令名：由 PATH 解析，此处不校验存在性。
+		return nil
+	}
+	if !filepath.IsAbs(trimmed) {
+		return errors.New("mihomo 二进制路径必须为绝对路径，或只写命令名（交给 PATH 查找）")
+	}
+	// 拒绝 `..` 段：绝对路径里出现上级目录引用只会让最终目标难以从配置本身读懂，
+	// 也没有正当用途（要指向上级目录直接写完整路径即可）。
+	for _, seg := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return errors.New("mihomo 二进制路径不得包含上级目录引用（..）")
+		}
 	}
 	return nil
 }

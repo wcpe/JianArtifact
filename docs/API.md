@@ -164,6 +164,9 @@
 - `GET/PUT /api/v1/settings`：实例基础设置（匿名访问开关、对外基础 URL、上游超时、域名白名单、回源 Token、遗留的同步间隔项，以及**自动备份与保留策略**三项）；全部为节点本地配置，不参与任何跨实例传播。
   - FR-40 追加的三个字段：`backupAutoInterval`（秒，`0` = 关闭）、`backupKeepLast`（份，`0` = 不按份数限制）、`backupRetentionDays`（天，`0` = 不限天数）。**三项的 `0` 都是合法取值**，不是"未设置"，因此既可读也会照写；写后由 `backup-auto` 作业在下一轮读取生效（**无需重启**）。
   - 校验：三项均拒绝负数；上限分别为 30 天 / 1000 份 / 3650 天，超限返回 400（防手滑录入无意义的大值，而不是静默接受）。
+  - `mihomoBin`（受管 Mihomo 可执行文件路径）：留空 = 回到自动探测，即「环境变量 `JIAN_MIHOMO_BIN` →
+    数据目录 `data/bin/mihomo` → 系统 `PATH`」。**保存即生效**：能力缓存被立即清空，
+    已运行实例在下次回源或代理配置变更时按新路径拉起，无需重启服务。写入的路径必须能被服务进程读取并执行。
 - 既有 `/api/v1/observability/audit/*` 概览、记录、风险批次、通知和确认保留原有语义。旧响应不再返回 `tokenPreview` 或 `bodyPreview`；请求 ID、`clientIp` 前缀筛选和历史确认不变，不改写已保存的记录。
 - **安全事件查询**使用同一前缀下的四个 `GET`。仅限当前节点的全局管理员交互会话；未认证为 `401`，普通用户或机器凭据为 `403`，均先于参数和事件存在性检查。字段以 [OpenAPI](../api/openapi.yaml) 为准。
   - `security-events`：必须提供 RFC 3339 的 `from`、`to`，按发生时间查半开区间 `[from,to)`，最长 30 天。`Z` 或合法数字时差均按同一 UTC 时刻比较；边界必须能精确表示为毫秒，第三位小数后的零可保留，有非零位则返回 `400`，不截断。`ip` 是客户端 IP 精确匹配，`cidr` 是网段匹配，不能同时使用。可叠加类型、结果、主体、仓库、关联标识或对象键。`limit` 默认 50，范围 1–100；不接受空值、重复或未知参数，不提供 offset 或总数。
@@ -181,6 +184,10 @@
 
 - `GET /api/v1/outbound-proxies`：列出代理池，并附带本机 Mihomo 运行时能力（`available` / `binaryPath` / `version`）。
   `available` 为 false 既包含「找不到可执行文件」，也包含「找到了但跑不起来」（架构不符、缺动态库）。
+  `mihomoBinary` 是**当前生效**的路径：设置了 `mihomoBin` 且该路径能解析时以它为准，否则是自动探测结果；
+  都拿不到时省略该字段（**不是空串**）。因此读它与读 `mihomoBin` 的语义不同——
+  想展示/回填「用户配置了什么」请读 `GET /api/v1/settings` 的 `mihomoBin`；
+  `mihomoBinary` 只回答「本次实际会用哪个文件」。
 - `GET /api/v1/outbound-proxies/{id}` / `POST` / `PUT` / `DELETE`：CRUD。
   - 支持的 `kind`：`http`（含 https CONNECT）、`socks5`、`socks5h`、`mihomo`。
     **`socks5` 与 `socks5h` 在本实现中等价**，两者都把域名交给代理解析（不存在「本地解析的 socks5」变体）。
@@ -196,6 +203,26 @@
 - `POST /api/v1/outbound-proxies/{id}/test`：测试该代理到目标公网地址的连通性。
   目标经与回源相同的 SSRF 策略校验；失败响应只给**按类别归一的固定文案**，
   不回传底层错误文本（其中可能含子进程 stderr 的配置片段）。
+- `GET /api/v1/outbound-proxies/{id}/stats`：单个代理的实时指标
+  （`available` / `uploadBytes` / `downloadBytes` / `activeConnections`）。
+  **仅 `kind=mihomo` 有数据**：`http` / `socks5` / `socks5h` 是被动转发的裸连接、没有管理 API，
+  对它们返回 `available=false` 并给出 `reason`，**绝不返回 0**——0 会被读成「确实没跑流量」。
+  `available=false` 有三种来源，含义与处置完全不同：代理不存在 → **`404`**；类型不支持统计 →
+  `reason` 明说该类型无统计；`mihomo` 实例异常或管理 API 报错 → `reason` 指向实例故障。
+  **口径**：数字来自受管 mihomo 子进程自身的累计收发字节，与 JianArtifact 的下载计数无关，
+  也不是「某个仓库用掉多少带宽」；进程重启后累计值归零。
+- `GET /api/v1/outbound-proxies/{id}/traffic?from=&to=`：该代理的分钟级流量趋势。
+  `from` / `to` 接受 RFC 3339 或 Unix 秒，缺省最近 1 小时；单次跨度上限 7 天。
+  **参数非法一律 `400`**（不静默回落到默认窗口——那会让人对着一个自己没要求的区间下结论）；
+  代理不存在 `404`（与 `/stats` 同口径，否则「id 写错」和「这段没流量」在界面上同形）；
+  `from` 不早于 `to` 也是 `400`。
+  响应给出 `points[]`（分钟桶起点与上下行字节）与区间合计 `totalUpload` / `totalDownload`，
+  合计始终等于 `points` 求和。**桶边界取保守口径**：两端被部分覆盖的分钟桶不计入
+  （桶内没有分钟级分布信息，算进来就会把区间外的流量计入本次合计）。
+  **空闲分钟不落库**，所以「`points` 为空」等价于「这段时间没有流量」，而不是「采样坏了」。
+- 上述两个观测端点**不进 [`../api/openapi.yaml`](../api/openapi.yaml)**：与 `GET /api/v1/search/index`、
+  storage-health 同一先例——只服务管理端的观测展示，形状随「还能从受管进程读到什么」演进，
+  不构成协议客户端依赖的稳定面。其余出站代理端点（CRUD 与 `/test`）仍在契约内。
 
 仓库侧新增两个 proxy 专属配置项：`outboundProxyId`（绑定代理池中的某个代理）与 `negativeCacheTtlSeconds`
 （`0` = 关闭负缓存每次实时回源，`1–3600` = 自定义秒数，缺省 = 继承全局；`-1` 仅在**更新 proxy** 时表示
