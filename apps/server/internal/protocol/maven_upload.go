@@ -245,6 +245,7 @@ func (h *MavenHandler) UploadForm(c *gin.Context) {
 	}
 	out, err := meta.encode()
 	if err != nil {
+		logInternalError(c, "生成 maven-metadata.xml", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "生成 maven-metadata.xml 失败")
 		return
 	}

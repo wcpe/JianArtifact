@@ -70,6 +70,9 @@ func (d *Dispatcher) route(c *gin.Context) artifactHandler {
 		if errors.Is(err, domain.ErrNotFound) {
 			return dispatchErrorHandler{status: http.StatusNotFound, code: "not_found", message: "仓库不存在"}
 		}
+		// 数据库异常等未映射错误：500 出口同样要留下错误值，否则无从区分
+		// 「仓库不存在」与「元数据查询失败」。
+		logInternalError(c, "仓库元数据查询", err)
 		return dispatchErrorHandler{status: http.StatusInternalServerError, code: "internal", message: "内部错误"}
 	}
 	withRepositorySnapshot(c, repo)
@@ -359,6 +362,7 @@ func (h *MavenHandler) serveGroupMetadata(c *gin.Context, repo *repository.Repos
 	}
 	out, err := merged.encode()
 	if err != nil {
+		logInternalError(c, "maven-metadata 序列化", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "内部错误")
 		return
 	}

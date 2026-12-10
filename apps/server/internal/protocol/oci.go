@@ -118,12 +118,13 @@ func (h *OCIHandler) Post(c *gin.Context) {
 	if err != nil {
 		h.auditRejected(c, "oci.blob.put", repo, ociAuditPath(c.Param("rest")), publishRejectionDetail(err))
 		h.recordQuotaRejection(err)
-		writeOCIError(c, ociStatus(err), ociCode(err), "blob 发布被拒绝")
+		writeOCIErr(c, err, "blob 发布被拒绝")
 		return
 	}
 	file, err := h.oci.CreateUploadTemp()
 	if err != nil {
 		settle(false, 0)
+		logInternalError(c, "创建上传暂存", err)
 		writeOCIError(c, http.StatusInternalServerError, "BLOB_UPLOAD_INVALID", "创建上传暂存失败")
 		return
 	}
@@ -131,6 +132,7 @@ func (h *OCIHandler) Post(c *gin.Context) {
 	if err := file.Close(); err != nil {
 		_ = os.Remove(filePath)
 		settle(false, 0)
+		logInternalError(c, "关闭上传暂存", err)
 		writeOCIError(c, http.StatusInternalServerError, "BLOB_UPLOAD_INVALID", "关闭上传暂存失败")
 		return
 	}
@@ -182,6 +184,7 @@ func (h *OCIHandler) Patch(c *gin.Context) {
 	}
 	file, err := os.OpenFile(session.filePath, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
+		logInternalError(c, "打开上传暂存", err)
 		writeOCIError(c, http.StatusInternalServerError, "BLOB_UPLOAD_INVALID", "打开上传暂存失败")
 		return
 	}
@@ -190,7 +193,7 @@ func (h *OCIHandler) Patch(c *gin.Context) {
 	if errors.Is(err, domain.ErrQuotaExceeded) {
 		h.auditRejected(c, "oci.blob.put", repo, ociAuditPath(c.Param("rest")), "quota_exceeded")
 		cleanup = h.closeUploadLocked(id, session, false)
-		writeOCIError(c, ociStatus(err), ociCode(err), "blob 发布被拒绝")
+		writeOCIErr(c, err, "blob 发布被拒绝")
 		return
 	}
 	if err != nil {
@@ -198,6 +201,7 @@ func (h *OCIHandler) Patch(c *gin.Context) {
 		return
 	}
 	if closeErr != nil {
+		logInternalError(c, "关闭上传暂存", closeErr)
 		writeOCIError(c, http.StatusInternalServerError, "BLOB_UPLOAD_INVALID", "关闭上传暂存失败")
 		return
 	}
@@ -239,7 +243,7 @@ func (h *OCIHandler) Put(c *gin.Context) {
 func (h *OCIHandler) getManifest(c *gin.Context, repo, image, reference string) {
 	asset, rc, err := h.oci.ResolveManifest(c.Request.Context(), repo, image, reference)
 	if err != nil {
-		writeOCIError(c, ociStatus(err), ociCode(err), "manifest 不存在")
+		writeOCIErr(c, err, "manifest 不存在")
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -251,7 +255,7 @@ func (h *OCIHandler) getManifest(c *gin.Context, repo, image, reference string) 
 func (h *OCIHandler) getBlob(c *gin.Context, repo, image, digest string) {
 	asset, rc, err := h.oci.ResolveBlob(c.Request.Context(), repo, image, digest)
 	if err != nil {
-		writeOCIError(c, ociStatus(err), ociCode(err), "blob 不存在")
+		writeOCIErr(c, err, "blob 不存在")
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -263,7 +267,7 @@ func (h *OCIHandler) getBlob(c *gin.Context, repo, image, digest string) {
 func (h *OCIHandler) getTags(c *gin.Context, repo, image string) {
 	tags, err := h.oci.Tags(c.Request.Context(), repo, image)
 	if err != nil {
-		writeOCIError(c, ociStatus(err), ociCode(err), "tag 列表不存在")
+		writeOCIErr(c, err, "tag 列表不存在")
 		return
 	}
 	c.Header("Docker-Distribution-API-Version", "registry/2.0")
@@ -281,7 +285,7 @@ func (h *OCIHandler) putManifest(c *gin.Context, repo, image, reference string) 
 	if err != nil {
 		h.auditRejected(c, "oci.manifest.put", repo, ociManifestPolicyPath(image, reference), publishRejectionDetail(err))
 		h.recordQuotaRejection(err)
-		writeOCIError(c, ociStatus(err), ociCode(err), "manifest 发布被拒绝")
+		writeOCIErr(c, err, "manifest 发布被拒绝")
 		return
 	}
 	defer func() { settle(false) }()
@@ -295,7 +299,7 @@ func (h *OCIHandler) putManifest(c *gin.Context, repo, image, reference string) 
 	result, err := h.oci.PutManifest(repo, image, reference, body, defaultContentType(c.GetHeader("Content-Type")))
 	if err != nil {
 		h.auditRejected(c, "oci.manifest.put", repo, ociManifestPolicyPath(image, reference), publishRejectionDetail(err))
-		writeOCIError(c, ociStatus(err), ociCode(err), "manifest 发布失败")
+		writeOCIErr(c, err, "manifest 发布失败")
 		return
 	}
 	h.ociAdmissionMark(c, candP, candRow, result.AssetID)
@@ -343,6 +347,7 @@ func (h *OCIHandler) completeUpload(c *gin.Context, repo, image, id string) {
 	}
 	file, err := os.OpenFile(session.filePath, os.O_RDWR|os.O_APPEND, 0)
 	if err != nil {
+		logInternalError(c, "打开上传暂存", err)
 		writeOCIError(c, http.StatusInternalServerError, "BLOB_UPLOAD_INVALID", "打开上传暂存失败")
 		return
 	}
@@ -352,7 +357,7 @@ func (h *OCIHandler) completeUpload(c *gin.Context, repo, image, id string) {
 			h.auditRejected(c, "oci.blob.put", repo, ociAuditPath(c.Param("rest")), "quota_exceeded")
 			h.recordQuotaRejection(err)
 			cleanup = h.closeUploadLocked(id, session, false)
-			writeOCIError(c, ociStatus(err), ociCode(err), "blob 发布被拒绝")
+			writeOCIErr(c, err, "blob 发布被拒绝")
 			return
 		}
 		writeOCIError(c, http.StatusBadRequest, "BLOB_UPLOAD_INVALID", "上传数据无效")
@@ -362,10 +367,11 @@ func (h *OCIHandler) completeUpload(c *gin.Context, repo, image, id string) {
 	if err := h.validateUnresolvedPublish(c, repo, path); err != nil {
 		h.auditRejected(c, "oci.blob.put", repo, path, publishRejectionDetail(err))
 		cleanup = h.closeUploadLocked(id, session, false)
-		writeOCIError(c, ociStatus(err), ociCode(err), "blob 发布被拒绝")
+		writeOCIErr(c, err, "blob 发布被拒绝")
 		return
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		logInternalError(c, "读取上传暂存", err)
 		writeOCIError(c, http.StatusInternalServerError, "BLOB_UPLOAD_INVALID", "读取暂存失败")
 		return
 	}
@@ -383,13 +389,14 @@ func (h *OCIHandler) completeUpload(c *gin.Context, repo, image, id string) {
 	asset, err := h.oci.PutBlob(repo, digest, blobSrc)
 	if err != nil {
 		h.auditRejected(c, "oci.blob.put", repo, path, publishRejectionDetail(err))
-		writeOCIError(c, ociStatus(err), ociCode(err), "blob 发布失败")
+		writeOCIErr(c, err, "blob 发布失败")
 		return
 	}
 	h.ociAdmissionMark(c, candP, candRow, asset.ID)
 	closeErr := file.Close()
 	cleanup = h.closeUploadLocked(id, session, true)
 	if closeErr != nil {
+		logInternalError(c, "关闭上传暂存", closeErr)
 		writeOCIError(c, http.StatusInternalServerError, "BLOB_UPLOAD_INVALID", "关闭上传暂存失败")
 		return
 	}
@@ -404,7 +411,7 @@ func (h *OCIHandler) completeDirectUpload(c *gin.Context, repo, image, digest st
 	if err != nil {
 		h.auditRejected(c, "oci.blob.put", repo, path, publishRejectionDetail(err))
 		h.recordQuotaRejection(err)
-		writeOCIError(c, ociStatus(err), ociCode(err), "blob 发布被拒绝")
+		writeOCIErr(c, err, "blob 发布被拒绝")
 		return
 	}
 	defer func() { settle(false, 0) }()
@@ -426,7 +433,7 @@ func (h *OCIHandler) completeDirectUpload(c *gin.Context, repo, image, digest st
 	if err != nil {
 		h.auditRejected(c, "oci.blob.put", repo, path, publishRejectionDetail(err))
 		h.recordQuotaRejection(err)
-		writeOCIError(c, ociStatus(err), ociCode(err), "blob 发布失败")
+		writeOCIErr(c, err, "blob 发布失败")
 		return
 	}
 	h.ociAdmissionMark(c, candP, candRow, asset.ID)
@@ -578,6 +585,17 @@ func validOCIDigest(value string) (string, bool) {
 func writeOCIError(c *gin.Context, status int, code, message string) {
 	c.Header("Docker-Distribution-API-Version", "registry/2.0")
 	c.JSON(status, gin.H{"errors": []gin.H{{"code": code, "message": message}}})
+}
+
+// writeOCIErr 按 ociStatus/ociCode 把领域错误映射为 Distribution 错误响应。
+// 未映射错误会落到 5xx：这种出口原先只回响应、丢弃错误值，出现时无从诊断，
+// 故先记日志（口径同 writeAssetErr 的 500 兜底）。4xx 属正常拒绝，不记日志。
+func writeOCIErr(c *gin.Context, err error, message string) {
+	status := ociStatus(err)
+	if status >= http.StatusInternalServerError {
+		logInternalError(c, "OCI 错误兜底", err)
+	}
+	writeOCIError(c, status, ociCode(err), message)
 }
 
 // writeOCIUnauthorized 以 Distribution v2 的错误信封和 Basic 质询拒绝未认证请求，

@@ -367,6 +367,7 @@ func writeDataHead(c *gin.Context, status int, contentType string, data []byte) 
 func writeJSONHead(c *gin.Context, status int, v any, contentType string) {
 	b, err := json.Marshal(v)
 	if err != nil {
+		logInternalError(c, "序列化 PyPI 响应", err)
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "序列化响应失败")
 		return
 	}
