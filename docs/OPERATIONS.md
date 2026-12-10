@@ -855,3 +855,96 @@ jianartifact backup drill <包标识> --level deep   # 深校验：逐 blob 比�
 - **迁移卡住**：检查任务状态、报告和密钥是否保持不变，使用显式恢复，不要把来源凭据或内部地址复制到工单。
 
 排障输出只保留稳定错误码、阶段、脱敏原因、恢复提示和必要时间/序号；禁止粘贴令牌、Authorization、环境变量值、内部地址或系统路径。
+
+## 8. 性能压测（k6）
+
+`scripts/load/` 是一条命令可复跑的**真实服务 HTTP 压测装置**（FR-150），用于产出基线证据：并发稳定、大文件与内存解耦、proxy 冷回源 / 热命中、同键并发首拉（single-flight 合并）与 group 聚合读。它**不进质量门禁**、不设阈值，也不承诺跨机数字。
+
+### 8.1 安装 k6
+
+基线工具链钉在 **k6 v2.3（主版本 2）**。跨主版本的执行器与计时口径都可能变化，换版本请在报告里注明，不要与 v2.3 的数字直接比较。
+
+- Windows：`winget install k6 --source winget`，或下载便携版压缩包解压后直接使用；
+- macOS：`brew install k6`；
+- Debian / Ubuntu：按 k6 官方安装文档加入软件源后安装。
+
+包装脚本按「`$env:K6_BIN` / `K6_BIN` → PATH 上的 `k6`」顺序查找；都没有时给出中文安装提示并以退出码 2 结束。
+
+### 8.2 一条命令复跑
+
+```powershell
+scripts/load/run.ps1 -Scenario hosted-mixed -Vus 16 -Duration 30s
+```
+
+```bash
+scripts/load/run.sh --scenario hosted-mixed --vus 16 --duration 30s
+```
+
+包装脚本串起整条链路：采集构建工作区的来源标识（git 短 commit / 分支 / dirty，并注入二进制）→ 构建 dev-only 压测 harness → 启动并等待 `/readyz` → 跑 k6 → 期间紧密采样 `/metrics` → 采集桩上游回源计数前后值 → 写报告（含失败响应体取证与运行时间线）→ 收尾清理（临时数据目录与进程）。
+
+退出码（两个脚本一致）：
+
+| 退出码 | 含义                                                                   |
+| ------ | ---------------------------------------------------------------------- |
+| 0      | 成功（k6 退出码为 0，错误率为 0，且全部判定通过）                      |
+| 1      | k6 自身失败（k6 退出码非 0，详见 stdout / stderr）                     |
+| 2      | 参数 / 环境错误（含未找到 `go` / `curl` / `k6`）                       |
+| 3      | 装置启动失败（构建失败、握手或就绪超时、k6 结果文件缺失）              |
+| 4      | 判定不通过（错误率 > 0，或有 `ok=false` 的判定）——报告仍会正常写出     |
+| 5      | 报告 JSON 自检失败（写出的报告不是合法 JSON，属装置缺陷；仅 `run.sh`） |
+
+退出码非 0 时报告依然写出：`run.sh` 与 `run.ps1` 都在写盘后做一次 JSON 自检（`run.sh` 依次尝试 `jq` / `python3` / `node`，三者都不可用时明确提示「未校验」；`run.ps1` 用 `ConvertFrom-Json`），坏的报告不会被当成证据。
+
+场景（`-Scenario` / `--scenario`）：
+
+| 场景                 | 覆盖                                         | 默认并发 |
+| -------------------- | -------------------------------------------- | -------- |
+| `hosted-mixed`       | hosted 小文件并发混合读写                    | 16       |
+| `hosted-large`       | hosted 大文件流式上传 / 下载（默认 64MiB）   | 2        |
+| `proxy-cold-hot`     | proxy 冷回源 vs 热命中                       | 16       |
+| `proxy-singleflight` | 同键并发首拉（single-flight 合并）           | 16       |
+| `group-read`         | group 聚合读（hosted 成员 + proxy 成员路径） | 16       |
+
+常用参数：`-Vus` / `--vus`、`-Duration` / `--duration`、`-Pool` / `--pool`（键池大小 = 预期冷回源次数）、`-HarnessArgs` / `--harness-args`（额外透传，例如 `-upstream-delay 300ms`）、`-K6` / `--k6`（显式指定 k6 可执行文件）、`-KeepArtifacts` / `--keep-artifacts`（保留临时目录排障）。
+
+### 8.3 报告口径
+
+报告写到 `dist/load-reports/<场景>-<时间戳>.json`（构建产物目录，不入库），同目录另存一份 k6 原始结构化结果 `*.k6.json`。字段口径：
+
+- **p50 / p95 / p99**：取自 k6 侧自建 Trend（毫秒），**不含预热**——预热固定在 k6 的 `setup()` 内完成，不进入任何自建指标；k6 内建 `http_req_duration` 含预热请求，仅作参考。分位依赖 k6 的 `summaryTrendStats`；若被 `K6_SUMMARY_TREND_STATS` 覆盖导致某项缺席，报告会回退到语义最近的统计量（p50→中位数/均值，p95/p99→最大值）并在 `decisions` 里注明「分位降级」，该值不作为分位结论。
+- **吞吐**：操作数 ÷ **测量窗口**。测量窗口 = `sum(iteration_duration) / VUS`（闭合模型下近似等于负载窗口，取自 k6 报告的 `window.seconds`），**剔除 k6 启动与 `setup()` 预热段**，两个脚本用同一定义。旧口径「k6 进程运行区间」保留为参考：报告里的 `wallClockSeconds`、`throughput.wallClockSeconds` 与 `throughput.wallClockOperationsPerSec` 都是它，含启动与预热，故吞吐会偏低（单飞这类短场景偏差可达数倍），**不可与测量窗口口径混用**。MB/s 按自建字节计数器计算。窗口取不到时退回 `wallClockSeconds` 并在 `throughput.windowSource` 标明 `fallback_wall_clock`。
+- **预热口径**：`parameters.warmupPerformed` / `warmupExcluded` / `warmupDetail` 按场景取真值——`hosted-*` 预热读 / 写代表路径，`proxy-cold-hot` 与 `group-read` 只预热 hosted 成员（proxy 成员必须保持冷态），`proxy-singleflight` **刻意不预热**（预热目标键会毁掉被测条件）。
+- **错误率**：自建 Rate（0..1 分数）；另有 `failureStatus` 给出失败请求的状态码区间（本次无失败样本时为 null）。
+- **失败取证（`failures` / `failuresNote`）**：`failureStatus` 只有状态码区间，服务端错误文案会随响应体一起丢掉（一次压测里 1×500 与 1×404 事后无法归因）。现在 k6 侧遇到**非 2xx** 时把响应体头部记成一行结构化日志（`LOADHARNESS_FAILURE|<status>|<path>|<bodySnippet>`，见 `scripts/load/lib.js`），两个包装脚本聚合成 `failures: [{status, path, bodySnippet, count}]`。片段截断到 500 字符并已脱敏：本机绝对路径 → `<本机路径>`、`Bearer` / JWT / `token=` 类赋值 → `<已脱敏>`、反斜杠归一为 `/`、换行折叠成空格、引号与竖线中和；`responseType: "binary"` 的正文按 UTF-8 解码，无正文时为空串。`count` 是三元组**被记录的条数**——k6 侧按 VU 去重（每个 VU 对每种 status+path+片段最多记一条，另设每 VU 8 类上限），因此并发下可能小于真实次数，**真实失败总数以 `failureStatus.count` 与 `errorRate` 为准**。之所以走日志行而不是 k6 报告字段：`handleSummary` 只能读聚合指标，自由文本没有跨 VU 通道（带标签文本不会出现在 `data.metrics` 里，声明 thresholds 也只生成一条按阈值标签集命名的子指标）。
+- **构建溯源（`provenance`）**：harness 是现场 `go build` 出来的，报告必须能对上源码。`harnessBuildCommit` / `harnessBuildBranch` / `harnessBuildDirty`（另附 `harnessBuildDirtyEntries`）由包装脚本在**构建前**从构建工作区采集（`git rev-parse --short HEAD`、`--abbrev-ref HEAD`、`status --porcelain`），同一组值经 `-ldflags -X main.build*` 注入二进制，harness 再在握手行与 `/stats` 的 `build` 字段回报 —— 报告的 `harnessSelfReported*` 即这份回报，用于核对注入是否生效（与实际不符时以包装脚本采集值为准）。dirty 的统计范围是整个仓库工作区**并含未跟踪文件**，只记条数、不记文件名（避免把本机路径带进报告）：`dirty=true` 表示这批数字对应的源码与 commit 不完全一致，跨运行比对前先看这里。git 不可用或非工作区时字段为 `null`，harness 未注入时自报 `unknown`。
+- **运行时间线（`timeline`）**：按发生顺序汇总 `wrapperStartedAt`（包装脚本启动）→ `harnessStartedAt`（harness 进程启动，取自自检快照）→ `k6StartedAt` / `k6FinishedAt` → `harnessStoppedAt`（优雅关停请求完成）→ `reportGeneratedAt`，并给出两种时长口径：`wallClockSeconds`（k6 进程运行区间，含启动与预热）与 `measurementWindowSeconds`（吞吐分母 = `sum(iteration_duration)/VUS`）。时间戳均为 UTC；其中与顶层同名的 `wrapperStartedAt` / `k6StartedAt` / `k6FinishedAt` / `reportGeneratedAt` / `wallClockSeconds` 是同源同值的别名（便于一次性读取），`harnessStartedAt` 与 `harnessStoppedAt` 只出现在这里。
+- **堆峰值**：`memory.peakHeapAllocBytes` 由 harness 进程**自采**（200ms 一次；只靠 `/metrics` 的离散抓取会漏掉峰值），`memory.growthBytes = 峰值 − 采样基线`，峰值与基线的统计起点都是「播种后的第一次显式 GC」——以此把「负载带来的增长」与进程启动期的一次性分配（口令哈希按 64MiB 内存硬化）区分开。
+- **回源次数**：进程内桩上游按路径记账，报告给出总数与**按路径明细**；`verdicts` 直接给出「同键并发只回源一次（预期 1）」与「冷键数 = 键池大小」的判定。
+- **`/metrics` 快照**：报告含采样次数、在途并发峰值（`jianartifact_protocol_requests_in_flight`）、协议请求计数（带 `cache_result`）与端到端延迟直方图的累计桶 / `_sum` / `_count`。
+- **收尾**：`artifacts.shutdown` 记录优雅关停是否被请求、实际等待时长与**是否走到强杀**（等待预算 30s，必须大于 harness 自身的 20s 优雅关停预算）。
+- **环境维度**：`GOMAXPROCS`、Go 版本、CPU 型号与逻辑核数、k6 版本、场景参数与冷 / 热阶段说明。
+- **两脚本的已知字段差异**（实现不同源，字段名与语义等价，差异仅下列几项）：
+
+  | 字段                                      | `run.ps1`                                  | `run.sh`                                                                  |
+  | ----------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------- |
+  | `environment.cpu.model`                   | 读 `Win32_Processor`（非 Windows 为 null） | 恒为 null（不取本机 CPU 型号）                                            |
+  | `environment.cpu.logicalProcessors`       | CPU 逻辑核数（与 `numCpu` 同源）           | 与 `numCpu` 同值                                                          |
+  | `environment.os`                          | .NET `OSVersion` 版本串                    | `uname -srm` 输出                                                         |
+  | `artifacts.harnessStderr`                 | 日志尾部 5 行                              | 日志尾部 3 行（字段名为 `harnessStderrTail`）                             |
+  | `environment.harnessVersion`              | 取握手行 `harness` 字段                    | 固定串 `loadharness`                                                      |
+  | `metricsSnapshot.sampleBatchPerRound`     | 无（每轮抓 1 份）                          | 有（`curl` 一次进程抓 4 份，减少进程开销）                                |
+  | 时间戳格式（`generatedAt`、`timeline.*`） | ISO 8601 含小数秒（`…T19:25:04.1234567Z`） | 秒级（`…T19:25:04Z`）；`harnessStartedAt` 两脚本都取 harness 自报的秒级串 |
+  | 报告 JSON 自检                            | `ConvertFrom-Json`                         | `jq` / `python3` / `node` 中第一个可用者                                  |
+
+### 8.4 已知限制
+
+- harness 是 **dev-only 进程内装配**（`apps/server/cmd/loadharness`，不进发布产物）：生产回源客户端按 SSRF 策略拒绝回环 / 私网地址，因此「发布二进制 + 本地桩上游」在发布产物上不可能成立，只能改用测试专用的放行回环客户端加进程内桩上游；**不为此放宽生产安全策略**。该装置**不得用于生产部署**。
+- 装配漂移（决定数字能代表什么）：写路径钩子已按生产接齐——发布账号策略（FR-109）、仓库存储配额（FR-41，含提交点复检与早拒计数）、审计（FR-38，普通审计 + 原子制品操作的同事务审计）。**仍未装配**：写入冻结（FR-135，未冻结时是空操作）、管理面安全审计、主机名白名单、回源令牌（FR-130）、blob 可写就绪自检；以及生产的协议钩子还会调用的仪表盘 `RecordProtocol` 与 FR-142 下载计量 `RecordDownload`——两者都是进程内累计 + 定时落库（非同步写库），对延迟影响很小，但每次协议请求仍多一次互斥锁 + 计数，故报告延迟**略偏乐观**。协议路由只挂 Raw（含 Maven 包装）到 `/repository` 前缀，未挂 npm / OCI / cargo / pypi / goproxy / nuget。改动协议接线时 harness 与 `cmd/jianartifact` 必须同步。
+- 数据面走真实 SQLite（单写连接）与真实 blob 存储，但仓库 / ACL / 令牌由进程内直接播种，不经管理 API；报告只代表数据面，不代表建仓等管理流程。
+- `hosted-large` 默认并发取 2：k6 必须把整份正文读进内存，并发再高会先撞到测量装置自身的上限。
+- 冷分支样本数等于键池大小（默认 32），其 p95 / p99 置信度低于热分支；需要更稳的冷分位请加大键池。
+- 桩上游的正文**按请求路径**派生（同一路径逐字节可复现、不同路径互不相同）：blob 存储是内容寻址的，修复前所有路径共用同一份字节、会被去重压成 1 个 blob，proxy / group 场景的冷回源写盘形态因此不真实。`upstream.payloadBytes` 仍是单一数值（正文长度恒为 `-upstream-bytes`，不随路径浮动），历史报告的这一项可直接比较。
+- `group-read` 的 hosted 成员键按 **hosted 分支自己的序号**轮转，覆盖全部播种键；修复前用场景迭代序号取模，而 hosted 分支只在偶数迭代执行，实际只读到池内偶数下标（64 件制品只覆盖 32 件）。该场景 hosted 分支的计数与延迟分布口径随之变化，与修复前的数字不可直接比较（proxy 成员分支不受影响）。
+- 报告可能包含 harness 日志尾部：两个脚本都用占位符替换本次运行的临时 / 数据目录，并抹掉盘符与家目录前缀；**贴报告时请再去掉环境路径**（例如 CPU 型号、OS 版本串、`goToolchain`、临时目录残留等），不要把本机环境信息带进 PR。
+- `-KeepArtifacts` / `--keep-artifacts` 保留的临时目录里，`harness.stdout.log` **含本次运行的临时令牌**（仅本机临时进程有效），外发或贴日志前请先剔除。
+- 共享机器抖动明显：报告记录环境维度，**不承诺跨机数字**；跨 k6 主版本的数字同样不可直接比较。
