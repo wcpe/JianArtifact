@@ -64,6 +64,10 @@ type CreateImportOptions struct {
 	Overwrite      bool   // 目标非空时是否覆盖
 	Deep           bool   // 逐 blob 比对摘要
 	ExpectedSHA256 string // 可选：归档整体摘要核对
+	// PreserveNodeLocal 为 true 表示按跨机搬迁处理：替换数据库时保留目标机自己的
+	// 节点本地设置（mihomo 路径、磁盘策略、回源 Token 等），不随来源快照回滚。
+	// 语义与默认值由调用方按通道决定（web 传输默认开、CLI 同机恢复默认关）。
+	PreserveNodeLocal bool
 }
 
 // BackupImportService 编排「从 URL 拉取备份包并导入」的异步流程：
@@ -168,6 +172,8 @@ type LocalImportOptions struct {
 	Operator   string
 	Overwrite  bool
 	Deep       bool
+	// PreserveNodeLocal 语义同 CreateImportOptions。
+	PreserveNodeLocal bool
 }
 
 // StartLocalImport 立刻登记一条 status=queued 记录并返回，后台 goroutine 推进暂存与收尾。
@@ -211,7 +217,7 @@ func (s *BackupImportService) StartLocalImport(ctx context.Context, opts LocalIm
 // runLocalImport 推进一条本地导入（跳过 fetching，包已落盘）。
 func (s *BackupImportService) runLocalImport(ctx context.Context, importID string, opts LocalImportOptions) {
 	defer s.endImport()
-	s.stageAndFinish(ctx, importID, opts.SourcePath, opts.Origin, opts.Operator, opts.Overwrite, opts.Deep)
+	s.stageAndFinish(ctx, importID, opts.SourcePath, opts.Origin, opts.Operator, opts.Overwrite, opts.Deep, opts.PreserveNodeLocal)
 	// 本地归档由调用方所有（CLI 用户文件 / 分片上传会话目录），此处不删除，清理交由调用方。
 }
 
@@ -244,7 +250,7 @@ func (s *BackupImportService) process(ctx context.Context, importID string, opts
 	}
 
 	// 公共收尾：staging → Stage → pending_restart（或 failed）。
-	s.stageAndFinish(ctx, importID, dest, repository.ImportOriginURL, opts.Operator, opts.Overwrite, opts.Deep)
+	s.stageAndFinish(ctx, importID, dest, repository.ImportOriginURL, opts.Operator, opts.Overwrite, opts.Deep, opts.PreserveNodeLocal)
 	// 下载中间文件已无用（Stage 在暂存目录留有独立副本），清理以免占盘（仅 URL 拉取场景下 dest 为服务端临时文件）。
 	_ = os.Remove(dest)
 }
@@ -279,17 +285,18 @@ func appendRestoreFailureRecord(dataDir, importID, origin, operator, packageID, 
 // stageAndFinish 是 URL 拉取与本地导入共享的收尾逻辑：置 staging → 调 RestoreService.Stage
 // （同步阻塞：校验→合并 blob→暂存 db→写 restore.pending）→ 成功置 pending_restart；任何失败
 // 经 failStage 把领域错误映射为明确的 error_code 并写 failed 记录。
-func (s *BackupImportService) stageAndFinish(ctx context.Context, importID, sourcePath, origin, operator string, overwrite, deep bool) {
+func (s *BackupImportService) stageAndFinish(ctx context.Context, importID, sourcePath, origin, operator string, overwrite, deep, preserveNodeLocal bool) {
 	if err := s.repo.UpdateProgress(importID, repository.ImportStatusStaging, 0, 0); err != nil {
 		failImport(s.repo, importID, errCodeInternal, fmt.Sprintf("更新进度：%v", err))
 		return
 	}
 	rr, stageErr := s.restore.Stage(ctx, RestoreRequest{
-		SourcePath: sourcePath,
-		Origin:     origin,
-		Operator:   operator,
-		Overwrite:  overwrite,
-		Deep:       deep,
+		SourcePath:        sourcePath,
+		Origin:            origin,
+		Operator:          operator,
+		Overwrite:         overwrite,
+		Deep:              deep,
+		PreserveNodeLocal: preserveNodeLocal,
 	})
 	if stageErr != nil {
 		failStage(s.repo, importID, stageErr)

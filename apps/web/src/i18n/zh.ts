@@ -1802,6 +1802,12 @@ export const zh = {
     restoreOverwriteLabel: "目标实例非空时允许覆盖",
     restoreOverwriteHint:
       "本机已有数据时必需。不勾选而本机非空会被拒绝——这是防止误覆盖的保护，不是缺陷。",
+    restorePreserveNodeLocalLabel: "跨机搬迁：保留本机节点配置",
+    restorePreserveNodeLocalHint:
+      "包从别的机器搬来时勾选：本机的节点本地配置（mihomo 路径、磁盘策略、回源凭据等）不随来源快照回滚。同机灾难恢复请保持关闭。",
+    importPreserveNodeLocal: "保留本机节点配置（跨机搬迁）",
+    importPreserveNodeLocalHint:
+      "默认开启：URL 拉取通常是跨机传输，本机的节点本地配置不随来源快照回滚。若这是同机保真恢复请关闭。",
     restoreStart: "开始恢复",
     restoreAccepted: "已受理，正在校验与暂存；完成后需重启服务生效",
     // —— 恢复进度弹窗（追加七）——

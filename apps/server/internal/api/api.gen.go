@@ -3665,6 +3665,9 @@ type CreateBackupImportRequest struct {
 	// Overwrite 目标实例非空时需显式置真。内置 anonymous 主体不计入「非空」。
 	Overwrite *bool `json:"overwrite,omitempty"`
 
+	// PreserveNodeLocal 跨机搬迁模式（语义同 RestoreFromLocalPackageRequest）。传输类通道省略时默认开。
+	PreserveNodeLocal *bool `json:"preserveNodeLocal,omitempty"`
+
 	// SourceUrl 备份包归档的 http/https 地址。
 	SourceUrl string `json:"sourceUrl"`
 }
@@ -5003,6 +5006,12 @@ type RestoreFromLocalPackageRequest struct {
 
 	// Overwrite 目标实例非空时需显式置真。内置 anonymous 主体不计入「非空」。
 	Overwrite *bool `json:"overwrite,omitempty"`
+
+	// PreserveNodeLocal 跨机搬迁模式：为真时，替换数据库前快照目标机自己的节点本地设置
+	// （mihomo 路径、磁盘策略、回源 Token 等），替换后写回新库，
+	// 使这些本机配置不随来源快照回滚。本机包恢复默认按同机灾难恢复处理（关），
+	// 显式置真可覆盖；传输类通道（URL 拉取 / 分片上传）省略时默认开。
+	PreserveNodeLocal *bool `json:"preserveNodeLocal,omitempty"`
 }
 
 // SecurityActionExecuteRequest defines model for SecurityActionExecuteRequest.
