@@ -145,4 +145,3 @@ func writeFixtureSettings(t *testing.T, dbPath string, values map[string]string)
 		}
 	}
 }
-

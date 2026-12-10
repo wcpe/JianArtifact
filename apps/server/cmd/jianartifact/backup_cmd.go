@@ -305,9 +305,9 @@ func backupImport(svc *appServices, cfg *config.Config, args []string) error {
 	}
 
 	res, err := restore.Stage(context.Background(), domain.RestoreRequest{
-		SourcePath: src,
-		Origin:     "cli",
-		Operator:   "cli",
+		SourcePath:        src,
+		Origin:            "cli",
+		Operator:          "cli",
 		Overwrite:         overwrite,
 		Deep:              deep,
 		PreserveNodeLocal: preserveNodeLocal,
