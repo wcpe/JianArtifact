@@ -50,7 +50,12 @@ import type {
   EnabledFormats,
   LoginResponse,
   MfaEnrollChallenge,
+  MfaEnrollResponse,
+  MfaClaimTicketIssued,
   MfaRecoveryCodes,
+  MfaStatusResponse,
+  MfaStepUpChallenge,
+  MfaVerifiedResponse,
   MigrationConflictPolicy,
   OperationsDashboard,
   DownloadClientRanking,
@@ -77,6 +82,7 @@ import type {
   UpstreamHealthSeries,
   UpstreamHealthSourceValue,
   TokenCreated,
+  CreateTokenRequest,
   TokenList,
   UsageInfo,
   User,
@@ -215,19 +221,15 @@ export function getEnabledFormats(): Promise<EnabledFormats> {
   return request<EnabledFormats>("/formats/enabled");
 }
 
-/** 空库自举：创建首个管理员并返回会话令牌；装配强认证后须附安装认领票。 */
-export function bootstrap(
-  username: string,
-  password: string,
-  claimTicket?: string,
-): Promise<LoginResponse> {
+/** 空库自举：创建首个管理员并直签会话（MFA 自助可选，不要求安装认领票）。 */
+export function bootstrap(username: string, password: string): Promise<LoginResponse> {
   return request<LoginResponse>("/auth/bootstrap", {
     method: "POST",
-    body: claimTicket ? { username, password, claimTicket } : { username, password },
+    body: { username, password },
   });
 }
 
-/** 登录：校验凭据并返回会话令牌与用户；next=mfa_required/claim_required 时进挑战流程。 */
+/** 登录：校验凭据并返回会话令牌与用户；next=mfa_required 时进挑战流程。 */
 export function login(username: string, password: string): Promise<LoginResponse> {
   return request<LoginResponse>("/auth/login", {
     method: "POST",
@@ -278,6 +280,33 @@ export function confirmMfaEnroll(
   });
 }
 
+// —— 会话内 MFA 管理（设置页登记与高危操作升舱）——
+// 与登录挑战流不同：这四个端点要求已登录会话（Bearer），
+// 响应形状直接取自契约组件（MfaEnrollResponse / MfaStepUpChallenge / ...）。
+
+/** 主动发起因子登记：换取登记挑战（含 otpauth URI，仅展示一次）。 */
+export function beginMfaEnroll(): Promise<MfaEnrollResponse> {
+  return request<MfaEnrollResponse>("/auth/mfa/enroll", { method: "POST" });
+}
+
+/** 发起升舱挑战：高危操作前要求近期强认证时先取挑战。 */
+export function beginMfaStepUp(): Promise<MfaStepUpChallenge> {
+  return request<MfaStepUpChallenge>("/auth/mfa/step-up", { method: "POST" });
+}
+
+/** 兑现升舱挑战：OTP 命中后抬升会话强认证水位。 */
+export function verifyMfaStepUp(challengeToken: string, otp: string): Promise<MfaVerifiedResponse> {
+  return request<MfaVerifiedResponse>("/auth/mfa/step-up/verify", {
+    method: "POST",
+    body: { challengeToken, otp },
+  });
+}
+
+/** 读取当前账号因子状态（是否已登记 / 待确认 / 剩余恢复码 / 是否属管理员建议启用范围）。 */
+export function getMfaStatus(): Promise<MfaStatusResponse> {
+  return request<MfaStatusResponse>("/auth/mfa/status");
+}
+
 /** 登出：使当前会话失效。 */
 export function logout(): Promise<void> {
   return request<void>("/auth/logout", { method: "POST" });
@@ -308,6 +337,23 @@ export function deleteUser(id: number): Promise<void> {
 
 export function changePassword(id: number, password: string): Promise<void> {
   return request<void>(`/users/${id}/password`, { method: "POST", body: { password } });
+}
+
+/**
+ * 管理员 Web 代签一次性 MFA 认领票。
+ *
+ * 四层门禁都在服务端：requireAdmin + 近期强认证 + 禁自签发 + 目标存在且 active。
+ * `reason` 必填并随票持久化进审计；票明文仅在本次响应返回一次（tk- 前缀，
+ * 服务端只存校验值），有效期 15 分钟，丢失须重新签发（重签作废同用途旧票）。
+ *
+ * 该端点本身 requireRecentMfa，是 step-up 拦截（withStepUp）的头号触发场景，
+ * 调用点必须经 withStepUp 包装，否则管理员无近期水位时只能得到裸 403。
+ */
+export function issueMfaClaimTicket(id: number, reason: string): Promise<MfaClaimTicketIssued> {
+  return request<MfaClaimTicketIssued>(`/users/${id}/mfa/claim-ticket`, {
+    method: "POST",
+    body: { reason },
+  });
 }
 
 // —— 用户组——
@@ -431,8 +477,13 @@ export function listTokens(): Promise<TokenList> {
   return request<TokenList>("/tokens");
 }
 
-export function createToken(name: string): Promise<TokenCreated> {
-  return request<TokenCreated>("/tokens", { method: "POST", body: { name } });
+/**
+ * 签发 API 令牌。expiresDays 为有效期天数（契约默认 30、上限 90）；
+ * 不传时序列化省略该键，后端按契约默认值处理，与旧调用语义一致。
+ */
+export function createToken(name: string, expiresDays?: number): Promise<TokenCreated> {
+  const body: CreateTokenRequest = { name, expiresDays };
+  return request<TokenCreated>("/tokens", { method: "POST", body });
 }
 
 export function deleteToken(id: number): Promise<void> {

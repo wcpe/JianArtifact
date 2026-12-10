@@ -12,6 +12,7 @@ import {
   type SecurityCase,
   type SecurityEvent,
 } from "../api/endpoints";
+import { useStepUp } from "../auth/StepUpModal";
 
 export function SecurityPage() {
   const [events, setEvents] = useState<SecurityEvent[]>([]);
@@ -19,6 +20,8 @@ export function SecurityPage() {
   const [findings, setFindings] = useState<SecurityFinding[]>([]);
   const [failed, setFailed] = useState<string>("");
   const [filter, setFilter] = useState({ ip: "", eventType: "", digest: "", outcome: "" });
+  // 升舱拦截：案件认领/结案是敏感写操作，后端要求近期强认证时自动弹 OTP 升舱并重试一次。
+  const stepUp = useStepUp();
 
   const load = useCallback(async () => {
     try {
@@ -52,12 +55,14 @@ export function SecurityPage() {
 
   const act = async (c: SecurityCase, action: "claim" | "close") => {
     try {
-      await transitionSecurityCase(c.caseId, {
-        action,
-        targetVersion: c.targetVersion,
-        reason: action === "close" ? "人工结案" : undefined,
-        resolutionCode: action === "close" ? "resolved" : undefined,
-      });
+      await stepUp(() =>
+        transitionSecurityCase(c.caseId, {
+          action,
+          targetVersion: c.targetVersion,
+          reason: action === "close" ? "人工结案" : undefined,
+          resolutionCode: action === "close" ? "resolved" : undefined,
+        }),
+      );
       await load();
     } catch {
       setFailed("案件操作失败（版本漂移或权限不足）");

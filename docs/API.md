@@ -14,7 +14,7 @@
 
 ### 认证与状态
 
-- `POST /api/v1/auth/bootstrap`：空库创建首个管理员（仅未初始化时开放）。
+- `POST /api/v1/auth/bootstrap`：空库创建首个管理员（仅未初始化时开放），成功即直接签发完整会话，无任何票据前置；之后可在账号安全页自助登记 TOTP。
 - `POST /api/v1/auth/login`、`POST /api/v1/auth/logout`：登录和会话退出。登录为**本地口令优先、启用 LDAP 时回退目录**（两侧皆失败对外表现一致）。
 - `GET /api/v1/auth/oidc/start`、`GET /api/v1/auth/oidc/callback`：OIDC 授权码登录（未配置 `JIAN_OIDC_ISSUER` 时返回 404）；成功后以 URL 片段携会话令牌回前端登录页。
 - `GET /api/v1/status`：版本、就绪、迁移版本、用户数和非敏感初始化状态。
@@ -25,6 +25,7 @@
 - 用户与令牌：用户列表/创建/更新/禁用/改密，API Token 创建和吊销。
 - `PATCH /api/v1/users/{id}`：停用、管理员降为普通用户、禁止网页登录都会撤销该账号此前签发的会话和 API Token；一份请求同时收窄多项只升一次代次。恢复原角色或重新启用只允许重新登录、换发凭据，不复活旧凭据。仓库发布策略中对网页登录资格的变更遵循相同规则；账号变更与每仓策略写入不是一个整体事务。
 - `POST /api/v1/users/{id}/password`：本人或获准管理员修改既有账号口令，成功仍返回无响应体的 `204`。同值在事务中复核后也返回 `204`，不增加账号凭据代次，不追加 `auth.password_changed`。实际变更时，口令、代次、回执与成功事件一同提交。事件的操作者与被改账号分开，目标仅以 `user` 对象的 `objectId` 标识。账号版本冲突返回 `409 credential_version_conflict`，审计或提交结果不能确认返回 `503 security_audit_unavailable`；不要把新请求当作原操作的幂等重放。真正改密后，之前签发的会话和 API Token 不能再通过当前账号的代次校验。
+- `POST /api/v1/users/{id}/mfa/claim-ticket`（FR-180）：管理员在 Web 上为指定用户签发一次性 MFA 认领票，是本机 CLI `admin mfa-claim` 的 Web 等价物，用于已登记认证因子（含恢复码）全部不可用、无法通过登录挑战时的最终恢复场景——持票用户经 `/api/v1/auth/mfa/claim` 进入受控因子重绑登记（登录框 MFA 挑战步提供「使用认领票」手动入口）。门禁四层依序判定：仅管理员会话（凭据必须为会话而非 API Token）、会话须持窗口内（5 分钟）近期强认证水位（不足时先经 `/api/v1/auth/mfa/step-up` 升舱，前端由 step-up 拦截自动处理）、**禁止为本人签发**（防循环批准）、目标须存在且为 active（内置 anonymous 一并拒绝）。请求体 `reason` 必填（minLength 1），与票一同持久化进审计。`201` 返回 `{ticketId, ticket, username, expiresAt}`：票为既有 claim_admin 体系，**绑定目标账号当前代次**——期间任何账号级安全变更都使票作废；有效期 15 分钟、尝试预算 5 次；重新签发即作废同账号同用途旧票；**票明文（`tk-` 前缀）仅在本响应返回一次**，服务端只存校验值，丢失须重新签发；审计与安全事件（action `user.mfa_claim_ticket`）只记 `tki-` 前缀票标识，明文与 HMAC 永不落日志。错误：非管理员 / 非会话凭据 / 自签发为 `403 forbidden`，缺近期强认证为 `403 recent_mfa_required`，目标不存在 `404`，目标非 active 为 `409 conflict`，强认证能力未装配（因子密钥缺失）为 `503 security_state_unavailable`。字段与错误码真源见 [`../api/openapi.yaml`](../api/openapi.yaml)，票生命周期与安全语义见 [`specs/security-two-factor-authentication.md`](specs/security-two-factor-authentication.md) 与 [`specs/0.14.0-upgrade-wizard-mfa-selfservice.md`](specs/0.14.0-upgrade-wizard-mfa-selfservice.md)。
 - 仓库与 ACL：仓库 CRUD、成员授权、仓库格式/可见性/上游配置和使用统计。授权主体分 `user` / `group` 两态（`AclEntry.subjectType`，缺省 `user` 以兼容既有请求体），`subjectId` 与 `subjectGroupId` 按 `subjectType` 二选一必填、另一列被忽略；动作 `action` 为六档 `read` / `write` / `publish` / `delete` / `acl_manage` / `admin`。蕴含关系（判定动作 → 能使之通过的已授权动作集合）：`read` ← `read`/`write`/`admin`；`publish` ← `publish`/`write`/`admin`；`write` ← `write`/`admin`；`delete` ← `delete`/`admin`；`acl_manage` ← `acl_manage`/`admin`；`admin` ← `admin`。即 **`write` 蕴含 `read` 与 `publish` 但不蕴含 `delete`**（`delete` 需单独授予），`publish` / `delete` / `acl_manage` 各自只蕴含自身且彼此互不满足、均**不蕴含** `read`。判定取「用户自身条目」∪「其所属各组条目」的并集，组内成员变动即时生效。字段与枚举以 [`../api/openapi.yaml`](../api/openapi.yaml) 为准，语义取舍见 [`specs/0.12.0-user-groups-and-fine-grained-actions.md`](specs/0.12.0-user-groups-and-fine-grained-actions.md)。
 - 公开仓库列表：`GET /api/v1/public/repositories`（无需认证）在 `items` / `total` 之外附带 `pinnedNames`——**全局置顶**仓库的当前主名（有序），公开页据此置顶前置并显示图钉。
 - 仓库使用说明：`GET /api/v1/repositories/{name}/usage` 返回 `UsageInfo.snippets`，每个 `UsageSnippet` 含 `group`（`auth` / `resolve` / `publish` / `other`）——它是**结构化分组标记，不参与本地化**（与随 `Accept-Language` 变化的 `title` / `description` 不同），供界面按「认证 / 解析依赖 / 发布制品 / 其他」折叠分区。

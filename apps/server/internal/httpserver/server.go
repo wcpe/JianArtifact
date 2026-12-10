@@ -48,6 +48,7 @@ var spaRoutePrefixes = map[string]struct{}{
 	"users":           {},
 	"user-groups":     {},
 	"tokens":          {},
+	"account":         {}, // /account 账号安全页（自助 MFA 登记）
 	"migrations":      {},
 	"maintenance":     {},
 	"security":        {},

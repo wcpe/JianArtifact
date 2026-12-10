@@ -1,5 +1,6 @@
 //  路由级代码分割：懒加载路由经 Suspense 解析后正常渲染（守护测试）。
 import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
 import { AppRoutes, publicRepositoryRedirectPath } from "../src/app/router";
@@ -104,5 +105,48 @@ describe("路由懒加载", () => {
     renderWithProviders(<AppRoutes />, { route: "/repositories" });
     // 匿名可见 public 仓库
     expect(await screen.findByText("npm-proxy")).toBeTruthy();
+  });
+
+  it("登录访问 /account 经懒加载渲染账号安全页", async () => {
+    renderWithProviders(<AppRoutes />, { route: "/account", authenticated: true });
+
+    // devmock 默认桩为已登记状态；出现卡片标题即证明懒加载路由可达。
+    expect(await screen.findByText("双因素认证（TOTP）")).toBeTruthy();
+  });
+
+  it("普通用户可直达 /account（自助登记不受管理员门槛限制）", async () => {
+    renderWithProviders(<AppRoutes />, {
+      route: "/account",
+      authenticated: true,
+      user: {
+        id: 2,
+        username: "member",
+        role: "user",
+        status: "active",
+        createdAt: "2026-01-01T00:00:00Z",
+      },
+    });
+
+    expect(await screen.findByText("双因素认证（TOTP）")).toBeTruthy();
+    expect(screen.queryByTestId("state-forbidden")).toBeNull();
+  });
+
+  it("匿名访问 /account 被鉴权守卫拦截并弹登录框", async () => {
+    renderWithProviders(<AppRoutes />, { route: "/account" });
+
+    // RequireAuth 弹登录模态框；账号安全内容不出现
+    expect(await screen.findAllByText(/登录/)).toBeTruthy();
+    expect(screen.queryByText("双因素认证（TOTP）")).toBeNull();
+  });
+
+  it("账户菜单提供账号安全入口并跳转 /account", async () => {
+    renderWithProviders(<AppRoutes />, { route: "/repositories", authenticated: true });
+
+    const accountButton = await screen.findByRole("button", { name: "admin（管理员）" });
+    accountButton.focus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(await screen.findByRole("menuitem", { name: "账号安全" }));
+
+    expect(await screen.findByText("双因素认证（TOTP）")).toBeTruthy();
   });
 });

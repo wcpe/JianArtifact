@@ -27,24 +27,14 @@ const MOCK_USER = {
   createdAt: "2026-01-01T00:00:00Z",
 };
 
-/** 登记挑战（claim_required/恢复重绑/主动登记共用结构）。 */
-export function mfaEnrollChallenge(next?: "claim_required" | "mfa_required", user?: unknown) {
-  const challenge = {
+/** 登记挑战（恢复重绑/主动登记/认领恢复共用结构，仅挑战体、不含登录裁决）。 */
+export function mfaEnrollChallenge() {
+  return {
     challengeId: "ch-mock-01",
     challengeToken: "mock-challenge-token",
     expiresAt: new Date(Date.now() + 15 * 60_000).toISOString(),
     enrollmentUri:
       "otpauth://totp/JianArtifact:admin?secret=JBSWY3DPEHPK3PXP&issuer=JianArtifact&digits=6&period=30",
-  };
-  if (!next) return challenge;
-  return {
-    next,
-    token: "",
-    challengeId: challenge.challengeId,
-    challengeToken: challenge.challengeToken,
-    challengeExpiresAt: challenge.expiresAt,
-    enrollmentUri: challenge.enrollmentUri,
-    user: user ?? MOCK_USER,
   };
 }
 

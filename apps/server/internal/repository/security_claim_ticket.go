@@ -10,8 +10,7 @@ import (
 
 // 认领票用途。
 const (
-	ClaimPurposeInstall = "claim_install"
-	ClaimPurposeAdmin   = "claim_admin"
+	ClaimPurposeAdmin = "claim_admin"
 )
 
 // SecurityClaimTicket 一次性认领票：绑定账号、代次、用途与期限；

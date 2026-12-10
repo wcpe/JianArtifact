@@ -31,6 +31,11 @@ const USER_KEY_FOR_CHECK = "jianartifact.user";
  * 触发全局 401 事件。当存在 token 或 user 快照时触发（表明本地仍认为已登录），
  * 避免纯匿名端点的 401 重复触发。
  */
+// 401 不等于会话过期：挑战类端点（登记确认 / step-up 核验 / 恢复重绑）对错码、
+// 死挑战一律回 401 + invalid_auth_challenge，那是**业务拒绝**而非会话失效——
+// 若也按会话过期处理，用户输错一次动态口令就被清登录态踢回登录框，
+// 与「在挑战界面内就地报错重试」的设计相悖（真机验收回归）。因此发射前先解析
+// 错误码，只有非挑战语义的 401 才视为会话过期。
 function emitAuthExpired() {
   const hasToken = Boolean(getToken());
   const hasUser = Boolean(localStorage.getItem(USER_KEY_FOR_CHECK));
@@ -266,10 +271,11 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       throw new ApiError("network", e instanceof Error ? e.message : "网络错误", 0);
     }
     if (!response.ok) {
-      if (response.status === 401) {
+      const apiErr = await parseError(response);
+      if (response.status === 401 && apiErr.code !== "invalid_auth_challenge") {
         emitAuthExpired();
       }
-      throw await parseError(response);
+      throw apiErr;
     }
     if (response.status === 204) {
       return undefined as T;
@@ -351,10 +357,11 @@ export async function requestBinary<T>(
       throw new ApiError("network", e instanceof Error ? e.message : "网络错误", 0);
     }
     if (!response.ok) {
-      if (response.status === 401) {
+      const apiErr = await parseError(response);
+      if (response.status === 401 && apiErr.code !== "invalid_auth_challenge") {
         emitAuthExpired();
       }
-      throw await parseError(response);
+      throw apiErr;
     }
     if (response.status === 204) {
       return undefined as T;

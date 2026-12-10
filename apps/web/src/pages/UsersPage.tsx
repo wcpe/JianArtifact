@@ -4,6 +4,7 @@ import {
   Badge,
   Box,
   Button,
+  Code,
   Group,
   Modal,
   MultiSelect,
@@ -25,6 +26,7 @@ import {
   IconKey,
   IconLock,
   IconPlus,
+  IconShieldLock,
   IconTrash,
   IconUserOff,
   IconUserShield,
@@ -35,13 +37,17 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { PageShell } from "../app/PageShell";
+import { useAuth } from "../auth/AuthContext";
+import { useStepUp } from "../auth/StepUpModal";
 import { AsyncBoundary } from "../components/AsyncBoundary";
+import { CopyTextButton } from "../components/CopyTextButton";
 import { OpsHelpButton, OpsKpiBand } from "../components/ops/OpsKit";
 import {
   changePassword,
   createUser,
   deleteUser,
   getPublishPolicy,
+  issueMfaClaimTicket,
   listAllRepositories,
   listUsers,
   updatePublishPolicies,
@@ -49,6 +55,7 @@ import {
   type PublishPolicy,
 } from "../api/endpoints";
 import type {
+  MfaClaimTicketIssued,
   PublishPolicyBatchResult,
   Repository,
   User,
@@ -57,6 +64,7 @@ import type {
 } from "../api/types";
 import { useAsync } from "../hooks/useAsync";
 import { confirmDanger, notifyError, notifySuccess } from "../lib/feedback";
+import { formatUtcToLocal } from "../lib/timeFormat";
 
 /** 内置匿名主体用户名（与后端 domain.AnonymousUsername 一致）。 */
 const ANONYMOUS_USERNAME = "anonymous";
@@ -72,6 +80,11 @@ function parsePrefixes(value: string): string[] {
 export function UsersPage() {
   const { t } = useTranslation();
   const state = useAsync(() => listUsers({ page_size: 100 }), [], { cacheKey: "users:list" });
+  // 升舱拦截：本页全部管理写操作（建用户/改角色状态/发布策略/重置口令/删除/代签）经它包装，
+  // 后端要求近期强认证（recent_mfa_required）时自动弹全局 OTP 升舱模态并重试一次。
+  const stepUp = useStepUp();
+  // 当前登录人：代签认领票禁止自签发（后端门禁之一），前端同步禁用并给提示。
+  const { user: currentUser } = useAuth();
 
   // 顶部概览带口径：直接由当前列表派生，保证与表格同源；数据未就绪时显示「—」而不是假 0。
   // 内置匿名主体不计入「管理员 / 禁止网页登录」，它是授权占位而不是可管理的账号。
@@ -102,6 +115,12 @@ export function UsersPage() {
   const [policySaving, setPolicySaving] = useState(false);
   // 最近一次批量保存的逐仓库结果；null 表示尚未保存过。
   const [policyResults, setPolicyResults] = useState<PublishPolicyBatchResult[] | null>(null);
+  // —— 代签认领票：两个串行弹窗 ——
+  // claimUser 为 reason 录入弹窗的目标用户；claimTicket 为签发成功后的明文展示（仅一次）。
+  const [claimUser, setClaimUser] = useState<User | null>(null);
+  const [claimReason, setClaimReason] = useState("");
+  const [claimIssuing, setClaimIssuing] = useState(false);
+  const [claimTicket, setClaimTicket] = useState<MfaClaimTicketIssued | null>(null);
   // 窄屏（< 48em）：6 列在手机上会把角色下拉与操作图标一起挤到换行，
   // 此时只留「用户名 / 角色 / 操作」，被裁的 id 与启用状态改由用户名下方副文本承载。
   const isNarrow = useMediaQuery("(max-width: 48em)") ?? false;
@@ -125,7 +144,7 @@ export function UsersPage() {
 
   const handleCreate = createForm.onSubmit((values) => {
     setCreating(true);
-    createUser(values)
+    stepUp(() => createUser(values))
       .then(() => {
         createModal.close();
         createForm.reset();
@@ -138,7 +157,7 @@ export function UsersPage() {
 
   const handleToggleStatus = (user: User) => {
     const next: UserStatus = user.status === "active" ? "disabled" : "active";
-    updateUser(user.id, { status: next })
+    stepUp(() => updateUser(user.id, { status: next }))
       .then(() => {
         notifySuccess(t("common.updated"));
         state.reload();
@@ -147,7 +166,7 @@ export function UsersPage() {
   };
 
   const handleChangeRole = (user: User, role: UserRole) => {
-    updateUser(user.id, { role })
+    stepUp(() => updateUser(user.id, { role }))
       .then(() => {
         notifySuccess(t("common.updated"));
         state.reload();
@@ -156,7 +175,7 @@ export function UsersPage() {
   };
 
   const handleToggleWebLogin = (user: User, checked: boolean) => {
-    updateUser(user.id, { webLoginDisabled: checked })
+    stepUp(() => updateUser(user.id, { webLoginDisabled: checked }))
       .then(() => {
         notifySuccess(t("common.updated"));
         state.reload();
@@ -226,13 +245,15 @@ export function UsersPage() {
       return;
     }
     setPolicySaving(true);
-    updatePublishPolicies(policyUser.id, policyRepoNames, {
-      webLoginDisabled: policy.webLoginDisabled,
-      allowedPrefixes: parsePrefixes(policyPrefixes),
-      maxAssetsHour: policy.maxAssetsHour,
-      maxBytesDay: policy.maxBytesDay,
-      maxFileBytes: policy.maxFileBytes,
-    })
+    stepUp(() =>
+      updatePublishPolicies(policyUser.id, policyRepoNames, {
+        webLoginDisabled: policy.webLoginDisabled,
+        allowedPrefixes: parsePrefixes(policyPrefixes),
+        maxAssetsHour: policy.maxAssetsHour,
+        maxBytesDay: policy.maxBytesDay,
+        maxFileBytes: policy.maxFileBytes,
+      }),
+    )
       .then((value) => {
         setPolicyResults(value.results);
         // 保存成功后所选仓库已统一为同一份策略，不一致提示随之消失。
@@ -257,7 +278,7 @@ export function UsersPage() {
       confirmLabel: t("common.delete"),
       cancelLabel: t("common.cancel"),
       onConfirm: () => {
-        deleteUser(user.id)
+        stepUp(() => deleteUser(user.id))
           .then(() => {
             notifySuccess(t("common.deleted"));
             state.reload();
@@ -272,7 +293,7 @@ export function UsersPage() {
       return;
     }
     setSavingPwd(true);
-    changePassword(pwdUser.id, values.password)
+    stepUp(() => changePassword(pwdUser.id, values.password))
       .then(() => {
         setPwdUser(null);
         pwdForm.reset();
@@ -281,6 +302,48 @@ export function UsersPage() {
       .catch(notifyError)
       .finally(() => setSavingPwd(false));
   });
+
+  // —— 代签认领票——
+  // reason 必填并进审计；签发是 requireRecentMfa 端点，必须经 stepUp 包装，
+  // 否则无近期强认证水位的管理员只会拿到裸 403。
+
+  /** 打开代签弹窗：每次重新打开都清空上次的 reason，避免串用户。 */
+  const openClaimTicket = (user: User) => {
+    setClaimUser(user);
+    setClaimReason("");
+  };
+
+  const closeClaimTicket = () => {
+    // 签发进行中禁止关闭：关闭只是视觉状态，请求仍在途，
+    // 若此时允许再点一行重开，会让同一用户叠两个签发请求。
+    if (claimIssuing) {
+      return;
+    }
+    setClaimUser(null);
+  };
+
+  const handleIssueClaimTicket = () => {
+    if (!claimUser) {
+      return;
+    }
+    const reason = claimReason.trim();
+    if (!reason) {
+      notifyError(t("users.mfaClaimReasonRequired"));
+      return;
+    }
+    setClaimIssuing(true);
+    stepUp(() => issueMfaClaimTicket(claimUser.id, reason))
+      .then((issued) => {
+        // 明文只出现在本次响应：reason 弹窗关闭后立即切到明文展示弹窗，
+        // 两个弹窗不同时存在，避免明文遗留在可返回的下层。
+        setClaimUser(null);
+        setClaimReason("");
+        setClaimTicket(issued);
+        notifySuccess(t("users.mfaClaimIssued"));
+      })
+      .catch(notifyError)
+      .finally(() => setClaimIssuing(false));
+  };
 
   return (
     <>
@@ -392,6 +455,32 @@ export function UsersPage() {
                             >
                               {t("users.changePassword")}
                             </Button>
+                            {/* 代签认领票：禁自签发是后端四层门禁之一（防循环批准），
+                                前端同步禁用并用 Tooltip 说明，而不是让管理员点了才撞 403。 */}
+                            {(() => {
+                              const isSelf = currentUser?.id === user.id;
+                              const claimButton = (
+                                <Button
+                                  size={isNarrow ? "xs" : "compact-xs"}
+                                  variant="subtle"
+                                  color="orange"
+                                  leftSection={<IconShieldLock size={14} />}
+                                  aria-label={t("users.mfaClaimIssue")}
+                                  disabled={isSelf}
+                                  onClick={() => openClaimTicket(user)}
+                                >
+                                  {t("users.mfaClaimIssue")}
+                                </Button>
+                              );
+                              return isSelf ? (
+                                <Tooltip label={t("users.mfaClaimSelfDisabled")}>
+                                  {/* Mantine 禁用按钮不触发 Tooltip 事件，须套一层 span 承载。 */}
+                                  <span>{claimButton}</span>
+                                </Tooltip>
+                              ) : (
+                                claimButton
+                              );
+                            })()}
                             <Button
                               size={isNarrow ? "xs" : "compact-xs"}
                               variant="subtle"
@@ -671,6 +760,69 @@ export function UsersPage() {
             ) : null}
           </Stack>
         )}
+      </Modal>
+      <Modal
+        opened={claimUser !== null}
+        onClose={closeClaimTicket}
+        title={t("users.mfaClaimTitle")}
+      >
+        <Stack gap="sm">
+          {/* 代签后果必须先讲清：票=绕过因子重置的入口，15 分钟内谁拿到谁登记。 */}
+          <Text size="sm" c="dimmed">
+            {t("users.mfaClaimExplain", { username: claimUser?.username ?? "" })}
+          </Text>
+          <Textarea
+            label={t("users.mfaClaimReason")}
+            description={t("users.mfaClaimReasonHint")}
+            placeholder={t("users.mfaClaimReasonPlaceholder")}
+            withAsterisk
+            minRows={2}
+            value={claimReason}
+            onChange={(event) => setClaimReason(event.currentTarget.value)}
+          />
+          <Group justify="flex-end" mt="xs">
+            <Button variant="default" onClick={closeClaimTicket} disabled={claimIssuing}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              color="orange"
+              onClick={handleIssueClaimTicket}
+              loading={claimIssuing}
+              disabled={!claimReason.trim()}
+            >
+              {t("users.mfaClaimSubmit")}
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+
+      {/* 票明文仅在此展示一次（服务端只存校验值）：照 TokensPage 明文令牌 Modal 先例，
+          黄色警示 + Code 块 + CopyTextButton；关闭后无法再查看，须重新签发。 */}
+      <Modal
+        opened={claimTicket !== null}
+        onClose={() => setClaimTicket(null)}
+        title={t("users.mfaClaimTicketTitle")}
+      >
+        <Alert color="yellow" variant="light" mb="sm">
+          {t("users.mfaClaimTicketHint")}
+        </Alert>
+        <Code block style={{ wordBreak: "break-all" }}>
+          {claimTicket?.ticket}
+        </Code>
+        <Group justify="flex-end" mt="sm">
+          <CopyTextButton value={claimTicket?.ticket ?? ""} />
+        </Group>
+        {claimTicket ? (
+          <Text size="sm" c="dimmed" mt="sm">
+            {t("users.mfaClaimTicketMeta", {
+              username: claimTicket.username,
+              at: formatUtcToLocal(claimTicket.expiresAt),
+            })}
+          </Text>
+        ) : null}
+        <Group justify="flex-end" mt="md">
+          <Button onClick={() => setClaimTicket(null)}>{t("common.close")}</Button>
+        </Group>
       </Modal>
     </>
   );

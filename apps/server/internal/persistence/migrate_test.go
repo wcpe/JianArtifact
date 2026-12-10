@@ -520,3 +520,38 @@ func TestMigrationVersionsAreUniqueAndContiguous(t *testing.T) {
 		}
 	}
 }
+
+// TestWasUpgradedDistinguishesFreshInstallFromUpgrade 钉住升级实例判据。
+//
+// 全新安装：全部迁移同批应用（秒级），不算升级；升级实例：早期迁移的 applied_at
+// 远早于最新迁移。升级向导靠它区分「首次运行静默」与「真升级弹引导」——
+// 判错方向两个都糟：新装弹引导是误扰，升级静默等于功能失效（升级验收回归）。
+func TestWasUpgradedDistinguishesFreshInstallFromUpgrade(t *testing.T) {
+	db := openTestDB(t)
+	if err := db.Migrate(); err != nil {
+		t.Fatalf("Migrate：%v", err)
+	}
+
+	// 同批全新安装：不是升级。
+	if up, err := db.WasUpgraded(); err != nil || up {
+		t.Fatalf("全新安装不应判为升级：up=%v err=%v", up, err)
+	}
+
+	// 把最早迁移的 applied_at 改到两天前：模拟「0.x 旧版跑了很久才升级」。
+	if _, err := db.Exec(`UPDATE schema_migrations SET applied_at = datetime('now', '-2 days')
+		WHERE version = (SELECT MIN(version) FROM schema_migrations)`); err != nil {
+		t.Fatalf("改写迁移时间：%v", err)
+	}
+	if up, err := db.WasUpgraded(); err != nil || !up {
+		t.Fatalf("早晚迁移跨批应判为升级：up=%v err=%v", up, err)
+	}
+
+	// 边界：一小时内的跨度仍按同批处理（慢机/冷启动抖动余量）。
+	if _, err := db.Exec(`UPDATE schema_migrations SET applied_at = datetime('now', '-30 minutes')
+		WHERE version = (SELECT MIN(version) FROM schema_migrations)`); err != nil {
+		t.Fatalf("改写迁移时间：%v", err)
+	}
+	if up, err := db.WasUpgraded(); err != nil || up {
+		t.Fatalf("一小时内的跨度不应判为升级：up=%v err=%v", up, err)
+	}
+}

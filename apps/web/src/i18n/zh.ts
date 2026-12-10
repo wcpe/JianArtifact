@@ -481,12 +481,70 @@ export const zh = {
     recoveryCodeHint: "输入一枚未使用的恢复码以重绑认证因子。",
     recoverFactor: "恢复并重绑",
     claimTicket: "认领票",
-    claimTicketHint: "此账号需要持管理员认领票完成因子登记后才能登录。",
-    claimEnroll: "认领并登记因子",
+    claimTicketHint:
+      "认证器与恢复码都不可用时，可持认领票恢复并重绑因子。认领票由其他管理员在「用户管理」页代签，或由运维在服务器上执行 admin mfa-claim 签发。",
+    claimEnroll: "用认领票恢复并重绑因子",
+    useClaimTicket: "使用认领票",
     enrollUriHint: "请用认证器扫描或手动录入以下登记地址（仅展示一次），再输入首枚一次性口令：",
     confirmEnroll: "确认登记",
     recoveryCodesHint: "请立即保存以下一次性恢复码（仅展示一次，丢失后无法找回）：",
     codesSaved: "已保存，重新登录",
+  },
+  // —— 共享 MFA 组件（components/mfa）文案 ——
+  // 登录流特有的文案仍在 auth.*；这里是跨场景（登录/设置页/升舱）复用的部分。
+  mfa: {
+    otpCode: "一次性口令",
+    otpPlaceholder: "6 位数字",
+    enrollUriHint: "请用认证器扫描或手动录入以下登记地址（仅展示一次），再输入首枚一次性口令：",
+    manualEntryHint: "无法扫码时，在认证器中选择「手动输入」，粘贴上方登记地址即可。",
+    confirmEnroll: "确认登记",
+    recoveryCodesHint:
+      "请立即保存以下一次性恢复码。它们仅展示一次，丢失后无法找回；每枚只能使用一次。",
+    copyAllCodes: "复制全部恢复码",
+    codesCopied: "恢复码已复制",
+    codesDone: "我已保存",
+  },
+  // —— 升舱（step-up）模态框：敏感操作要求近期强认证时的全局 OTP 提升入口 ——
+  stepUp: {
+    title: "安全验证",
+    explain:
+      "此操作需要近期强认证。请输入认证器当前的 6 位一次性口令完成验证，之后会自动继续刚才的操作。",
+    verify: "验证",
+    otpInvalid: "口令不正确，请重试",
+    challengeDead: "验证挑战已失效（过期或尝试次数用尽）。请关闭后重新发起该操作。",
+    notEnrolledHint:
+      "此操作需要双因素认证，但当前账号尚未登记认证因子。请先到「账号安全」页完成登记，再重新发起操作。",
+    gotoAccount: "前往账号安全",
+    cancelHint: "取消则不会执行该操作",
+  },
+  // —— 账号安全页（account，自助登记闭环）——
+  account: {
+    menuEntry: "账号安全",
+    mfaCardTitle: "双因素认证（TOTP）",
+    enrolledBadge: "已登记",
+    pendingBadge: "待确认",
+    notEnrolledBadge: "未登记",
+    policyRequired: "管理员账号：强烈建议启用双因素认证（自愿登记，不做登录强制）",
+    policyOptional: "双因素认证自愿启用",
+    recoveryCodesCount: "剩余恢复码 {{count}} 枚",
+    pendingHint: "存在尚未完成的登记：重新登记将作废旧的待登记种子并生成新的一批恢复码。",
+    enrollRequiredAlert:
+      "管理员账号建议启用双因素认证：尚未登记因子时，删除用户、签发令牌等敏感操作无法通过安全验证，仅凭口令登录也存在泄露风险。登记完全自愿，可随时在下方完成。",
+    enrollButton: "登记 TOTP",
+    reEnrollButton: "重新登记 TOTP",
+    wizardTitle: "登记 TOTP 认证因子",
+    stepIntro: "说明",
+    stepEnroll: "录入与验证",
+    stepCodes: "保存恢复码",
+    introWhy:
+      "TOTP 因子让登录在口令之外再增加一道时间同步的一次性口令，即使口令泄露也无法单独登录。",
+    introRotation:
+      "重要：登记成功后当前会话将被轮换失效——账号的安全代次提升，所有旧会话（包括当前这一个）都会作废，需要重新登录。这是设计行为，无法无感完成。",
+    introReEnroll:
+      "你此前已登记过因子。重新登记会作废旧因子与全部旧恢复码，请在认证器中删除旧条目后再录入新地址。",
+    introStart: "开始登记",
+    finishNotice: "登记成功。所有会话已轮换失效，请重新登录。",
+    codesDoneRelogin: "我已保存，退出并重新登录",
   },
   setup: {
     title: "初始化实例",
@@ -514,8 +572,6 @@ export const zh = {
     bootstrapUnavailable: "当前实例暂不允许初始化",
     bootstrapUnavailableHint: "请等待实例状态就绪后再进行操作。",
     statusUnavailable: "暂时无法确认实例是否允许初始化，请稍后重试。",
-    claimRequired: "该账号需持认领票完成因子登记后才能登录。请输入认领票再次提交。",
-    enrollFailed: "因子登记失败，请核对一次性口令后重试。",
     bootstrapFailed: "创建管理员失败，请检查后重试。",
   },
   dashboard: {
@@ -760,6 +816,22 @@ export const zh = {
     rolesUserHint: "可登录控制台；对具体仓库的读写由 ACL 与发布策略决定。",
     rolesAnonymous: "匿名主体（anonymous）",
     rolesAnonymousHint: "内置主体，仅为公开仓库的匿名读取授权而存在，不可登录或管理。",
+    // —— 管理员代签 MFA 认领票——
+    mfaClaimIssue: "重置 MFA",
+    mfaClaimSelfDisabled: "不能给自己签发认领票",
+    mfaClaimTitle: "签发 MFA 认领票",
+    mfaClaimExplain:
+      "将为 {{username}} 签发一枚认领票：持票人可在 15 分钟内绕过旧因子重新登记 TOTP。签发前请确认已向本人核实身份。",
+    mfaClaimReason: "签发原因",
+    mfaClaimReasonHint: "必填，将随票写入安全审计。",
+    mfaClaimReasonPlaceholder: "例如：用户手机丢失，已通过视频核实身份",
+    mfaClaimReasonRequired: "请填写签发原因",
+    mfaClaimSubmit: "签发认领票",
+    mfaClaimIssued: "认领票已签发",
+    mfaClaimTicketTitle: "认领票（仅展示一次）",
+    mfaClaimTicketHint:
+      "票明文仅此一次展示，关闭后无法再查看；请立即复制并安全转交本人。重新签发会作废同用途旧票。",
+    mfaClaimTicketMeta: "适用账号 {{username}}，有效期至 {{at}}",
   },
   // 用户组：授权主体之一，组内成员共享指向该组的 ACL 授权。
   userGroups: {
@@ -817,8 +889,17 @@ export const zh = {
     create: "新建令牌",
     plaintextTitle: "令牌已创建",
     plaintextHint: "明文仅显示一次，请妥善保存：",
+    plaintextExpiresAt: "过期时间：{{at}}",
     deleteConfirm: "确定吊销该令牌？依赖它的自动化将失效。",
     empty: "暂无令牌",
+    // 过期时间列与有效期选择（附带修复：迁移 0076 后旧令牌统一 30 天过期）。
+    expiresAt: "过期时间",
+    expiresAtShort: "过期",
+    neverExpires: "永不过期",
+    expirySoonBadge: "{{days}} 天后过期",
+    expiredBadge: "已过期",
+    expiresDaysLabel: "有效期",
+    expiresDaysOption: "{{days}} 天",
     // 顶部概览带 + 使用说明（同「用户」页口径）。
     summaryLabel: "令牌概览",
     summaryTotal: "令牌数",
@@ -2303,6 +2384,51 @@ export const zh = {
     runTest: "发起测试",
     testSuccess: "连通成功（耗时 {{latency}} ms）",
     testFailed: "连通失败",
+  },
+  // —— 升级向导：版本升级后的行动清单 Modal + Banner ——
+  upgrade: {
+    modalTitle: "升级向导：{{from}} → v{{to}}",
+    unknownPrevious: "上个版本",
+    modalIntro:
+      "本次升级包含必须了解的变更。以下行动项相互独立、可按任意顺序完成；全部处理后此提示自动消失。",
+    bannerText: "实例已升级至 v{{to}}——请完成升级行动清单",
+    bannerAction: "查看清单",
+    statusPending: "待处理",
+    statusConfirmed: "已确认",
+    statusAchieved: "已达标",
+    statusNotApplicable: "不适用",
+    statusChecking: "正在核实实时状态…",
+    actionGo: "前往处理",
+    actionConfirm: "确认已完成",
+    actionConfirmNa: "确认跳过",
+    actionAcknowledge: "我已了解，暂不启用",
+    allDoneNotice: "升级行动清单已全部完成，祝你使用顺利",
+    itemTotp: {
+      title: "为管理员账号登记 TOTP 两步验证（可选）",
+      description:
+        "本次升级后管理员可用口令正常登录，两步验证完全自愿——但强烈建议启用：登记后即使口令泄露也无法单独登录，用户删除、令牌签发等敏感操作也需动态口令确认。如要启用，请前往「账号安全」页登记；暂不启用可直接确认本条。",
+      descriptionNa: "两步验证仅建议管理员账号启用；普通账号无需操作，可直接确认跳过。",
+    },
+    itemTokens: {
+      title: "轮换 CI 与自动化 API Token",
+      description:
+        "迁移 0076 已将全部历史旧令牌统一回填为迁移执行时刻 +30 天过期——到期后 CI 会无预警中断。请前往「访问令牌」页检查各令牌过期时间，轮换仍在使用的外部系统令牌。",
+    },
+    itemMfaKey: {
+      title: "备份 MFA 因子密钥",
+      description:
+        "数据目录下的 mfa-factor.key 是所有 TOTP 因子的加密主密钥——丢失它，已登记因子（含恢复码）全部不可用；若届时所有管理员都已登记，只能由运维在服务器上执行 admin mfa-claim 签发认领票逐人恢复。该文件刻意不随制品备份包导出，必须单独纳入你的备份方案（抄写存档或密钥管理系统）。",
+    },
+    itemRollback: {
+      title: "确认回滚预案",
+      description:
+        "本次升级包含 32 个数据库迁移且不提供 down migration——升级后无法用旧二进制直接回滚，唯一回滚路径是升级前的完整备份。请确认你已在升级前完成备份并验证可用。",
+    },
+    itemAdmission: {
+      title: "了解准入管线行为变化",
+      description:
+        "所有协议写入口现在经过私有候选准入（接收 → 隔离 → 裁定 → 放行）。高峰时段上传可能收到 admission_unavailable（503）——CI/CD 客户端应配置重试；扫描并发有限，大批量发布会排队但不丢失。",
+    },
   },
 } as const;
 

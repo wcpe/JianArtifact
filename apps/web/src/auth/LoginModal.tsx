@@ -4,7 +4,6 @@ import {
   Alert,
   Anchor,
   Button,
-  Code,
   Group,
   Modal,
   PasswordInput,
@@ -28,6 +27,9 @@ import { useTranslation } from "react-i18next";
 
 import { ApiError } from "../api/client";
 import * as api from "../api/endpoints";
+import { EnrollStep } from "../components/mfa/EnrollStep";
+import { OtpInput, OTP_LENGTH } from "../components/mfa/OtpInput";
+import { RecoveryCodesStep } from "../components/mfa/RecoveryCodesStep";
 import { useAuth } from "./AuthContext";
 
 export interface OpenLoginOptions {
@@ -146,7 +148,8 @@ export function LoginModalProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (res.next === "claim_required") {
-        // 账号须持认领票进入因子登记引导。
+        // 兼容保留：后端放宽后登录不再返回该裁决（MFA 自助可选），
+        // claim 步骤改由 MFA 挑战步的「使用认领票」入口进入（丢因子恢复通道）。
         setStep("claim");
       }
     });
@@ -184,11 +187,11 @@ export function LoginModalProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const handleConfirmEnroll = () => {
+  const handleConfirmEnroll = (confirmedOtp: string) => {
     run(async () => {
       const codes = await api.confirmMfaEnroll(
         challengeToken,
-        otp.trim(),
+        confirmedOtp,
         claimTicket || undefined,
       );
       setRecoveryCodes(codes.recoveryCodes);
@@ -249,26 +252,31 @@ export function LoginModalProvider({ children }: { children: ReactNode }) {
           {step === "mfa" ? (
             <Stack>
               <Text size="sm">{t("auth.mfaCodeHint")}</Text>
-              <TextInput
-                label={t("auth.mfaCode")}
-                withAsterisk
-                data-autofocus
-                value={otp}
-                onChange={(e) => setOtp(e.currentTarget.value)}
-              />
-              <Anchor
-                component="button"
-                type="button"
-                size="sm"
-                onClick={() => setStep("recovery")}
-              >
-                {t("auth.useRecoveryCode")}
-              </Anchor>
+              {/* 共享 OTP 输入：纯数字净化 + 6 位截断；这里不开自动提交，保持手动点验证。 */}
+              <OtpInput value={otp} onChange={setOtp} label={t("auth.mfaCode")} autoFocus />
+              <Group gap="md">
+                <Anchor
+                  component="button"
+                  type="button"
+                  size="sm"
+                  onClick={() => setStep("recovery")}
+                >
+                  {t("auth.useRecoveryCode")}
+                </Anchor>
+                {/* 丢失全部因子时的带外恢复通道：持管理员代签/CLI 认领票重绑。 */}
+                <Anchor component="button" type="button" size="sm" onClick={() => setStep("claim")}>
+                  {t("auth.useClaimTicket")}
+                </Anchor>
+              </Group>
               <Group justify="flex-end">
                 <Button variant="default" onClick={handleCancel}>
                   {t("common.cancel")}
                 </Button>
-                <Button onClick={handleVerifyMfa} loading={submitting} disabled={!otp.trim()}>
+                <Button
+                  onClick={handleVerifyMfa}
+                  loading={submitting}
+                  disabled={otp.length !== OTP_LENGTH}
+                >
                   {t("auth.mfaVerify")}
                 </Button>
               </Group>
@@ -319,34 +327,23 @@ export function LoginModalProvider({ children }: { children: ReactNode }) {
             </Stack>
           ) : null}
           {step === "enroll" ? (
-            <Stack>
-              <Text size="sm">{t("auth.enrollUriHint")}</Text>
-              <Code block>{enrollUri}</Code>
-              <TextInput
-                label={t("auth.mfaCode")}
-                withAsterisk
-                data-autofocus
-                value={otp}
-                onChange={(e) => setOtp(e.currentTarget.value)}
-              />
-              <Group justify="flex-end">
-                <Button variant="default" onClick={handleCancel}>
-                  {t("common.cancel")}
-                </Button>
-                <Button onClick={handleConfirmEnroll} loading={submitting} disabled={!otp.trim()}>
-                  {t("auth.confirmEnroll")}
-                </Button>
-              </Group>
-            </Stack>
+            // 登记步复用共享组件：URI 展示与 OTP 录入逻辑内聚，错误仍由外层统一警示区呈现。
+            // 保持手动确认（不传 autoSubmit），流程与改造前一致。
+            <EnrollStep
+              enrollUri={enrollUri}
+              onConfirm={handleConfirmEnroll}
+              loading={submitting}
+              onCancel={handleCancel}
+            />
           ) : null}
           {step === "codes" ? (
-            <Stack>
-              <Text size="sm">{t("auth.recoveryCodesHint")}</Text>
-              <Code block>{recoveryCodes.join("\n")}</Code>
-              <Group justify="flex-end">
-                <Button onClick={handleCodesDone}>{t("auth.codesSaved")}</Button>
-              </Group>
-            </Stack>
+            // 恢复码步复用共享组件（顺带获得复制全部按钮）；
+            // doneLabel 保留登录流「重新登录」的引导语义。
+            <RecoveryCodesStep
+              codes={recoveryCodes}
+              onDone={handleCodesDone}
+              doneLabel={t("auth.codesSaved")}
+            />
           ) : null}
           {oidcEnabled ? (
             // 该入口是顶层跳转（浏览器离开本页），不能用 fetch，故用链接按钮。

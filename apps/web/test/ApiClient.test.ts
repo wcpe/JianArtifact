@@ -394,3 +394,61 @@ describe("API 客户端错误响应", () => {
     expect(handlerAborted).toBe(true);
   });
 });
+
+// 挑战类端点的 401（invalid_auth_challenge）是「错码/死挑战」的业务拒绝，不是会话过期：
+// 不得触发全局登出事件，否则用户输错一次动态口令就被踢回登录框（真机验收回归）。
+// 会话真正失效的 401（unauthenticated）仍必须触发登出。
+describe("401 的会话过期判定", () => {
+  function listenAuthExpired() {
+    const hits: string[] = [];
+    const listener = () => hits.push("fired");
+    window.addEventListener("jianartifact:auth-expired", listener);
+    return {
+      hits,
+      stop() {
+        window.removeEventListener("jianartifact:auth-expired", listener);
+      },
+    };
+  }
+
+  function stub401(code: string) {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ error: { code, message: "x" } }), {
+            status: 401,
+            headers: { "Content-Type": "application/json" },
+          }),
+      ),
+    );
+  }
+
+  it("invalid_auth_challenge 不触发全局登出", async () => {
+    const { setToken } = await import("../src/api/client");
+    setToken("test-token");
+    const { hits, stop } = listenAuthExpired();
+    stub401("invalid_auth_challenge");
+    await expect(
+      request("/api/v1/auth/mfa/enroll/confirm", { method: "POST" }),
+    ).rejects.toMatchObject({
+      code: "invalid_auth_challenge",
+    });
+    expect(hits).toHaveLength(0);
+    stop();
+    setToken(null);
+  });
+
+  it("unauthenticated 触发全局登出", async () => {
+    const { setToken } = await import("../src/api/client");
+    setToken("test-token");
+    const { hits, stop } = listenAuthExpired();
+    stub401("unauthenticated");
+    await expect(request("/api/v1/users", { method: "GET" })).rejects.toMatchObject({
+      code: "unauthenticated",
+    });
+    expect(hits).toHaveLength(1);
+    stop();
+    setToken(null);
+  });
+});

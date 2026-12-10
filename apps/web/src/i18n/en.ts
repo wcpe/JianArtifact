@@ -515,13 +515,74 @@ export const en = {
     recoverFactor: "Recover and rebind",
     claimTicket: "Claim ticket",
     claimTicketHint:
-      "This account requires an admin claim ticket to enroll a factor before sign-in.",
-    claimEnroll: "Claim and enroll factor",
+      "When both your authenticator and recovery codes are unavailable, a claim ticket lets you recover and rebind your factor. Tickets are issued by another admin on the Users page, or by an operator running admin mfa-claim on the server.",
+    claimEnroll: "Recover and rebind with claim ticket",
+    useClaimTicket: "Use a claim ticket",
     enrollUriHint:
       "Scan or enter this enrollment URI in your authenticator (shown once), then enter the first one-time code:",
     confirmEnroll: "Confirm enrollment",
     recoveryCodesHint: "Save these one-time recovery codes now (shown once, cannot be recovered):",
     codesSaved: "Saved, sign in again",
+  },
+  // 共享 MFA 组件（components/mfa）文案；登录流特有的文案仍在 auth.*。
+  mfa: {
+    otpCode: "One-time code",
+    otpPlaceholder: "6 digits",
+    enrollUriHint:
+      "Scan or enter this enrollment URI in your authenticator (shown once), then enter the first one-time code:",
+    manualEntryHint:
+      "Cannot scan? Choose manual entry in your authenticator and paste the enrollment URI above.",
+    confirmEnroll: "Confirm enrollment",
+    recoveryCodesHint:
+      "Save these one-time recovery codes now. They are shown only once and cannot be recovered; each code can be used only once.",
+    copyAllCodes: "Copy all recovery codes",
+    codesCopied: "Recovery codes copied",
+    codesDone: "I have saved them",
+  },
+  // 升舱（step-up）模态框：敏感操作要求近期强认证时的全局 OTP 提升入口。
+  stepUp: {
+    title: "Security verification",
+    explain:
+      "This action requires recent strong authentication. Enter the current 6-digit one-time code from your authenticator; the original action will resume automatically afterwards.",
+    verify: "Verify",
+    otpInvalid: "Incorrect code, please try again",
+    challengeDead:
+      "The verification challenge has expired or run out of attempts. Close this dialog and start the action again.",
+    notEnrolledHint:
+      "This action requires two-factor authentication, but no factor is enrolled for your account. Enroll one in Account Security first, then retry the action.",
+    gotoAccount: "Go to Account Security",
+    cancelHint: "Cancelling aborts the action",
+  },
+  // —— Account security page (account, self-service enrollment) ——
+  account: {
+    menuEntry: "Account Security",
+    mfaCardTitle: "Two-Factor Authentication (TOTP)",
+    enrolledBadge: "Enrolled",
+    pendingBadge: "Pending confirmation",
+    notEnrolledBadge: "Not enrolled",
+    policyRequired:
+      "Admin account: two-factor authentication strongly recommended (voluntary, not enforced at sign-in)",
+    policyOptional: "Two-factor authentication is voluntary",
+    recoveryCodesCount: "{{count}} recovery codes remaining",
+    pendingHint:
+      "An enrollment is still pending: enrolling again invalidates the old pending seed and generates a new batch of recovery codes.",
+    enrollRequiredAlert:
+      "Two-factor authentication is recommended for admin accounts: without an enrolled factor, sensitive operations such as deleting users or issuing tokens cannot pass security verification, and password-only sign-in carries leak risk. Enrollment is voluntary and can be completed below at any time.",
+    enrollButton: "Enroll TOTP",
+    reEnrollButton: "Re-enroll TOTP",
+    wizardTitle: "Enroll a TOTP factor",
+    stepIntro: "Introduction",
+    stepEnroll: "Enter & verify",
+    stepCodes: "Save recovery codes",
+    introWhy:
+      "A TOTP factor adds a time-synchronized one-time code on top of your password, so a leaked password alone cannot sign in.",
+    introRotation:
+      "Important: once enrollment succeeds, your current session is rotated and invalidated — the account's security epoch advances and every old session (including this one) is revoked. You will need to sign in again. This is by design and cannot complete silently.",
+    introReEnroll:
+      "You already have an enrolled factor. Re-enrolling retires the old factor and all old recovery codes; delete the old entry in your authenticator before adding the new one.",
+    introStart: "Start enrollment",
+    finishNotice: "Enrollment succeeded. All sessions have been rotated; please sign in again.",
+    codesDoneRelogin: "I have saved them — sign out and sign in again",
   },
   setup: {
     title: "Initialize Instance",
@@ -550,9 +611,6 @@ export const en = {
     bootstrapUnavailableHint: "Please wait until the instance is ready before proceeding.",
     statusUnavailable:
       "Unable to confirm whether this instance allows initialization; please try again later.",
-    claimRequired:
-      "This account must enroll a factor with a claim ticket before sign-in. Enter the ticket and submit again.",
-    enrollFailed: "Factor enrollment failed. Check the one-time code and retry.",
     bootstrapFailed: "Failed to create the administrator, please check and try again.",
   },
   dashboard: {
@@ -810,6 +868,22 @@ export const en = {
     rolesAnonymous: "Anonymous Principal (anonymous)",
     rolesAnonymousHint:
       "A built-in principal that exists only to grant anonymous read access to public repositories; cannot sign in or be managed.",
+    // 管理员代签 MFA 认领票
+    mfaClaimIssue: "Reset MFA",
+    mfaClaimSelfDisabled: "You cannot issue a claim ticket for yourself",
+    mfaClaimTitle: "Issue MFA claim ticket",
+    mfaClaimExplain:
+      "This will issue a claim ticket for {{username}}: whoever holds it can re-enroll TOTP within 15 minutes, bypassing the old factor. Verify the user's identity before issuing.",
+    mfaClaimReason: "Reason",
+    mfaClaimReasonHint: "Required; recorded in the security audit together with the ticket.",
+    mfaClaimReasonPlaceholder: "e.g. User lost their phone; identity verified by video call",
+    mfaClaimReasonRequired: "Please provide a reason",
+    mfaClaimSubmit: "Issue ticket",
+    mfaClaimIssued: "Claim ticket issued",
+    mfaClaimTicketTitle: "Claim ticket (shown only once)",
+    mfaClaimTicketHint:
+      "The ticket plaintext is shown only once and cannot be viewed again after closing; copy it now and hand it to the user securely. Re-issuing voids previous tickets of the same purpose.",
+    mfaClaimTicketMeta: "For account {{username}}, valid until {{at}}",
   },
   // 用户组：授权主体之一，组内成员共享指向该组的 ACL 授权。
   userGroups: {
@@ -872,8 +946,17 @@ export const en = {
     create: "New Token",
     plaintextTitle: "Token Created",
     plaintextHint: "The plaintext is shown only once. Store it safely:",
+    plaintextExpiresAt: "Expires at: {{at}}",
     deleteConfirm: "Revoke this token? Automation that depends on it will stop working.",
     empty: "No tokens",
+    // 过期时间列与有效期选择（附带修复：迁移 0076 后旧令牌统一 30 天过期）。
+    expiresAt: "Expires At",
+    expiresAtShort: "Expires",
+    neverExpires: "Never expires",
+    expirySoonBadge: "Expires in {{days}}d",
+    expiredBadge: "Expired",
+    expiresDaysLabel: "Validity period",
+    expiresDaysOption: "{{days}} days",
     // 顶部概览带 + 使用说明（与用户页同口径）。
     summaryLabel: "Token Overview",
     summaryTotal: "Total Tokens",
@@ -2458,5 +2541,51 @@ export const en = {
     runTest: "Run Test",
     testSuccess: "Reachable ({{latency}} ms)",
     testFailed: "Connection failed",
+  },
+  // —— 升级向导：版本升级后的行动清单 Modal + Banner ——
+  upgrade: {
+    modalTitle: "Upgrade Wizard: {{from}} → v{{to}}",
+    unknownPrevious: "previous version",
+    modalIntro:
+      "This upgrade includes changes you must be aware of. The action items below are independent and may be completed in any order; this prompt disappears once all of them are done.",
+    bannerText: "Instance upgraded to v{{to}} — please complete the upgrade action checklist",
+    bannerAction: "View checklist",
+    statusPending: "Pending",
+    statusConfirmed: "Confirmed",
+    statusAchieved: "Achieved",
+    statusNotApplicable: "N/A",
+    statusChecking: "Verifying live status…",
+    actionGo: "Go handle it",
+    actionConfirm: "Mark as done",
+    actionConfirmNa: "Confirm skip",
+    actionAcknowledge: "Understood, not now",
+    allDoneNotice: "All upgrade action items completed. Enjoy!",
+    itemTotp: {
+      title: "Enroll TOTP two-factor authentication for admin accounts (optional)",
+      description:
+        "After this upgrade, admins sign in normally with their password — two-factor authentication is entirely voluntary, but strongly recommended: once enrolled, a leaked password alone cannot sign in, and sensitive operations such as deleting users or issuing tokens require a one-time code. To enable it, enroll on the Account Security page; otherwise simply confirm this item.",
+      descriptionNa:
+        "Two-factor authentication is only recommended for admin accounts; regular accounts may skip this item.",
+    },
+    itemTokens: {
+      title: "Rotate CI and automation API tokens",
+      description:
+        "Migration 0076 backfilled every legacy token to expire 30 days after the migration ran — CI pipelines will break without warning once they lapse. Check expiry times on the Access Tokens page and rotate any tokens still used by external systems.",
+    },
+    itemMfaKey: {
+      title: "Back up the MFA factor key",
+      description:
+        "mfa-factor.key in the data directory is the master encryption key for all TOTP factors — losing it renders every enrolled factor (including recovery codes) unusable; if all admins are enrolled by then, recovery requires an operator running admin mfa-claim on the server to issue claim tickets one by one. The file is deliberately excluded from artifact backup packages and must be covered by your own backup plan (written copy or a key management system).",
+    },
+    itemRollback: {
+      title: "Confirm your rollback plan",
+      description:
+        "This upgrade applies 32 database migrations with no down migration — rolling back with the old binary is impossible; the only rollback path is a complete pre-upgrade backup. Confirm you completed and verified such a backup before upgrading.",
+    },
+    itemAdmission: {
+      title: "Understand admission pipeline behavior changes",
+      description:
+        "All protocol write endpoints now go through private candidate admission (receive → quarantine → adjudicate → release). Under peak load, uploads may receive admission_unavailable (503) — CI/CD clients should retry. Scanning concurrency is limited, so large batch publishes queue up but are never dropped.",
+    },
   },
 } satisfies Resources;

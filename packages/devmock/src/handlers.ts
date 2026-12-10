@@ -197,12 +197,22 @@ export function mockAddUserGroupMemberRequest(): AddUserGroupMemberRequest {
 
 /** GET /api/v1/tokens 的契约响应。 */
 export function mockTokenList(): TokenList {
-  return { items: [{ id: 1, name: "ci", createdAt: MOCK_TIME }] };
+  // 契约样本用固定时间（MOCK_TIME + 30 天有效期），与运行态种子的相对时间口径不同：
+  // 样本只验证形状，确定性优先。
+  return {
+    items: [{ id: 1, name: "ci", createdAt: MOCK_TIME, expiresAt: "2026-01-31T00:00:00Z" }],
+  };
 }
 
 /** POST /api/v1/tokens 的契约响应（含一次性明文）。 */
 export function mockTokenCreated(): TokenCreated {
-  return { id: 1, name: "ci", token: "jat_mockplaintext", createdAt: MOCK_TIME };
+  return {
+    id: 1,
+    name: "ci",
+    token: "jat_mockplaintext",
+    createdAt: MOCK_TIME,
+    expiresAt: "2026-01-31T00:00:00Z",
+  };
 }
 
 /** 单个仓库的契约响应。 */

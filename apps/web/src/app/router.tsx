@@ -61,6 +61,9 @@ const SetupPage = lazy(() => import("../pages/SetupPage").then((m) => ({ default
 const TokensPage = lazy(() =>
   import("../pages/TokensPage").then((m) => ({ default: m.TokensPage })),
 );
+const AccountSecurityPage = lazy(() =>
+  import("../pages/AccountSecurityPage").then((m) => ({ default: m.AccountSecurityPage })),
+);
 const UsersPage = lazy(() => import("../pages/UsersPage").then((m) => ({ default: m.UsersPage })));
 const UserGroupsPage = lazy(() =>
   import("../pages/UserGroupsPage").then((m) => ({ default: m.UserGroupsPage })),
@@ -216,6 +219,15 @@ export function AppRoutes() {
             element={
               <RequireAuth>
                 <TokensPage />
+              </RequireAuth>
+            }
+          />
+          {/* 账号安全页：普通用户同样需要登记自己的因子，只 RequireAuth 不加管理员门槛（参照 /tokens）。 */}
+          <Route
+            path="/account"
+            element={
+              <RequireAuth>
+                <AccountSecurityPage />
               </RequireAuth>
             }
           />

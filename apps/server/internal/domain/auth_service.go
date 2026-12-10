@@ -27,7 +27,6 @@ type AuthService struct {
 const (
 	AuthNextAuthenticated = "authenticated"
 	AuthNextMfaRequired   = "mfa_required"
-	AuthNextClaimRequired = "claim_required"
 )
 
 // AuthOutcome 是登录签发的结构化结果：完整会话或受限挑战，二者互斥。
@@ -94,49 +93,6 @@ func (s *AuthService) Bootstrap(username, password string) (token string, user *
 	}
 	s.recordUserChange(user)
 	return token, user, nil
-}
-
-// BootstrapWithClaim 空库安装认领：口令 + claim_install 票 + 待登记因子 + 挑战原子进入。
-// 票绑定安装槽位（无账号）；因子激活时票与挑战同事务消费（ConfirmFactorEnrollment），
-// 随后走标准 mfa 登录门。不直接签发会话——票不兑换管理 JWT。
-func (s *AuthService) BootstrapWithClaim(ctx context.Context, username, password, ticket string) (*MfaEnrollment, *repository.User, error) {
-	if err := requireBusinessWrite(s.writeGate); err != nil {
-		return nil, nil, err
-	}
-	if s.mfa == nil || s.mfa.cipher == nil {
-		return nil, nil, ErrMfaFactorUnavailable
-	}
-	if username == AnonymousUsername || ticket == "" {
-		return nil, nil, ErrValidation
-	}
-	hash, err := auth.HashPassword(password)
-	if err != nil {
-		return nil, nil, err
-	}
-	// 先验票（不消费），再建管理员，再种待登记因子与挑战；确认阶段同事务消费票与挑战。
-	tokenHash := hashChallengeToken(ticket)
-	if err := s.mfa.factors.Write(ctx, func(tx *sqlx.Tx) error {
-		_, err := repository.TouchClaimTicketTx(ctx, tx, tokenHash, repository.ClaimPurposeInstall, time.Now().Unix())
-		return err
-	}); err != nil {
-		return nil, nil, mapChallengeErr(err)
-	}
-	var account repository.CredentialAccount
-	if err := s.users.CredentialWrite(ctx, func(tx *sqlx.Tx) error {
-		u, err := repository.BootstrapCredentialAccountTx(ctx, tx, username, hash, AnonymousUsername)
-		if errors.Is(err, repository.ErrCredentialRejected) {
-			err = ErrAlreadyInitialized
-		}
-		account = u
-		return err
-	}); err != nil {
-		return nil, nil, err
-	}
-	en, err := s.mfa.beginInstallEnrollment(ctx, account)
-	if err != nil {
-		return nil, nil, err
-	}
-	return en, &account.User, nil
 }
 
 // Login 校验口令并签发会话令牌。用户不存在 / 停用 / 口令错误统一返回 ErrInvalidCredentials。
@@ -272,7 +228,6 @@ func (s *AuthService) createSessionForNewUser(username, password string) (string
 		if errors.Is(err, repository.ErrCredentialRejected) {
 			err = ErrAlreadyInitialized
 		}
-		// 空库首个管理员的安装认领票门属 claim_install 增量；当前 bootstrap 不过门。
 		return u, err
 	}, "", false, false)
 	if err != nil {
@@ -328,13 +283,9 @@ func (s *AuthService) issueCredentialOutcome(ctx context.Context, account func(*
 				outcome = o
 				return nil
 			}
-			// 管理员未登记强因子不得获完整会话：仅口令只够进入认领引导，
-			// 须由受控认领票 + 因子登记完成后重新登录。
-			if current.Role == "admin" {
-				o.Next = AuthNextClaimRequired
-				outcome = o
-				return nil
-			}
+			// 未登记强因子的账号（含管理员）直签一级会话：MFA 为自助可选，
+			// 由升级向导与账号安全页引导登记；敏感操作由 step-up 独立拦截。
+			// 认领票仅服务于「已登记后丢失因子」的恢复通道（见 security_claim.go）。
 		}
 		signed, claims, err := s.jwt.IssueBound(current.ID, current.Role, current.Epoch)
 		if err != nil {

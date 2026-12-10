@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -21,31 +20,8 @@ func (h *Handlers) Bootstrap(c *gin.Context) {
 		auth.WriteError(c, http.StatusBadRequest, "bad_request", "用户名与口令不能为空")
 		return
 	}
-	// 强认证装配后，空库首管理员必须持 claim_install 票安装（规格 安全治理）；
-	// 未装配（因子密钥缺失）时降级为传统直签路径。
-	if h.mfa != nil && (req.ClaimTicket == nil || *req.ClaimTicket == "") {
-		auth.WriteError(c, http.StatusUnauthorized, "invalid_auth_challenge", "空库首管理员须持安装认领票")
-		return
-	}
-	// 受控安装：持 claim_install 票走原子认领——创建管理员、种待登记因子、
-	// 签发确认挑战；票不直换会话，须 enroll/confirm 持票激活因子后重新登录。
-	if req.ClaimTicket != nil && *req.ClaimTicket != "" {
-		if h.mfa == nil {
-			writeDomainErr(c, domain.ErrMfaFactorUnavailable)
-			return
-		}
-		en, u, err := h.auth.BootstrapWithClaim(c.Request.Context(), req.Username, req.Password, *req.ClaimTicket)
-		if err != nil {
-			writeDomainErr(c, err)
-			return
-		}
-		expires := en.ExpiresAt.UTC().Format(time.RFC3339)
-		resp := LoginResponse{Next: ClaimRequired, User: toAPIUser(u), ChallengeId: &en.ChallengeID,
-			ChallengeToken: &en.ChallengeToken, ChallengeExpiresAt: &expires,
-			EnrollmentUri: &en.EnrollmentURI}
-		c.JSON(http.StatusCreated, resp)
-		return
-	}
+	// 空库首管理员直签会话：MFA 为自助可选（首装后由升级向导与账号安全页引导登记），
+	// 不再要求安装认领票；票机制仅保留给「已登记后丢失因子」的恢复通道。
 	token, user, err := h.auth.Bootstrap(req.Username, req.Password)
 	if err != nil {
 		writeDomainErr(c, err)
@@ -130,8 +106,6 @@ func writeLoginOutcome(c *gin.Context, outcome *domain.AuthOutcome) {
 			// 恢复重绑挑战：附带一次展示的登记 URI，客户端走 enroll/confirm 完成重绑。
 			resp.EnrollmentUri = &outcome.EnrollmentURI
 		}
-	case domain.AuthNextClaimRequired:
-		resp.Next = ClaimRequired
 	default:
 		resp.Token = outcome.Token
 	}

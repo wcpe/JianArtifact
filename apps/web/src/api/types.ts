@@ -11,6 +11,7 @@ export type UserList = Schemas["UserList"];
 export type Token = Schemas["Token"];
 export type TokenList = Schemas["TokenList"];
 export type TokenCreated = Schemas["TokenCreated"];
+export type CreateTokenRequest = Schemas["CreateTokenRequest"];
 export type Repository = Schemas["Repository"];
 export type RepositoryList = Schemas["RepositoryList"];
 export type PinnedRepositoriesResponse = Schemas["PinnedRepositoriesResponse"];
@@ -28,7 +29,9 @@ export type CreateUserGroupRequest = Schemas["CreateUserGroupRequest"];
 export type UpdateUserGroupRequest = Schemas["UpdateUserGroupRequest"];
 export type AddUserGroupMemberRequest = Schemas["AddUserGroupMemberRequest"];
 export type LoginResponse = Schemas["LoginResponse"] & {
-  /** 登录去向：authenticated 直落会话；mfa_required/claim_required 进挑战流程。 */
+  /** 登录去向：authenticated 直落会话；mfa_required 进挑战流程。
+      claim_required 为历史兼容枚举——放宽后登录不再签发该裁决，
+      认领票恢复改由 MFA 挑战步的手动入口进入。 */
   next?: "authenticated" | "mfa_required" | "claim_required";
   challengeToken?: string;
   challengeId?: string;
@@ -46,6 +49,21 @@ export interface MfaEnrollChallenge {
 export interface MfaRecoveryCodes {
   recoveryCodes: string[];
 }
+
+// —— 会话内 MFA 管理（设置页/高危操作升舱）——
+// 与登录挑战流不同：这四个形状直接取自契约组件，不再手写对齐。
+/** 主动登记挑战：POST /auth/mfa/enroll 的响应（登记 URI 仅展示一次）。 */
+export type MfaEnrollResponse = Schemas["MfaEnrollResponse"];
+/** 升舱挑战：POST /auth/mfa/step-up 的响应，不含登记 URI。 */
+export type MfaStepUpChallenge = Schemas["MfaStepUpChallenge"];
+/** 升舱兑现结果：会话近期强认证水位。 */
+export type MfaVerifiedResponse = Schemas["MfaVerifiedResponse"];
+/** 账号因子状态：enrolled / 待确认 / 剩余恢复码 / 是否属管理员建议启用范围（自愿，不做登录强制）。 */
+export type MfaStatusResponse = Schemas["MfaStatusResponse"];
+/** 管理员代签认领票的请求体（签发原因必填，随票持久化进审计留痕）。 */
+export type MfaClaimTicketIssueRequest = Schemas["MfaClaimTicketIssueRequest"];
+/** 代签认领票签发结果：票明文仅此一次返回，丢失须重新签发。 */
+export type MfaClaimTicketIssued = Schemas["MfaClaimTicketIssued"];
 export type AssetSummary = Schemas["AssetSummary"];
 export type AssetList = Schemas["AssetList"];
 export type BatchDeleteAssetsRequest = Schemas["BatchDeleteAssetsRequest"];

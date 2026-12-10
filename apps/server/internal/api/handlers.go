@@ -28,9 +28,12 @@ import (
 // Deps 汇集 Handlers 的依赖。健康 / 就绪端点仅用 Version 与 Checks，
 // 管理端点用各 domain 服务；Migration 供 /status 报告迁移版本。
 type Deps struct {
-	Version                    string
-	Checks                     []func() error
-	Migration                  func() (string, error)
+	Version   string
+	Checks    []func() error
+	Migration func() (string, error)
+	// InstanceUpgraded 报告实例是否升级而来（迁移批次时间跨度判定），供 /status
+	// 告诉升级向导「无本地基线」该静默还是该弹引导；nil 时按未升级处理。
+	InstanceUpgraded           func() (bool, error)
 	Auth                       *domain.AuthService
 	Mfa                        *domain.SecurityMfaService      // 强认证（nil = 未装配，MFA 端点返回 503）
 	Incident                   *domain.SecurityIncidentService // 事故处置（nil = 未装配）
@@ -126,9 +129,12 @@ type LDAPAuthenticator func(ctx context.Context, username, password string) (aut
 
 // Handlers 实现 ServerInterface 的全部端点。
 type Handlers struct {
-	version                    string
-	checks                     []func() error
-	migration                  func() (string, error)
+	version   string
+	checks    []func() error
+	migration func() (string, error)
+	// instanceUpgraded 报告实例是否升级而来（迁移批次时间跨度判定），
+	// 供升级向导区分「首次运行静默记基线」与「真升级应弹引导」。
+	instanceUpgraded           func() (bool, error)
 	auth                       *domain.AuthService
 	mfa                        *domain.SecurityMfaService
 	incident                   *domain.SecurityIncidentService
@@ -204,6 +210,7 @@ func NewHandlers(d Deps) *Handlers {
 		version:                    d.Version,
 		checks:                     d.Checks,
 		migration:                  d.Migration,
+		instanceUpgraded:           d.InstanceUpgraded,
 		auth:                       d.Auth,
 		mfa:                        d.Mfa,
 		incident:                   d.Incident,
@@ -329,6 +336,11 @@ func (h *Handlers) GetStatus(c *gin.Context) {
 		if h.migration != nil {
 			if v, err := h.migration(); err == nil {
 				info.MigrationVersion = v
+			}
+		}
+		if h.instanceUpgraded != nil {
+			if up, err := h.instanceUpgraded(); err == nil {
+				info.Upgraded = &up
 			}
 		}
 	}

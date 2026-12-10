@@ -58,6 +58,46 @@ func (db *DB) Migrate() error {
 	return nil
 }
 
+// WasUpgraded 判定本实例是否「升级而来」而非在当前版本全新安装。
+//
+// 判据用迁移批次的时间跨度：全新安装会在启动的一次迁移批里应用 0001 到最新版
+// （秒级完成）；升级实例的最早迁移 applied_at 必然远早于最新迁移（旧版本跑了很久
+// 才升级）。升级向导据它区分「首次运行静默记基线」与「真升级应弹出引导」——
+// 前端 localStorage 没有跨设备的实例记忆，这个事实只有服务端知道。
+//
+// 阈值取一小时：全新安装的完整迁移链实测秒级完成，一小时余量足够吸收
+// 慢机/冷启动抖动，又不会把「装完一小时就升级」误漏——那种场景本就接近全新。
+func (db *DB) WasUpgraded() (bool, error) {
+	if err := db.ensureMigrationTable(); err != nil {
+		return false, err
+	}
+	var rows []struct {
+		Version   string `db:"version"`
+		AppliedAt string `db:"applied_at"`
+	}
+	// 只读最早与最新两行；版本号是零填充定宽串，字典序即时间序。
+	if err := db.Select(&rows, `SELECT version, applied_at FROM schema_migrations
+		WHERE version = (SELECT MIN(version) FROM schema_migrations)
+		   OR version = (SELECT MAX(version) FROM schema_migrations)
+		ORDER BY version ASC`); err != nil {
+		return false, fmt.Errorf("读取迁移批次时间：%w", err)
+	}
+	if len(rows) < 2 {
+		// 只有一行 = 只有一个迁移版本（不可能的正常态）或最早=最新，谈不上升级。
+		return false, nil
+	}
+	const layout = "2006-01-02 15:04:05"
+	first, err := time.Parse(layout, rows[0].AppliedAt)
+	if err != nil {
+		return false, fmt.Errorf("解析迁移时间 %q：%w", rows[0].AppliedAt, err)
+	}
+	last, err := time.Parse(layout, rows[1].AppliedAt)
+	if err != nil {
+		return false, fmt.Errorf("解析迁移时间 %q：%w", rows[1].AppliedAt, err)
+	}
+	return last.Sub(first) > time.Hour, nil
+}
+
 // CurrentVersion 返回已应用的最新迁移版本；无任何迁移时返回空串。
 func (db *DB) CurrentVersion() (string, error) {
 	if err := db.ensureMigrationTable(); err != nil {
