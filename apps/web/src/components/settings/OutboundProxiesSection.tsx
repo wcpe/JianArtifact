@@ -90,6 +90,10 @@ export function OutboundProxiesSection() {
   // null 表示「还没拿到配置值」（首载中或请求失败）—— 与「配置值就是空串」必须区分：
   // 空串是合法配置（回到自动探测），但未取到值时不能允许用空串覆盖。
   const configuredBin = settingsState.data?.mihomoBin ?? null;
+  // 部署期授权（JIAN_MIHOMO_BIN_API）未开时禁用路径编辑入口：后端会以 403
+  // mihomo_bin_api_disabled 拒绝，界面提前禁用比让用户填完再报错诚实。
+  // 缺省按不可编辑兜底——宁可锁入口，也不能在未知部署上伪装成可写。
+  const binEditable = settingsState.data?.mihomoBinEditable ?? false;
   // 后端解析后的生效路径（OutboundProxyList.mihomoBinary，不可用时省略）。
   const effectiveBin = data?.mihomoBinary?.trim() || "";
 
@@ -282,7 +286,7 @@ export function OutboundProxiesSection() {
         {data ? (
           <MihomoRuntimeCard
             capabilities={data}
-            editable
+            editable={binEditable}
             // 流量观测挂到「优先已启用的」mihomo 代理上：停用的代理通常没有运行实例，
             // 挂在它上面会长期显示「没有运行中的实例」，看着像功能坏了。
             // 没有 mihomo 代理时传 null，面板整体不渲染。

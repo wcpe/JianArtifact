@@ -420,6 +420,7 @@ scrape_configs:
 | ------------------------- | ------------------------------ | --------------------------------------------------------------------------------------- |
 | `JIAN_OUTBOUND_PROXY_KEY` | 代理凭据与节点配置的加密主密钥 | 32 字节（hex/base64 可）；留空则用数据目录下 `outbound-proxy.key`（0600，首次自动生成） |
 | `JIAN_MIHOMO_BIN`         | 受管 mihomo 可执行文件路径     | 可选；留空按 `<dataDir>/bin/mihomo` → `PATH` 依次发现                                   |
+| `JIAN_MIHOMO_BIN_API`     | 是否开放经设置 API 写入 mihomo 路径 | `true`/`1` 开放；**缺省关闭**。该写入等价于授予 web 管理员在宿主机执行任意二进制的能力（制品 blob 按内容寻址、路径可预知，上传制品即投放），故必须由部署者显式签字。关闭时 API 写入返回 403 `mihomo_bin_api_disabled`，界面编辑入口锁定；`JIAN_MIHOMO_BIN` 环境变量与数据目录 `bin/` 途径不受影响 |
 
 - **协议边界**：原生实现 `http` / `https(CONNECT)` / `socks5` / `socks5h`（后两者在本实现中等价，都把域名交给代理解析）。
   `mihomo` 类型由本进程托管子进程，节点协议覆盖 `vless` / `vmess` / `trojan` / `ss` / `hysteria2` / `tuic` / `anytls`。

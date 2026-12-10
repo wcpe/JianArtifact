@@ -2347,6 +2347,8 @@ export const zh = {
     mihomoUnavailable: "未检测到本机 mihomo 二进制",
     mihomoEdit: "编辑路径",
     mihomoEditHint: "指定 mihomo 可执行文件路径；保存后下一次拉起实例时生效",
+    mihomoEditLocked:
+      "界面编辑已被部署锁定：请改用环境变量或将二进制放入数据目录 data/bin/mihomo 配置；如需开放界面编辑，需由部署者调整启动配置（详见运维文档）",
     mihomoBinTitle: "Mihomo 二进制路径",
     mihomoBinLabel: "可执行文件路径",
     mihomoBinPlaceholder: "留空则按默认顺序探测",

@@ -2503,6 +2503,8 @@ export const en = {
     mihomoUnavailable: "Mihomo binary not detected",
     mihomoEdit: "Edit path",
     mihomoEditHint: "Set the mihomo binary path; takes effect the next time an instance starts",
+    mihomoEditLocked:
+      "Editing is locked by deployment: configure via environment variable or place the binary at data/bin/mihomo instead. Enabling UI editing requires a deploy-time change (see operations docs)",
     mihomoBinTitle: "Mihomo binary path",
     mihomoBinLabel: "Executable path",
     mihomoBinPlaceholder: "Leave empty to use the default discovery order",

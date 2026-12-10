@@ -116,6 +116,12 @@ export function MihomoRuntimeCard({
           ) : null}
         </Group>
 
+        {editable === false ? (
+          <Text size="xs" c="dimmed" data-testid="mihomo-edit-locked">
+            {t("outboundProxies.mihomoEditLocked")}
+          </Text>
+        ) : null}
+
         {version ? (
           <Text
             size="xs"

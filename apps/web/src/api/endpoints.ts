@@ -1293,6 +1293,15 @@ export interface SettingsConfig {
    * 声明为可选只为兼容旧后端；normalizeSettings 会把它补齐成 string。
    */
   mihomoBin?: string;
+  /**
+   * 当前部署是否允许经设置 API 写入 mihomo 路径（JIAN_MIHOMO_BIN_API）。
+   * 该写入等价于授予 web 管理员宿主机执行能力，默认关闭；false 时界面必须
+   * 禁用编辑入口而不是等保存被 403。
+   *
+   * 声明为可选只为兼容旧后端；normalizeSettings 缺省按 false（不可编辑）兜底——
+   * 宁可锁住编辑入口，也不能在未知部署上伪装成可写。
+   */
+  mihomoBinEditable?: boolean;
   /** 自动备份间隔（秒），0 = 关闭（运行时可改，保存后作业下一轮生效）。 */
   backupAutoInterval: number;
   /** 保留最近 N 份自动备份，0 = 不按份数限制。 */
@@ -1381,6 +1390,7 @@ function normalizeSettings(raw: SettingsConfig): SettingsConfig {
     // 空串是合法取值（表示「回到自动探测」），因此只能用 ?? 判 undefined，
     // 写成 `|| ""` 表面等价、但一旦将来默认值变成非空串就会把用户的清空操作吞掉。
     mihomoBin: raw.mihomoBin ?? "",
+    mihomoBinEditable: raw.mihomoBinEditable ?? false,
     // 三项备份配置同样做兜底：0 是有意义的取值（关闭 / 不限制），
     // 因此只能用 ?? 判 undefined，不能写成 `|| 7` 之类会把 0 变成默认值的写法。
     backupAutoInterval: raw.backupAutoInterval ?? 0,

@@ -410,3 +410,60 @@ describe("设置页", () => {
     expect(payload.trashMaxBytes! % 3).toBe(0);
   });
 });
+
+describe("mihomo 路径编辑的部署期授权门", () => {
+  beforeEach(() => {
+    clearAsyncCache();
+    api.getSettingHistory.mockReset().mockResolvedValue({ key: "mihomo_bin", entries: [] });
+    api.putSettings
+      .mockReset()
+      .mockImplementation((patch: Record<string, unknown>) =>
+        Promise.resolve({ ...baseSettings, ...patch }),
+      );
+    api.listOutboundProxies.mockReset().mockResolvedValue({
+      items: [],
+      mihomoAvailable: false,
+    });
+    api.createOutboundProxy.mockReset();
+    api.updateOutboundProxy.mockReset();
+    api.deleteOutboundProxy.mockReset();
+    api.testOutboundProxy.mockReset();
+  });
+
+  it("部署未开放 API 配置时隐藏编辑入口并如实说明", async () => {
+    api.getSettings.mockReset().mockResolvedValue({
+      ...baseSettings,
+      mihomoBin: "",
+      mihomoBinEditable: false,
+    });
+    renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
+
+    // 编辑入口不出现；锁定说明出现（变异验证：把 editable 恒为 true 则本用例转红）。
+    await waitFor(() => expect(screen.queryByTestId("mihomo-edit-locked")).toBeTruthy());
+    expect(screen.queryByTestId("mihomo-edit-bin")).toBeNull();
+  });
+
+  it("部署开放 API 配置时编辑入口可用", async () => {
+    api.getSettings.mockReset().mockResolvedValue({
+      ...baseSettings,
+      mihomoBin: "",
+      mihomoBinEditable: true,
+    });
+    renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
+
+    expect(await screen.findByTestId("mihomo-edit-bin")).toBeTruthy();
+    expect(screen.queryByTestId("mihomo-edit-locked")).toBeNull();
+  });
+
+  it("旧后端不返回该字段时按不可编辑兜底", async () => {
+    // 缺省 false 是刻意的安全方向：宁可锁住入口也不能在未知部署上伪装成可写。
+    api.getSettings.mockReset().mockResolvedValue({
+      ...baseSettings,
+      mihomoBin: "",
+    });
+    renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
+
+    await waitFor(() => expect(screen.queryByTestId("mihomo-edit-locked")).toBeTruthy());
+    expect(screen.queryByTestId("mihomo-edit-bin")).toBeNull();
+  });
+});

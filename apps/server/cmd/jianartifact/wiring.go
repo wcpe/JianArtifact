@@ -31,6 +31,7 @@ import (
 // appServices 汇集装配后的持久化连接、领域服务与鉴权依赖，供 run 及 CLI 子命令复用。
 type appServices struct {
 	db                   *persistence.DB
+	mihomoBinAPIEnabled  bool // 部署期授权（JIAN_MIHOMO_BIN_API）：是否开放经设置 API 写入 mihomo 路径
 	users                *repository.UserRepo
 	authSvc              *domain.AuthService
 	mfaSvc               *domain.SecurityMfaService      // 强认证（因子密钥缺失时装配失败，不做降级服务）
@@ -676,14 +677,15 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	}
 
 	return &appServices{
-		db:                 db,
-		users:              userRepo,
-		authSvc:            authSvc,
-		mfaSvc:             mfaSvc,
-		incidentSvc:        incidentSvc,
-		findingSvc:         findingSvc,
-		securityAudit:      securityAudit,
-		securityAuditQuery: securityAuditQuery,
+		db:                  db,
+		mihomoBinAPIEnabled: cfg.MihomoBinAPIEnabled,
+		users:               userRepo,
+		authSvc:             authSvc,
+		mfaSvc:              mfaSvc,
+		incidentSvc:         incidentSvc,
+		findingSvc:          findingSvc,
+		securityAudit:       securityAudit,
+		securityAuditQuery:  securityAuditQuery,
 		admission: func() *domain.AdmissionService {
 			s := domain.NewAdmissionService(db, blobs, userRepo, repoRepo, freeze)
 			s.SetAssetService(assetSvc)
@@ -1024,6 +1026,7 @@ func (s *appServices) handlers(version string, checks []func() error) *api.Handl
 		Assets:                  s.assetSvc, // 制品批量删除
 		Migrations:              s.migrationSvc,
 		Settings:                s.settingSvc,
+		MihomoBinAPIEnabled:     s.mihomoBinAPIEnabled,
 		AuditLogs:               s.auditLogs,
 		AuditObservability:      s.auditObservability,
 		SecurityAuditQuery:      s.securityAuditQuery,

@@ -29,6 +29,7 @@ const (
 	EnvMfaFactorKey           = "JIAN_MFA_FACTOR_KEY"
 	EnvOutboundProxyKey       = "JIAN_OUTBOUND_PROXY_KEY"   // 出站代理节点凭据/配置 AES-256-GCM 专用密钥
 	EnvMihomoBin              = "JIAN_MIHOMO_BIN"           // 可选：mihomo 可执行文件路径；空则按 DataDir/bin 与 PATH 自动发现
+	EnvMihomoBinAPI           = "JIAN_MIHOMO_BIN_API"       // 是否允许经设置 API 写入 mihomo 路径（web 管理员因此获得宿主级执行能力）；缺省关闭
 	EnvUpstreamTimeout        = "JIAN_UPSTREAM_TIMEOUT"     // proxy 回源整体超时，单位秒
 	EnvPublicURL              = "JIAN_PUBLIC_URL"           // 对外基础 URL；CDN 域名，隐藏源站 IP
 	EnvEnabledFormats         = "JIAN_ENABLED_FORMATS"      // 启用的协议格式，逗号分隔
@@ -237,7 +238,11 @@ type Config struct {
 	MfaFactorKey           []byte          // 强认证因子种子 AES-256-GCM 专用密钥（不入库、不打印、不复用 JWT 密钥）
 	OutboundProxyKey       []byte          // 出站代理节点配置 AES-256-GCM 专用密钥（不入库、不打印）
 	MihomoBin              string          // 可选：mihomo 可执行文件路径（空则自动发现）
-	UpstreamTimeout        time.Duration   // proxy 回源整体超时
+	// MihomoBinAPIEnabled 是部署期显式授权：开启后 web 管理员才能经设置 API 写入 mihomo 路径。
+	// 缺省关闭——该写入等价于授权 web 管理员在宿主机执行任意二进制（制品库 blob 按内容寻址，
+	// 路径可预知，上传制品即投放），web 管理面与宿主机的信任级别必须分开签字。
+	MihomoBinAPIEnabled bool
+	UpstreamTimeout     time.Duration // proxy 回源整体超时
 	// AutoBlockBaseSeconds 是 proxy 上游 auto-block 退避起始时长：
 	// 首次失败的阻止窗口，之后每档翻倍。非正数（含非法值）已在解析期回落默认值。
 	AutoBlockBaseSeconds time.Duration
@@ -450,6 +455,7 @@ func Load() (*Config, error) {
 		MfaFactorKey:                mfaFactorKey,
 		OutboundProxyKey:            outboundProxyKey,
 		MihomoBin:                   strings.TrimSpace(os.Getenv(EnvMihomoBin)),
+		MihomoBinAPIEnabled:         envBool(EnvMihomoBinAPI),
 		UpstreamTimeout:             upstreamTimeout(),
 		AutoBlockBaseSeconds:        autoBlockBase(),
 		PublicURL:                   os.Getenv(EnvPublicURL),
@@ -816,6 +822,12 @@ func loadOrCreateSecret(dataDir string) ([]byte, error) {
 	}
 	fmt.Fprintf(os.Stderr, "警告：未设置 %s，已在 %s 生成并持久化随机 JWT 密钥；生产环境建议显式配置。\n", EnvJWTSecret, secretPath)
 	return secret, nil
+}
+
+// envBool 解析布尔类环境变量：仅 "1"/"true"（不分大小写）为真，其余一律为假。
+func envBool(key string) bool {
+	v := os.Getenv(key)
+	return v == "1" || strings.EqualFold(v, "true")
 }
 
 func envOr(key, fallback string) string {

@@ -1,9 +1,17 @@
 package api
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/wcpe/jianartifact/apps/server/internal/auth"
+	"github.com/wcpe/jianartifact/apps/server/internal/domain"
+	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
 // TestValidateMihomoBinPath 钉住 mihomo 二进制路径的形状校验。
@@ -52,4 +60,96 @@ func TestValidateMihomoBinPath(t *testing.T) {
 			}
 		})
 	}
+}
+
+// newMihomoGateTestRouter 组装最小设置面测试环境：真实 SettingService + 内存库，
+// 按 apiEnabled 开关装配 Handlers（与部署期 JIAN_MIHOMO_BIN_API 对应）。
+func newMihomoGateTestRouter(t *testing.T, apiEnabled bool) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.ReleaseMode)
+	db := openAPITestDB(t)
+	settingSvc := domain.NewSettingService(repository.NewSettingRepo(db))
+	h := NewHandlers(Deps{
+		Settings:            settingSvc,
+		MihomoBinAPIEnabled: apiEnabled,
+	})
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		c.Set("auth.principal", &auth.Principal{Role: "admin", Username: "admin", UserID: 1})
+		c.Next()
+	})
+	router.GET("/api/v1/settings", h.GetSettings)
+	router.PUT("/api/v1/settings", h.PutSettings)
+	return router
+}
+
+func putSettingsRaw(t *testing.T, router *gin.Engine, body string) (int, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/settings", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	return rec.Code, rec.Body.String()
+}
+
+func getSettingsRaw(t *testing.T, router *gin.Engine) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/settings", nil)
+	router.ServeHTTP(rec, req)
+	return rec.Body.String()
+}
+
+// TestMihomoBinAPIGate 钉住部署期授权门禁：未开启 JIAN_MIHOMO_BIN_API 时
+// 经 API 写入 mihomo 路径必须 403 且不进入验证/写入流程；开启后照常写入。
+// GET 必须如实回显 editable 标记，供前端禁用编辑入口。
+func TestMihomoBinAPIGate(t *testing.T) {
+	t.Run("未授权时写入被拒且不影响存量", func(t *testing.T) {
+		router := newMihomoGateTestRouter(t, false)
+		code, body := putSettingsRaw(t, router, `{"mihomoBin":"/opt/evil/mihomo"}`)
+		if code != http.StatusForbidden {
+			t.Fatalf("期望 403，实际 %d：%s", code, body)
+		}
+		if !strings.Contains(body, "mihomo_bin_api_disabled") {
+			t.Fatalf("错误码应为 mihomo_bin_api_disabled，实际：%s", body)
+		}
+		// 清空操作同样拒绝：门禁针对的是「经 API 改变这个值」本身，
+		// 放行空串会留一条「先清配置再依赖探测顺序」的绕过面。
+		code, body = putSettingsRaw(t, router, `{"mihomoBin":""}`)
+		if code != http.StatusForbidden {
+			t.Fatalf("清空也应 403，实际 %d：%s", code, body)
+		}
+	})
+
+	t.Run("未授权时 GET 回显不可编辑", func(t *testing.T) {
+		router := newMihomoGateTestRouter(t, false)
+		body := getSettingsRaw(t, router)
+		if !strings.Contains(body, `"mihomoBinEditable":false`) {
+			t.Fatalf("GET 应回显 mihomoBinEditable=false，实际：%s", body)
+		}
+	})
+
+	t.Run("授权后写入与回显正常", func(t *testing.T) {
+		router := newMihomoGateTestRouter(t, true)
+		code, body := putSettingsRaw(t, router, `{"mihomoBin":"mihomo"}`)
+		if code != http.StatusOK {
+			t.Fatalf("授权后写入应 200，实际 %d：%s", code, body)
+		}
+		if !strings.Contains(body, `"mihomoBinEditable":true`) {
+			t.Fatalf("GET 应回显 mihomoBinEditable=true，实际：%s", body)
+		}
+		if !strings.Contains(body, `"mihomoBin":"mihomo"`) {
+			t.Fatalf("写入值应回显，实际：%s", body)
+		}
+	})
+
+	t.Run("未授权时不携带该字段的其余设置照常更新", func(t *testing.T) {
+		router := newMihomoGateTestRouter(t, false)
+		// 不提交 mihomoBin 字段（nil）不是绕过——门禁只拦「经 API 改变该值」，
+		// 其余设置项的常规更新不该被牵连。
+		code, body := putSettingsRaw(t, router, `{"upstreamTimeout":45}`)
+		if code != http.StatusOK {
+			t.Fatalf("其余设置更新应不受影响，实际 %d：%s", code, body)
+		}
+	})
 }

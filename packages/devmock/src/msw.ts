@@ -1982,6 +1982,9 @@ export const handlers = [
       // 这里单独回显本文件保存的值。不回显的话，保存成功后再打开编辑弹窗会回填空值，
       // 看起来像「保存没生效」（前端现在用配置值而不是生效路径回填，会直接暴露这一点）。
       mihomoBin: mockMihomoBin,
+      // devmock 模拟「部署者已显式开启 API 配置」的实例：保持开发态编辑入口可用。
+      // 需要验证禁用态的场景应在测试里直接控制该字段，而不是把 mock 写死成关闭。
+      mihomoBinEditable: true,
       backupAutoIntervalExpr: mockFormatDurationHuman(base.backupAutoInterval),
       backupAutoIntervalValue: parts.value,
       backupAutoIntervalUnit: parts.unit,

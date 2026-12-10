@@ -92,6 +92,10 @@ type SettingsResponse struct {
 	OriginTokenValue   string   `json:"originTokenValue"`
 	// 受管 mihomo 可执行文件路径（节点本地；空 = 按默认顺序探测）。
 	MihomoBin string `json:"mihomoBin"`
+	// MihomoBinEditable 报告当前部署是否允许经本 API 写入 mihomo 路径。
+	// 该写入等价于授权 web 管理员在宿主机执行任意二进制，默认关闭，
+	// 需部署者在启动环境显式设置 JIAN_MIHOMO_BIN_API 开启；前端据此禁用编辑入口。
+	MihomoBinEditable bool `json:"mihomoBinEditable"`
 	// 自动备份与保留策略（运行时可改，保存后由作业下一轮读取生效）。
 	BackupAutoInterval  int `json:"backupAutoInterval"`
 	BackupKeepLast      int `json:"backupKeepLast"`
@@ -233,6 +237,7 @@ func (h *Handlers) settingsSnapshot() SettingsResponse {
 		OriginTokenHeader:  tokenHeader,
 		OriginTokenValue:   tokenValue,
 		MihomoBin:          h.settingServiceOrZero().MihomoBin(),
+		MihomoBinEditable:  h.mihomoBinAPIEnabled,
 		// 三项备份配置：0 是有意义的取值（关闭 / 不限制），照实返回不做回退，
 		// 否则界面无法区分"关闭"与"未配置"，也就无法把开关拨回关闭。
 		BackupAutoInterval:          h.settingServiceOrZero().BackupAutoIntervalSecs(),
@@ -709,6 +714,13 @@ func (h *Handlers) PutSettings(c *gin.Context) {
 	// 回源 Token 校验需要当前生效值兜底：请求未携带 header/value 时沿用存量配置，
 	// 否则"未开启 Token 的实例保存任意字段"会被空头名误判（header 默认空）。
 	curEnabled, curHeader, curValue := h.settings.OriginTokenGuard()
+	// 部署期授权门禁：mihomo 路径写入等价于授予 web 管理员宿主机执行能力
+	// （blob 按内容寻址路径可预知，上传制品即投放二进制），默认必须由部署者
+	// 在启动环境显式开启。拒绝先于其余校验——未授权时该字段根本不进入验证流程。
+	if req.MihomoBin != nil && !h.mihomoBinAPIEnabled {
+		auth.WriteError(c, http.StatusForbidden, "mihomo_bin_api_disabled", "当前部署未开放经 API 配置 mihomo 路径；如需启用，请由部署者在启动环境设置 JIAN_MIHOMO_BIN_API=true，或改用环境变量 JIAN_MIHOMO_BIN / 数据目录 bin/ 配置")
+		return
+	}
 	if err := validateSettingsRequest(req, curEnabled, curHeader, curValue); err != nil {
 		auth.WriteError(c, http.StatusBadRequest, "bad_request", err.Error())
 		return

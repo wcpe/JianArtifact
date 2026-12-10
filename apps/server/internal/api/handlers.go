@@ -44,6 +44,7 @@ type Deps struct {
 	Assets                     *domain.AssetService // 制品批量删除
 	Migrations                 *domain.MigrationService
 	Settings                   *domain.SettingService
+	MihomoBinAPIEnabled        bool                               // 部署期授权：是否允许经设置 API 写入 mihomo 路径（JIAN_MIHOMO_BIN_API）
 	AuditLogs                  *repository.AuditLogRepo           // 审计日志
 	AuditObservability         *repository.AuditObservabilityRepo // 统一审计读模型
 	SecurityAuditQuery         *SecurityAuditQuery                // 安全事件查询与采集健康
@@ -215,6 +216,7 @@ type Handlers struct {
 	upstreamClient        *upstream.Client               // 回源客户端
 	outboundStats         OutboundStatsController        // 受管 mihomo 实时指标
 	mihomoTraffic         *repository.MihomoTrafficRepo  // mihomo 流量分钟采样
+	mihomoBinAPIEnabled   bool                           // 部署期授权：API 写入 mihomo 路径是否开放
 }
 
 // StorageHealthController 提供存储体检快照（只读，不做任何清理）。
@@ -241,6 +243,7 @@ func NewHandlers(d Deps) *Handlers {
 		assets:                     d.Assets,
 		migrations:                 d.Migrations,
 		settings:                   d.Settings,
+		mihomoBinAPIEnabled:        d.MihomoBinAPIEnabled,
 		auditLogs:                  d.AuditLogs,
 		auditObservability:         d.AuditObservability,
 		securityAuditQuery:         d.SecurityAuditQuery,
