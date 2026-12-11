@@ -26,8 +26,16 @@ const USER_KEY = "jianartifact.user";
  * fire-and-forget——getStatus 失败静默，绝不阻断登录本身；
  * pending 写盘后广播事件，已挂载的向导宿主据此弹出。
  * 整个登录期只在这里请求一次（AppLayout 的版本号展示是其自身职责，不复用）。
+ *
+ * 角色门禁（FR-180 实机缺陷修复）：升级行动清单是管理员运维职责（轮换 CI 令牌、
+ * 备份 mfa-factor.key、回滚预案），普通账号无权也无关执行。非管理员登录直接跳过
+ * 检测——既不写 pending 也不记基线，否则普通用户换浏览器/清数据后每次登录都会
+ * 被重新打扰；管理员首次登录时照常触发，不受跳过影响。
  */
-function detectUpgradeAfterLogin(): void {
+function detectUpgradeAfterLogin(role: User["role"]): void {
+  if (role !== "admin") {
+    return;
+  }
   api
     .getStatus()
     .then((info) => {
@@ -117,7 +125,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(token);
     writeStoredUser(nextUser);
     setUser(nextUser);
-    detectUpgradeAfterLogin();
+    detectUpgradeAfterLogin(nextUser.role);
   }, []);
 
   const login = useCallback(

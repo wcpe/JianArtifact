@@ -1,7 +1,9 @@
 // 升级向导宿主：挂在 AppLayout 内，负责「Modal + 持久 Banner」的呈现与联动。
 //
 // 交互口径（spec §2.1 S4 / §3.5）：
-// - 检测到 pending 且已登录：登录后的下一个渲染自动弹一次向导 Modal（可关闭）；
+// - **受众仅管理员**（FR-180 实机缺陷修复）：行动清单全是管理员运维职责
+//   （轮换 CI 令牌 / 备份 mfa-factor.key / 回滚预案），普通账号一律不渲染；
+// - 检测到 pending 且管理员登录：登录后的下一个渲染自动弹一次向导 Modal（可关闭）；
 //   同时页面顶部常驻黄色 Banner，点击重新打开 Modal，直到全部行动项完成；
 // - 五项编号卡片独立可乱序完成；TOTP 项实时联动 getMfaStatus（每次打开 Modal 重查），
 //   其余手动确认（单向，不撤销——撤销路径是 localStorage 本身，接受）；
@@ -217,12 +219,14 @@ export function UpgradeWizardHost() {
   }, []);
 
   // 登录后检测到 pending：下一个渲染自动弹一次 Modal。
+  // 自动弹出同样带角色门禁——否则普通账号登录会消耗 autoOpenedRef，
+  // 同一标签页内再切管理员登录时失去自动弹出（只剩 Banner 召回）。
   useEffect(() => {
-    if (isAuthenticated && pending && !autoOpenedRef.current) {
+    if (isAuthenticated && isAdmin && pending && !autoOpenedRef.current) {
       autoOpenedRef.current = true;
       setModalOpen(true);
     }
-  }, [isAuthenticated, pending]);
+  }, [isAuthenticated, isAdmin, pending]);
 
   // 每次打开 Modal 重新查 MFA 状态（实时联动项的完成判据）；
   // 查询失败静默——该项停留在「待处理」，不阻断其余操作；
@@ -293,7 +297,11 @@ export function UpgradeWizardHost() {
     [navigate],
   );
 
-  if (!isAuthenticated || !pending) {
+  // 受众是管理员（FR-180 实机缺陷修复）：行动清单全是管理员运维职责，普通账号
+  // 永不展示——即使 localStorage 残留 pending（检测修复前的版本写入、或管理员曾在
+  // 本浏览器登录过），也不打扰当前普通用户。残留 pending 不清除：它属于本浏览器
+  // 的实例记忆，管理员下次登录时仍应看到并完成清单。
+  if (!isAuthenticated || !isAdmin || !pending) {
     return null;
   }
 

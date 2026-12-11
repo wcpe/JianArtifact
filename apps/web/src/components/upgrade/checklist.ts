@@ -19,7 +19,9 @@ export interface UpgradeChecklistItem {
   confirm: UpgradeItemConfirmKind;
   /** 深跳路径（无深跳的纯说明项为 null）。 */
   deepLink: string | null;
-  /** true 时该项仅管理员适用；非管理员显示「不适用」并可确认跳过。 */
+  /** true 时该项仅管理员适用；非管理员显示「不适用」并可确认跳过。
+   * 注意：FR-180 实机修复后向导受众整体收敛为管理员，「不适用」分支当前不可达——
+   * 机制保留以备未来受众放宽时复用，不构成对普通用户展示的依据。 */
   adminOnly: boolean;
   /** i18n 键前缀：标题为 `${i18nBase}.title`、说明为 `${i18nBase}.description`。 */
   i18nBase: string;

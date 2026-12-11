@@ -128,16 +128,19 @@ describe("升级向导", () => {
     expect(localStorage.getItem("jianartifact.upgrade.ack.enable-admin-totp")).toBe("1");
   });
 
-  it("非管理员视角：TOTP 项显示「不适用」且可确认跳过", async () => {
-    stubMfaStatus(false);
+  it("非管理员视角：向导完全不渲染（行动项均为管理员运维职责）", async () => {
+    // 缺陷回归（FR-180 实机反馈）：向导的受众是管理员——轮换 CI 令牌、备份 mfa-factor.key、
+    // 回滚预案全是服务器侧运维动作，普通账号无权也无关执行。即使 localStorage 里残留
+    // pending（管理员曾在本浏览器登录、或修复前版本写入），也不许对普通账号弹出。
     seedPending();
     renderWithProviders(<UpgradeWizardHost />, { authenticated: true, user: NORMAL_USER });
 
-    const card = await screen.findByTestId("upgrade-item-enable-admin-totp");
-    expect(await within(card).findByText("不适用")).toBeTruthy();
-    expect(within(card).queryByText("确认跳过")).toBeTruthy();
-    // 不适用场景展示精简说明而非管理员完整警告
-    expect(within(card).queryByText(/仅建议管理员账号启用/)).toBeTruthy();
+    // 给自动弹出一个事件循环窗口，确认它确实不会发生
+    await waitFor(() => {
+      expect(screen.queryByTestId("upgrade-banner")).toBeNull();
+    });
+    expect(screen.queryByText(/升级向导：/)).toBeNull();
+    expect(screen.queryByTestId("upgrade-item-enable-admin-totp")).toBeNull();
   });
 
   it("全部确认后 Banner 不出现、pending 被清除", async () => {
