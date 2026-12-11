@@ -530,6 +530,7 @@ export const en = {
     otpPlaceholder: "6 digits",
     enrollUriHint:
       "Scan or enter this enrollment URI in your authenticator (shown once), then enter the first one-time code:",
+    qrAlt: "TOTP enrollment QR code containing the enrollment URI below",
     manualEntryHint:
       "Cannot scan? Choose manual entry in your authenticator and paste the enrollment URI above.",
     confirmEnroll: "Confirm enrollment",

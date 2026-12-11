@@ -1,15 +1,16 @@
 // 共享 MFA 组件：因子登记步。
-// 纯文本展示 otpauth 登记 URI（仅展示一次）+ 手动录入说明 + 6 位 OTP 输入 + 确认按钮。
+// 本地生成 otpauth 登记 URI 的二维码（SVG，无网络传输）+ 纯文本 URI 兜底 + 手动录入说明 + 6 位 OTP 输入 + 确认按钮。
 // 登录模态框与设置页登记引导共用；OTP 本地管理，确认时把净化后的口令交给 onConfirm。
 import { Alert, Button, Code, Group, Stack, Text } from "@mantine/core";
 import { IconAlertCircle } from "@tabler/icons-react";
-import { useState } from "react";
+import QRCode from "qrcode";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { OtpInput, OTP_LENGTH } from "./OtpInput";
 
 interface Props {
-  /** otpauth:// 登记 URI（后端只下发一次，纯文本展示供手动录入）。 */
+  /** otpauth:// 登记 URI（后端只下发一次；本地生成二维码展示，纯文本作手动录入兜底）。 */
   enrollUri: string;
   /** 用户输入首枚 OTP 后确认登记；口令已净化（纯数字 6 位）。 */
   onConfirm: (otp: string) => void;
@@ -25,10 +26,31 @@ interface Props {
   autoSubmit?: boolean;
 }
 
-/** 因子登记步：URI 展示 + 首枚 OTP 确认。 */
+/** 因子登记步：二维码 + URI 展示 + 首枚 OTP 确认。 */
 export function EnrollStep({ enrollUri, onConfirm, loading, error, onCancel, autoSubmit }: Props) {
   const { t } = useTranslation();
   const [otp, setOtp] = useState("");
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
+
+  // 本地生成二维码 SVG（不联网、不持久化）；生成失败时静默降级为纯文本路径，
+  // 文本 URI 始终渲染，是任何场景下都成立的兜底。
+  useEffect(() => {
+    let cancelled = false;
+    QRCode.toString(enrollUri, { type: "svg", errorCorrectionLevel: "M", margin: 2 })
+      .then((svg) => {
+        if (!cancelled) {
+          setQrDataUrl(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setQrDataUrl(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enrollUri]);
 
   const confirm = (code: string) => {
     if (code.length !== OTP_LENGTH || loading) {
@@ -40,7 +62,12 @@ export function EnrollStep({ enrollUri, onConfirm, loading, error, onCancel, aut
   return (
     <Stack>
       <Text size="sm">{t("mfa.enrollUriHint")}</Text>
-      {/* otpauth URI 只能纯文本展示：没有二维码库，手动录入是唯一兜底路径。 */}
+      {qrDataUrl ? (
+        <Group justify="center">
+          <img src={qrDataUrl} alt={t("mfa.qrAlt")} width={180} height={180} />
+        </Group>
+      ) : null}
+      {/* 纯文本 URI 是扫码失败时的兜底录入路径，必须与二维码同时保留。 */}
       <Code block>{enrollUri}</Code>
       <Text size="xs" c="dimmed">
         {t("mfa.manualEntryHint")}

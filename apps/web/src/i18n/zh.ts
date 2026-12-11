@@ -496,6 +496,7 @@ export const zh = {
     otpCode: "一次性口令",
     otpPlaceholder: "6 位数字",
     enrollUriHint: "请用认证器扫描或手动录入以下登记地址（仅展示一次），再输入首枚一次性口令：",
+    qrAlt: "TOTP 登记二维码，内容为下方登记地址",
     manualEntryHint: "无法扫码时，在认证器中选择「手动输入」，粘贴上方登记地址即可。",
     confirmEnroll: "确认登记",
     recoveryCodesHint:
