@@ -689,6 +689,9 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 		admission: func() *domain.AdmissionService {
 			s := domain.NewAdmissionService(db, blobs, userRepo, repoRepo, freeze)
 			s.SetAssetService(assetSvc)
+			// 条数配额可按部署调整：Maven SNAPSHOT 类仓库每次部署产生多个候选，
+			// 缺省 256 条容易被占满（占满后 413 且磁盘可能仍然很空）。
+			s.SetPendingCountLimits(cfg.AdmissionRepoPendingCount, cfg.AdmissionTotalPendingCount)
 			cargoSvc.SetAdmission(s)
 			// 安全治理 §3.6：迁移写回逐项经私有候选，身份绑定原发起人并实时复核。
 			migRunner.SetAdmission(s, cfg.SourcePolicy.Version(), func(task *repository.MigrationTask) (*auth.Principal, error) {

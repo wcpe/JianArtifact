@@ -34,8 +34,11 @@ const (
 	// 安全治理 私有暂存容量上限（拟议预算）：超上限返回 admission_limit。
 	admissionMaxRepoPendingBytes  int64 = 4 << 30
 	admissionMaxTotalPendingBytes int64 = 32 << 30
-	admissionMaxRepoPendingCount  int64 = 256
-	admissionMaxTotalPendingCount int64 = 4096
+	// 条数上限的缺省值：可经配置覆盖（JIAN_ADMISSION_REPO_PENDING_COUNT /
+	// JIAN_ADMISSION_TOTAL_PENDING_COUNT）。Maven SNAPSHOT 每次部署产生多个候选，
+	// 256 条对这类仓库偏紧，因此不再写死。
+	admissionDefaultRepoPendingCount  int64 = 256
+	admissionDefaultTotalPendingCount int64 = 4096
 	// 安全治理 扫描任务：内置完整性检测版本号与租约。
 	admissionScanEngine        = "builtin-integrity"
 	admissionScanEngineVersion = "1"
@@ -49,10 +52,54 @@ var (
 	ErrAdmissionForbidden       = errors.New("候选仅允许交互会话")
 	ErrAdmissionUnavailable     = errors.New("候选状态暂不可确认")
 	// ErrAdmissionLimit 私有暂存超出容量或条数上限；映射 413 admission_limit。
+	// 具体维度由 AdmissionLimitError 承载，ErrAdmissionLimit 仅作归类哨兵，
+	// errors.Is(err, ErrAdmissionLimit) 对详细错误继续成立。
 	ErrAdmissionLimit = errors.New("私有暂存容量已满")
 	// ErrConfirmationStale 确认令牌伪造、过期、重放或绑定漂移。
 	ErrConfirmationStale = errors.New("确认令牌无效或已失效")
 )
+
+// AdmissionLimitError 描述私有暂存超限的具体维度，供协议层输出可操作文案。
+//
+// 条数与字节是两套独立配额：条数先满时磁盘可能还很空，而 413 若只报「容量已满」，
+// 使用者会往「文件太大」「权限不足」两个错误方向排查（线上已发生）。
+type AdmissionLimitError struct {
+	Dimension string // count（条数）或 bytes（字节）
+	Scope     string // repo（单仓库）或 total（全实例）
+	Current   int64  // 判定时的既有占用（不含本次请求）
+	Limit     int64  // 该维度的上限
+	IsCount   bool   // true 表示条数超限，false 表示字节超限
+}
+
+// Error 输出可直接展示的中文描述，含当前占用与上限。
+func (e *AdmissionLimitError) Error() string {
+	scope := "单仓库"
+	if e.Scope == "total" {
+		scope = "全实例"
+	}
+	if e.IsCount {
+		return fmt.Sprintf("私有暂存%s待审条数已达上限（当前 %d 条，上限 %d 条）", scope, e.Current, e.Limit)
+	}
+	return fmt.Sprintf("私有暂存%s待审字节已达上限（当前 %s，上限 %s）", scope, humanBytes(e.Current), humanBytes(e.Limit))
+}
+
+// Is 让 errors.Is(err, ErrAdmissionLimit) 对详细错误继续成立，
+// 既有按哨兵归类的调用点无需改动。
+func (e *AdmissionLimitError) Is(target error) bool { return target == ErrAdmissionLimit }
+
+// humanBytes 把字节数渲染为便于阅读的单位，仅用于错误文案。
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
 
 // AdmissionStatus 是公开状态适配器可使用的脱敏投影，不含内部文件键、源 IP 或路径。
 type AdmissionStatus struct {
@@ -87,6 +134,9 @@ type AdmissionService struct {
 	// lastReapUnix 记录上次僵尸候选回收的 Unix 秒，把回收节流到每分钟最多一次，
 	// 使回收挂在写入热路径上也不会每次都做全表清理。
 	lastReapUnix atomic.Int64
+	// 未完成候选的条数配额上限；构造时取缺省值，可经 SetPendingCountLimits 覆盖。
+	repoPendingCountLimit  int64
+	totalPendingCountLimit int64
 }
 
 // SetAssetService 注入提升发布所需的资产服务（在首个请求前调用）。
@@ -97,7 +147,18 @@ func NewAdmissionService(db *persistence.DB, blobs *blobstore.Store, users *repo
 	if _, err := rand.Read(ck); err != nil {
 		panic(err)
 	}
-	return &AdmissionService{rows: repository.NewAdmissionCandidateRepo(db), jobs: repository.NewAdmissionScanJobRepo(), confirmKey: ck, users: users, repos: repos, events: repository.NewSecurityEventRepo(db), blobs: blobs, freeze: freeze, bootID: rand.Text(), intake: make(chan struct{}, 4), verification: make(chan struct{}, 2)}
+	return &AdmissionService{rows: repository.NewAdmissionCandidateRepo(db), jobs: repository.NewAdmissionScanJobRepo(), confirmKey: ck, users: users, repos: repos, events: repository.NewSecurityEventRepo(db), blobs: blobs, freeze: freeze, bootID: rand.Text(), intake: make(chan struct{}, 4), verification: make(chan struct{}, 2), repoPendingCountLimit: admissionDefaultRepoPendingCount, totalPendingCountLimit: admissionDefaultTotalPendingCount}
+}
+
+// SetPendingCountLimits 注入未完成候选的条数配额上限（在首个请求前调用）。
+// 非正数保持当前值——0 会让任何一次发布都立刻超限，不是有意义的配置。
+func (s *AdmissionService) SetPendingCountLimits(repoLimit, totalLimit int64) {
+	if repoLimit > 0 {
+		s.repoPendingCountLimit = repoLimit
+	}
+	if totalLimit > 0 {
+		s.totalPendingCountLimit = totalLimit
+	}
 }
 
 // Prepare 接收内部调用方交来的已验证会话和 HTTP 来源。registered 只在确认登记后通知操作号，
@@ -215,9 +276,19 @@ func (s *AdmissionService) Prepare(ctx context.Context, principal *auth.Principa
 			return sumErr
 		}
 		// 自身 receiving 行不计入既有占用；超任一上限拒绝封存。
-		if repoBytes+size > admissionMaxRepoPendingBytes || totalBytes+size > admissionMaxTotalPendingBytes ||
-			repoCount > admissionMaxRepoPendingCount || totalCount > admissionMaxTotalPendingCount {
-			return ErrAdmissionLimit
+		// 四条上限逐条判定并给出具体维度：只报一句「容量已满」会让使用者
+		// 在「文件太大」「权限不足」之间猜，而实际常见的是条数先满。
+		if repoBytes+size > admissionMaxRepoPendingBytes {
+			return &AdmissionLimitError{Dimension: "bytes", Scope: "repo", Current: repoBytes, Limit: admissionMaxRepoPendingBytes}
+		}
+		if totalBytes+size > admissionMaxTotalPendingBytes {
+			return &AdmissionLimitError{Dimension: "bytes", Scope: "total", Current: totalBytes, Limit: admissionMaxTotalPendingBytes}
+		}
+		if repoCount >= s.repoPendingCountLimit {
+			return &AdmissionLimitError{Dimension: "count", Scope: "repo", Current: repoCount, Limit: s.repoPendingCountLimit, IsCount: true}
+		}
+		if totalCount >= s.totalPendingCountLimit {
+			return &AdmissionLimitError{Dimension: "count", Scope: "total", Current: totalCount, Limit: s.totalPendingCountLimit, IsCount: true}
 		}
 		if err := s.rows.SealTx(ctx, tx, row); err != nil {
 			return err

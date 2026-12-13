@@ -880,6 +880,13 @@ func writeAdmissionPutErr(c *gin.Context, err error) {
 		auth.WriteError(c, http.StatusBadRequest, "bad_request", "上传字段不合规")
 	default:
 		if errors.Is(err, domain.ErrAdmissionLimit) {
+			// 直接透出详细维度（条数/字节、单仓/全实例、当前值与上限）：
+			// 只报「容量已满」会让使用者往文件过大或权限不足方向排查。
+			var limitErr *domain.AdmissionLimitError
+			if errors.As(err, &limitErr) {
+				auth.WriteError(c, http.StatusRequestEntityTooLarge, "admission_limit", limitErr.Error())
+				return
+			}
 			auth.WriteError(c, http.StatusRequestEntityTooLarge, "admission_limit", "私有暂存容量已满")
 			return
 		}

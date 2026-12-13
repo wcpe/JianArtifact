@@ -69,6 +69,11 @@ const (
 	// 回收站（维护与清理控制台，单独成组）。
 	EnvTrashRetentionDays = "JIAN_TRASH_RETENTION_DAYS" // 回收站保留天数；0 = 不自动清理
 	EnvTrashMaxBytes      = "JIAN_TRASH_MAX_BYTES"      // 回收站字节上限；0 = 不限制（超限拒绝新清理）
+	// 私有候选暂存的条数上限：未完成候选（接收中/已封存/待审）按条数计入配额，
+	// 与字节上限相互独立——条数先满时即使磁盘很空也会拒绝新发布（413 admission_limit）。
+	// Maven SNAPSHOT 类仓库每次部署产生多个候选，默认 256 条容易占满，可按仓库调整。
+	EnvAdmissionRepoPendingCount  = "JIAN_ADMISSION_REPO_PENDING_COUNT"  // 单仓库未完成候选条数上限
+	EnvAdmissionTotalPendingCount = "JIAN_ADMISSION_TOTAL_PENDING_COUNT" // 全实例未完成候选条数上限
 	EnvTrashGCInterval    = "JIAN_TRASH_GC_INTERVAL"    // 回收站保留期回收作业间隔，单位秒；0 禁用
 
 	// 上游断路器补强：auto-block 退避起始时长，单位秒。
@@ -118,6 +123,10 @@ const (
 	// 上限给具体值而不是「不限制」：回收站本身占盘，反复清理会把磁盘占满而不自知。
 	defaultTrashRetentionDays = 7
 	defaultTrashMaxBytes      = 2 << 30 // 2 GiB
+	// 私有候选条数上限默认值：单仓 256、全局 4096（与既有硬编码口径一致，
+	// 调整只经环境变量，避免升级即改变现网行为）。
+	defaultAdmissionRepoPendingCount  = 256
+	defaultAdmissionTotalPendingCount = 4096
 	defaultTrashGCInterval    = 24 * time.Hour
 	// 自动备份与保留策略的默认值。
 	//
@@ -264,6 +273,11 @@ type Config struct {
 	TrashMaxBytes int64
 	// TrashGCInterval 是回收站保留期回收作业间隔；0 禁用。
 	TrashGCInterval time.Duration
+	// AdmissionRepoPendingCount 是单仓库未完成私有候选的条数上限（JIAN_ADMISSION_REPO_PENDING_COUNT）。
+	// 条数与字节是两套独立配额：条数占满时即使磁盘余量充足也会拒绝新发布。
+	AdmissionRepoPendingCount int64
+	// AdmissionTotalPendingCount 是全实例未完成私有候选的条数上限（JIAN_ADMISSION_TOTAL_PENDING_COUNT）。
+	AdmissionTotalPendingCount int64
 	// BackupAutoInterval 是周期化自动备份作业的间隔；0 禁用（作业不注册）。
 	// 调度间隔在启动时固定、不支持运行时热改——改它需要重启进程（见 docs/OPERATIONS.md）。
 	BackupAutoInterval time.Duration
@@ -468,6 +482,8 @@ func Load() (*Config, error) {
 		TrashRetentionDays:          trashRetentionDays(),
 		TrashMaxBytes:               trashMaxBytes(),
 		TrashGCInterval:             trashGCInterval(),
+		AdmissionRepoPendingCount:   admissionRepoPendingCount(),
+		AdmissionTotalPendingCount:  admissionTotalPendingCount(),
 		BackupAutoInterval:          backupAutoInterval(),
 		BackupKeepLast:              backupKeepLast(),
 		BackupRetentionDays:         backupRetentionDays(),
@@ -978,6 +994,30 @@ func trashMaxBytes() int64 {
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || n < 0 {
 		return defaultTrashMaxBytes
+	}
+	return n
+}
+
+// admissionRepoPendingCount 解析 JIAN_ADMISSION_REPO_PENDING_COUNT（条）；缺省或非法值取 256。
+// 非正数回落默认——0 会让任何一次发布都立刻超限，不是有意义的配置。
+func admissionRepoPendingCount() int64 {
+	return positiveInt64Or(EnvAdmissionRepoPendingCount, defaultAdmissionRepoPendingCount)
+}
+
+// admissionTotalPendingCount 解析 JIAN_ADMISSION_TOTAL_PENDING_COUNT（条）；缺省或非法值取 4096。
+func admissionTotalPendingCount() int64 {
+	return positiveInt64Or(EnvAdmissionTotalPendingCount, defaultAdmissionTotalPendingCount)
+}
+
+// positiveInt64Or 读取正整数环境变量，缺省、非法或非正数一律回落缺省值。
+func positiveInt64Or(key string, fallback int64) int64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return fallback
 	}
 	return n
 }
