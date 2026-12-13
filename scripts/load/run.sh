@@ -789,7 +789,7 @@ if [ ! -f "$temp_dir/paths.before" ]; then : >"$temp_dir/paths.before"; fi
 if [ ! -f "$temp_dir/paths.after" ]; then : >"$temp_dir/paths.after"; fi
 
 fetch_lines="$(awk '
-    NR == FNR { before[$1] = $2; next }
+    FILENAME == ARGV[1] { before[$1] = $2; next }
     {
       delta = $2 - (before[$1] + 0)
       if (delta != 0) printf "        {\"path\": \"%s\", \"fetches\": %d},\n", $1, delta
@@ -859,25 +859,22 @@ case "$failure_count" in "" | *[!0-9]*) failure_count=0 ;; esac
 failure_lines="$(printf '%s\n' "$failure_lines" | sed '$s/,$//')"
 
 # 判定：单飞场景同键 N 并发只应回源一次；冷热 / 聚合场景回源次数应等于键池大小。
+# 缺少计数也须记录不通过，不能把未测到当作通过。
 # 逐行写进 JSONL 文件再拼装：每条判定一行真换行，避免用 printf 拼字面 "\n" 拼出非法 JSON。
 verdict_file="$temp_dir/verdicts.jsonl"
 : >"$verdict_file"
 verdict_failed=0
-if [ "$upstream_fetches" != "null" ]; then
-  if [ "$scenario" = "proxy-singleflight" ]; then
-    ok=false
-    if [ "$upstream_fetches" -eq 1 ]; then ok=true; fi
-    if [ "$ok" = false ]; then verdict_failed=1; fi
-    printf '        {"name": "同键 N 并发只回源一次", "expected": 1, "actual": %s, "ok": %s}\n' \
-      "$upstream_fetches" "$ok" >>"$verdict_file"
-  fi
-  if [ "$scenario" = "proxy-cold-hot" ] || [ "$scenario" = "group-read" ]; then
-    ok=false
-    if [ "$upstream_fetches" -eq "$pool" ]; then ok=true; fi
-    if [ "$ok" = false ]; then verdict_failed=1; fi
-    printf '        {"name": "冷键数（= 键池大小）与回源次数一致", "expected": %s, "actual": %s, "ok": %s}\n' \
-      "$pool" "$upstream_fetches" "$ok" >>"$verdict_file"
-  fi
+case "$scenario" in
+proxy-singleflight) verdict_name="同键 N 并发只回源一次"; expected_fetches=1 ;;
+proxy-cold-hot | group-read) verdict_name="冷键数（= 键池大小）与回源次数一致"; expected_fetches="$pool" ;;
+*) expected_fetches="" ;;
+esac
+if [ -n "$expected_fetches" ]; then
+  ok=false
+  if [ "$upstream_fetches" != "null" ] && [ "$upstream_fetches" -eq "$expected_fetches" ]; then ok=true; fi
+  if [ "$ok" = false ]; then verdict_failed=1; fi
+  printf '        {"name": "%s", "expected": %s, "actual": %s, "ok": %s}\n' \
+    "$verdict_name" "$expected_fetches" "$upstream_fetches" "$ok" >>"$verdict_file"
 fi
 verdict_lines="$(awk 'BEGIN { first = 1 } { if (!first) printf ",\n"; printf "%s", $0; first = 0 } END { if (!first) printf "\n" }' "$verdict_file")"
 
@@ -892,12 +889,8 @@ first_in_flight() {
 }
 
 # 吞吐与内存：全部取自 k6 结构化结果与 harness 自采读数。
-operations="$(awk '
-    /^  "metrics": \{/ { inmetrics = 1; next }
-    inmetrics && /^  \},?$/ { inmetrics = 0 }
-    inmetrics && /^      "count":/ { sub(/,/, "", $2); total += $2 }
-    END { printf "%d", total + 0 }
-  ' "$k6_report_path")"
+operations="$(json_get "$k6_report_path" operations)"
+case "$operations" in "" | *[!0-9]*) operations=0 ;; esac
 transferred_bytes="$(awk '
     /^  "counters": \{/ { inc = 1; next }
     inc && /^  \},?$/ { inc = 0 }
@@ -951,13 +944,11 @@ case "$warmup_excluded" in "" | "null") warmup_excluded=null ;; esac
 
 # 退出码语义（两脚本一致，见 docs/OPERATIONS.md §8.3）：
 # 0 成功；1 k6 自身失败；2 参数 / 环境错误；3 装置启动失败；4 判定不通过；5 报告自检失败。
-# 判定不通过 = 错误率 > 0 或存在 ok=false 的判定（退出码仍可信，报告照常写出）。
+# 判定不通过 = 无测量样本、错误率无有效值或非零，或存在 ok=false 的判定。
 error_rate="$(json_number "$k6_report_path" rates.errors)"
 wrapper_exit="$exit_code"
-if [ "$wrapper_exit" -eq 0 ]; then
-  if [ "$verdict_failed" -ne 0 ] || { [ "$error_rate" != "null" ] && awk -v r="$error_rate" 'BEGIN { exit !(r > 0) }'; }; then
-    wrapper_exit=4
-  fi
+if [ "$wrapper_exit" -eq 0 ] && { [ "$verdict_failed" -ne 0 ] || [ "$operations" -eq 0 ] || [ "$error_rate" = "null" ] || awk -v r="$error_rate" 'BEGIN { exit !(r != 0) }'; }; then
+  wrapper_exit=4
 fi
 
 latency_block="$(json_section "$k6_report_path" metrics)"
@@ -1155,7 +1146,7 @@ if [ "$json_self_check_ok" -eq 0 ] && [ -n "$json_validator" ]; then
   exit 5
 fi
 if [ "$wrapper_exit" -eq 4 ]; then
-  echo "判定不通过（退出码 4）：错误率或 verdicts 未全通过，详见上方摘要与报告。" >&2
+  echo "判定不通过（退出码 4）：测量样本、错误率或回源证据未满足要求，详见上方摘要与报告。" >&2
 fi
 
 exit "$wrapper_exit"

@@ -668,16 +668,18 @@ try {
     $k6Report = Get-Content -LiteralPath $k6ReportPath -Raw | ConvertFrom-Json
   }
 
-  $upstreamBefore = if ($statsBefore) { [long](Get-Property $statsBefore.upstream "getsTotal") } else { $null }
-  $upstreamAfter = if ($statsAfter) { [long](Get-Property $statsAfter.upstream "getsTotal") } else { $null }
+  $upstreamBeforeStats = Get-Property $statsBefore "upstream"
+  $upstreamAfterStats = Get-Property $statsAfter "upstream"
+  $upstreamBefore = Get-Property $upstreamBeforeStats "getsTotal"
+  $upstreamAfter = Get-Property $upstreamAfterStats "getsTotal"
   $upstreamDelta = $null
   if ($null -ne $upstreamBefore -and $null -ne $upstreamAfter) {
-    $upstreamDelta = $upstreamAfter - $upstreamBefore
+    $upstreamDelta = [long]$upstreamAfter - [long]$upstreamBefore
   }
   $fetchesByPath = @()
-  $afterByPath = Get-Property $statsAfter.upstream "getsByPath"
+  $afterByPath = Get-Property $upstreamAfterStats "getsByPath"
   if ($null -ne $afterByPath) {
-    $beforeByPath = Get-Property $statsBefore.upstream "getsByPath"
+    $beforeByPath = Get-Property $upstreamBeforeStats "getsByPath"
     foreach ($property in $afterByPath.PSObject.Properties) {
       $beforeCount = 0
       if ($beforeByPath -and $beforeByPath.PSObject.Properties[$property.Name]) {
@@ -691,7 +693,7 @@ try {
   }
 
   $latency = [ordered]@{}
-  $operations = 0
+  $operations = [long](Get-Property $k6Report "operations")
   $totalBytes = 0
   $k6Metrics = Get-Property $k6Report "metrics"
   if ($null -ne $k6Metrics) {
@@ -706,7 +708,6 @@ try {
         min   = Get-Property $metric "min"
         max   = Get-Property $metric "max"
       }
-      $operations += [long](Get-Property $metric "count")
     }
   }
   $k6Counters = Get-Property $k6Report "counters"
@@ -723,13 +724,13 @@ try {
   }
 
   $verdicts = @()
-  if ($null -ne $upstreamDelta) {
+  if ($Scenario -eq "proxy-singleflight" -or $Scenario -eq "proxy-cold-hot" -or $Scenario -eq "group-read") {
     if ($Scenario -eq "proxy-singleflight") {
       $verdicts += [ordered]@{
         name     = "同键 N 并发只回源一次"
         expected = 1
         actual   = $upstreamDelta
-        ok       = ($upstreamDelta -eq 1)
+        ok       = ($null -ne $upstreamDelta -and $upstreamDelta -eq 1)
       }
     }
     if ($Scenario -eq "proxy-cold-hot" -or $Scenario -eq "group-read") {
@@ -737,7 +738,7 @@ try {
         name     = "冷键数（= 键池大小）与回源次数一致"
         expected = $Pool
         actual   = $upstreamDelta
-        ok       = ($upstreamDelta -eq $Pool)
+        ok       = ($null -ne $upstreamDelta -and $upstreamDelta -eq $Pool)
       }
     }
   }
@@ -768,11 +769,11 @@ try {
 
   # 退出码语义（两脚本一致，见 docs/OPERATIONS.md §8.3）：
   # 0 成功；1 k6 自身失败；2 参数 / 环境错误；3 装置启动失败；4 判定不通过；5 报告自检失败。
-  # 判定不通过 = 错误率 > 0 或存在 ok=false 的判定（退出码仍可信，报告照常写出）。
+  # 判定不通过 = 无测量样本、错误率缺失或非零，或存在 ok=false 的判定。
   $verdictFailed = @($verdicts | Where-Object { -not $_.ok }).Count -gt 0
   $errorRateValue = Get-Property (Get-Property $k6Report "rates") "errors"
-  $errorRatePositive = ($null -ne $errorRateValue) -and ([double]$errorRateValue -gt 0)
-  if ($exitCode -eq 0 -and ($verdictFailed -or $errorRatePositive)) { $exitCode = 4 }
+  $errorRateInvalid = ($null -eq $errorRateValue) -or ([double]$errorRateValue -ne 0)
+  if ($exitCode -eq 0 -and ($verdictFailed -or $errorRateInvalid -or $operations -le 0)) { $exitCode = 4 }
 
   # 报告生成时刻只取一次：顶层 generatedAt 与 timeline.reportGeneratedAt 是同源同值的别名。
   $generatedAt = (Get-Date).ToUniversalTime().ToString("o")
@@ -979,7 +980,7 @@ try {
     Write-Host "k6 退出码 $k6ExitCode：请查看上方 k6 输出。" -ForegroundColor Red
   }
   if ($exitCode -eq 4) {
-    Write-Host "判定不通过（退出码 4）：错误率或 verdicts 未全通过，详见上方摘要与报告。" -ForegroundColor Red
+    Write-Host "判定不通过（退出码 4）：测量样本、错误率或回源证据未满足要求，详见上方摘要与报告。" -ForegroundColor Red
   }
 }
 finally {

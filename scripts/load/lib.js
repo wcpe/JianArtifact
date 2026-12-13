@@ -375,10 +375,12 @@ export function finalize(data, meta) {
       rates[name] = value;
     }
   }
-  // 测量区间内的操作总数：包装脚本据此算吞吐（ops/s）。
+  // 测量区间内的操作总数只取各阶段的耗时样本；失败状态码是同一请求的附加诊断。
   let operations = 0;
   for (const name of Object.keys(metrics)) {
-    operations += metrics[name].count || 0;
+    if (name !== FAILURE_STATUS_METRIC) {
+      operations += metrics[name].count || 0;
+    }
   }
   const httpReqs = data.metrics.http_reqs;
   const failed = data.metrics.http_req_failed;

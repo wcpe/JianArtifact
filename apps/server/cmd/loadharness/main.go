@@ -46,6 +46,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -147,6 +148,10 @@ func main() {
 // run 完成装配、播种、监听与优雅关停。
 func run() error {
 	opts := parseOptions()
+	addr, err := loopbackListenAddress(opts.addr)
+	if err != nil {
+		return err
+	}
 
 	dataDir, cleanupDataDir, err := prepareDataDir(opts)
 	if err != nil {
@@ -281,7 +286,7 @@ func run() error {
 	)
 
 	// 不挂载前端静态资源（传 nil）：harness 不需要 web/dist，缺前端产物也能编译运行。
-	listener, err := net.Listen("tcp", opts.addr)
+	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("监听 %s：%w", opts.addr, err)
 	}
@@ -333,7 +338,7 @@ func run() error {
 // parseOptions 解析命令行参数；用法说明为中文。
 func parseOptions() options {
 	var opts options
-	flag.StringVar(&opts.addr, "addr", "127.0.0.1:19090", "协议服务监听地址；端口写 0 由内核分配（实际地址见握手行）")
+	flag.StringVar(&opts.addr, "addr", "127.0.0.1:19090", "本机回环监听地址；端口写 0 由内核分配（实际地址见握手行）")
 	flag.StringVar(&opts.dataDir, "data-dir", "", "数据目录（SQLite 与 blob）；留空则在系统临时目录下新建，退出时清理")
 	flag.Int64Var(&opts.bigBytes, "big-bytes", 64<<20, "大文件场景制品大小（字节，默认 64MiB）")
 	flag.Int64Var(&opts.upstreamBytes, "upstream-bytes", 1<<20, "桩上游每次回源的正文大小（字节，默认 1MiB）")
@@ -359,6 +364,22 @@ func parseOptions() options {
 	}
 	flag.Parse()
 	return opts
+}
+
+// loopbackListenAddress 限制测试专用服务只暴露在本机，且不依赖主机名的 DNS 结果。
+func loopbackListenAddress(addr string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("解析压测监听地址：%w", err)
+	}
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil || !ip.Unmap().IsLoopback() {
+		return "", errors.New("压测装置仅允许监听本机回环地址")
+	}
+	return net.JoinHostPort(ip.String(), port), nil
 }
 
 // prepareDataDir 准备数据目录：未指定时在系统临时目录下新建一个，并在退出时清理。
