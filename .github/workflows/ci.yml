@@ -18,6 +18,13 @@ name: CI
 
 on:
   pull_request:
+    # 仅忽略说明文档；混有其他文件的 PR 仍运行。
+    paths-ignore:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "SECURITY.md"
+      - "docs/**/*.md"
+      - "docs/images/**"
 
 concurrency:
   # 同一 PR 的新提交取消旧运行，避免过期提交继续占用质量门。
