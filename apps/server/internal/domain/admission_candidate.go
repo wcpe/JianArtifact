@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -83,6 +84,9 @@ type AdmissionService struct {
 	receiving    sync.Map
 	intake       chan struct{}
 	verification chan struct{}
+	// lastReapUnix 记录上次僵尸候选回收的 Unix 秒，把回收节流到每分钟最多一次，
+	// 使回收挂在写入热路径上也不会每次都做全表清理。
+	lastReapUnix atomic.Int64
 }
 
 // SetAssetService 注入提升发布所需的资产服务（在首个请求前调用）。
@@ -102,6 +106,9 @@ func (s *AdmissionService) Prepare(ctx context.Context, principal *auth.Principa
 	if err := checkAdmissionPrincipal(principal); err != nil {
 		return AdmissionStatus{}, err
 	}
+	// 先回收已占死的配额（旧 boot 遗留与过期候选），否则条数上限会被
+	// 永远等不到完成的记录吃满，本次接收必然 413。失败不阻断本次接收。
+	_, _ = s.ReapStale(ctx)
 	verified := *principal
 	principal = &verified
 	source, _ := auditctx.SourceFrom(ctx)
@@ -828,6 +835,43 @@ func (s *AdmissionService) repoByID(ctx context.Context, id int64) (*repository.
 
 // ErrAdmissionIntegrityRejected 表示隔离检测裁定硬完整性失败；上传方得到非成功响应。
 var ErrAdmissionIntegrityRejected = errors.New("候选完整性裁定失败")
+
+// admissionReapInterval 是僵尸候选回收的最小间隔：挂在写入热路径上时最多每分钟清理一次。
+const admissionReapInterval = time.Minute
+
+// ReapStale 回收不可能再完成的私有候选，并删除它们各自的私有暂存字节，返回清理条数。
+//
+// 两类记录必须回收，否则条数配额会被永久吃满、后续发布一律 413 admission_limit：
+//   - 跨重启遗留的 receiving——产生它的进程已退出，不会有人再把它封存；
+//   - 已过 expires_unix 的三态候选——登记寿命到期，等不到完成。
+//
+// 本次启动仍在接收的 receiving、以及未过期的 staged/awaiting_review 一律保留。
+// 60 秒内重复调用直接跳过；清理失败不阻断调用方主流程。
+func (s *AdmissionService) ReapStale(ctx context.Context) (int, error) {
+	now := time.Now()
+	last := s.lastReapUnix.Load()
+	if last != 0 && now.Unix()-last < int64(admissionReapInterval/time.Second) {
+		return 0, nil
+	}
+	// 抢到节流窗口的调用者才执行清理，其余并发调用直接返回。
+	if !s.lastReapUnix.CompareAndSwap(last, now.Unix()) {
+		return 0, nil
+	}
+	var keys []string
+	err := s.rows.Write(ctx, func(tx *sqlx.Tx) error {
+		var reapErr error
+		keys, reapErr = s.rows.ReapStalePendingTx(ctx, tx, s.bootID, now.Unix())
+		return reapErr
+	}, s.commitWhenWritable)
+	if err != nil {
+		return 0, err
+	}
+	for _, key := range keys {
+		// 字节删除失败只泄漏磁盘空间，不影响配额恢复，留待后续回收再试。
+		_ = s.blobs.RemoveRegisteredPrivateCandidate(ctx, key)
+	}
+	return len(keys), nil
+}
 
 // IntakeCandidate 是 Raw hosted 写入的准入入口：私有接收→隔离完整性裁定。
 // 返回处于 awaiting_review 的候选行；受损内容落 rejected 且不返回字节。
