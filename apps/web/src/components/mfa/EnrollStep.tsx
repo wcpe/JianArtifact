@@ -27,7 +27,12 @@ interface Props {
 }
 
 /** 因子登记步：二维码 + URI 展示 + 首枚 OTP 确认。 */
-export function EnrollStep({ enrollUri, onConfirm, loading, error, onCancel, autoSubmit }: Props) {
+export function EnrollStep(props: Props) {
+  // 同一位置切换登记挑战时，立即丢弃旧图和口令；同一挑战重试则保留输入。
+  return <EnrollmentForm key={props.enrollUri} {...props} />;
+}
+
+function EnrollmentForm({ enrollUri, onConfirm, loading, error, onCancel, autoSubmit }: Props) {
   const { t } = useTranslation();
   const [otp, setOtp] = useState("");
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
