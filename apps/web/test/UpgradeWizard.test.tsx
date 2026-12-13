@@ -10,7 +10,8 @@ import { describe, expect, it } from "vitest";
 import { server } from "@jianartifact/devmock/node";
 
 import { UpgradeWizardHost } from "../src/components/upgrade/UpgradeWizardHost";
-import { UPGRADE_PENDING_KEY } from "../src/components/upgrade/store";
+import { UPGRADE_CHECKLIST_IDS } from "../src/components/upgrade/checklist";
+import { UPGRADE_PENDING_KEY, readAck, writeAck } from "../src/components/upgrade/store";
 import type { User } from "../src/api/types";
 import { renderWithProviders } from "./harness";
 
@@ -128,19 +129,30 @@ describe("升级向导", () => {
     expect(localStorage.getItem("jianartifact.upgrade.ack.enable-admin-totp")).toBe("1");
   });
 
-  it("非管理员视角：向导完全不渲染（行动项均为管理员运维职责）", async () => {
-    // 缺陷回归（FR-180 实机反馈）：向导的受众是管理员——轮换 CI 令牌、备份 mfa-factor.key、
+  it("非管理员视角：向导完全不渲染（行动项均为管理员运维职责）", () => {
+    // 向导的受众是管理员——轮换 CI 令牌、备份 mfa-factor.key、
     // 回滚预案全是服务器侧运维动作，普通账号无权也无关执行。即使 localStorage 里残留
     // pending（管理员曾在本浏览器登录、或修复前版本写入），也不许对普通账号弹出。
     seedPending();
     renderWithProviders(<UpgradeWizardHost />, { authenticated: true, user: NORMAL_USER });
 
-    // 给自动弹出一个事件循环窗口，确认它确实不会发生
-    await waitFor(() => {
-      expect(screen.queryByTestId("upgrade-banner")).toBeNull();
-    });
+    expect(screen.queryByTestId("upgrade-banner")).toBeNull();
     expect(screen.queryByText(/升级向导：/)).toBeNull();
     expect(screen.queryByTestId("upgrade-item-enable-admin-totp")).toBeNull();
+  });
+
+  it("非管理员不清理管理员残留的待办与确认记录，即使所有项都已确认", () => {
+    seedPending();
+    for (const id of UPGRADE_CHECKLIST_IDS) {
+      writeAck(id);
+    }
+
+    renderWithProviders(<UpgradeWizardHost />, { authenticated: true, user: NORMAL_USER });
+
+    expect(localStorage.getItem(UPGRADE_PENDING_KEY)).toBe(PENDING);
+    for (const id of UPGRADE_CHECKLIST_IDS) {
+      expect(readAck(id)).toBe(true);
+    }
   });
 
   it("全部确认后 Banner 不出现、pending 被清除", async () => {

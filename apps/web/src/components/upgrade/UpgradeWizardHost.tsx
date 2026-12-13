@@ -1,7 +1,7 @@
 // 升级向导宿主：挂在 AppLayout 内，负责「Modal + 持久 Banner」的呈现与联动。
 //
 // 交互口径（spec §2.1 S4 / §3.5）：
-// - **受众仅管理员**（FR-180 实机缺陷修复）：行动清单全是管理员运维职责
+// - **受众仅管理员**：行动清单全是管理员运维职责
 //   （轮换 CI 令牌 / 备份 mfa-factor.key / 回滚预案），普通账号一律不渲染；
 // - 检测到 pending 且管理员登录：登录后的下一个渲染自动弹一次向导 Modal（可关闭）；
 //   同时页面顶部常驻黄色 Banner，点击重新打开 Modal，直到全部行动项完成；
@@ -178,11 +178,19 @@ function UpgradeItemCard({
  * 无 pending / 未登录时渲染 null，不参与布局。
  */
 export function UpgradeWizardHost() {
-  const { t } = useTranslation();
-  const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = useIsAdmin();
-  const isAuthenticated = Boolean(user);
+  // 在挂载前拦截非管理员，避免仅隐藏界面却仍清理遗留待办、发出完成提示。
+  // 切换账号时重新挂载，隔离自动弹出标记、实时查询及其在途响应。
+  if (!user || !isAdmin) {
+    return null;
+  }
+  return <AdminUpgradeWizard key={user.id} />;
+}
+
+function AdminUpgradeWizard() {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
 
   const [pending, setPending] = useState<UpgradePending | null>(() => readUpgradePending());
   const [modalOpen, setModalOpen] = useState(false);
@@ -190,16 +198,6 @@ export function UpgradeWizardHost() {
   const [mfaEnrolled, setMfaEnrolled] = useState<boolean | null>(null);
   // 每次页面加载只在登录后自动弹一次；用户手动关闭后由 Banner 承担召回。
   const autoOpenedRef = useRef(false);
-
-  // 登录身份翻转：登出时复位自动弹出标记；**任何**账号切换都清空 MFA 实时状态——
-  // 否则上个账号的 enrolled=true 会残留，把新登录未登记管理员的清单误判为已完成。
-  const userId = user?.id ?? null;
-  useEffect(() => {
-    setMfaEnrolled(null);
-    if (userId === null) {
-      autoOpenedRef.current = false;
-    }
-  }, [userId]);
 
   // 订阅 pending 变更：登录检测异步写盘后广播的自定义事件 +
   // storage 事件兜底（其他标签页的确认状态同步）。
@@ -219,21 +217,19 @@ export function UpgradeWizardHost() {
   }, []);
 
   // 登录后检测到 pending：下一个渲染自动弹一次 Modal。
-  // 自动弹出同样带角色门禁——否则普通账号登录会消耗 autoOpenedRef，
-  // 同一标签页内再切管理员登录时失去自动弹出（只剩 Banner 召回）。
   useEffect(() => {
-    if (isAuthenticated && isAdmin && pending && !autoOpenedRef.current) {
+    if (pending && !autoOpenedRef.current) {
       autoOpenedRef.current = true;
       setModalOpen(true);
     }
-  }, [isAuthenticated, isAdmin, pending]);
+  }, [pending]);
 
   // 每次打开 Modal 重新查 MFA 状态（实时联动项的完成判据）；
   // 查询失败静默——该项停留在「待处理」，不阻断其余操作；
   // 「核实中」提示只在查询在途时展示（mfaQuerying），失败后文案不残留。
   const [mfaQuerying, setMfaQuerying] = useState(false);
   useEffect(() => {
-    if (!modalOpen || !isAuthenticated) {
+    if (!modalOpen) {
       return;
     }
     let cancelled = false;
@@ -257,7 +253,7 @@ export function UpgradeWizardHost() {
     return () => {
       cancelled = true;
     };
-  }, [modalOpen, isAuthenticated]);
+  }, [modalOpen]);
 
   // 手动确认后重渲染读取最新 ack：ack 在 localStorage，这里用本地 state 版本号触发重算。
   const [ackVersion, setAckVersion] = useState(0);
@@ -297,11 +293,7 @@ export function UpgradeWizardHost() {
     [navigate],
   );
 
-  // 受众是管理员（FR-180 实机缺陷修复）：行动清单全是管理员运维职责，普通账号
-  // 永不展示——即使 localStorage 残留 pending（检测修复前的版本写入、或管理员曾在
-  // 本浏览器登录过），也不打扰当前普通用户。残留 pending 不清除：它属于本浏览器
-  // 的实例记忆，管理员下次登录时仍应看到并完成清单。
-  if (!isAuthenticated || !isAdmin || !pending) {
+  if (!pending) {
     return null;
   }
 
@@ -363,7 +355,7 @@ export function UpgradeWizardHost() {
               key={item.id}
               item={item}
               index={index}
-              isAdmin={isAdmin}
+              isAdmin
               mfaEnrolled={mfaEnrolled}
               mfaQuerying={mfaQuerying}
               onConfirm={handleConfirm}

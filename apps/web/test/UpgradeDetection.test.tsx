@@ -1,14 +1,15 @@
-// 升级检测的角色门禁测试（FR-180 实机缺陷回归）：升级向导的受众是管理员——
+// 升级检测的角色门禁测试：升级向导的受众是管理员——
 // 轮换 CI 令牌、备份 mfa-factor.key、回滚预案全是管理员运维职责。普通账号登录
 // 绝不许触发检测写盘（否则换浏览器/清数据后每次登录都重新打扰无关用户）；
 // 管理员登录维持原有行为，作为对照组防「一禁了之」把向导也修没了。
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { server } from "@jianartifact/devmock/node";
 
+import * as api from "../src/api/endpoints";
 import { useAuth } from "../src/auth/AuthContext";
 import { LAST_SEEN_VERSION_KEY, UPGRADE_PENDING_KEY } from "../src/components/upgrade/store";
 import { renderWithProviders } from "./harness";
@@ -43,8 +44,9 @@ function LoginHarness() {
 }
 
 describe("升级检测的角色门禁", () => {
-  it("普通账号登录不写 pending、不记基线（向导受众是管理员）", async () => {
-    stubUpgradedInstance();
+  it("普通账号登录不探测升级、不写 pending、不记基线", async ({ onTestFinished }) => {
+    const getStatus = vi.spyOn(api, "getStatus");
+    onTestFinished(() => getStatus.mockRestore());
     const user = userEvent.setup();
     renderWithProviders(<LoginHarness />);
 
@@ -52,9 +54,8 @@ describe("升级检测的角色门禁", () => {
     await waitFor(() => {
       expect(screen.getByTestId("auth-state").textContent).toBe("developer");
     });
-    // getStatus 是登录后的 fire-and-forget 异步探测：等它有机会完成后断言。
-    // 用短轮询确认「始终没有写入」，而不是抢在探测完成前误判通过。
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // 登录落库时同步决定是否发起异步探测，直接检查调用而不依赖响应耗时。
+    expect(getStatus).not.toHaveBeenCalled();
     expect(localStorage.getItem(UPGRADE_PENDING_KEY)).toBeNull();
     expect(localStorage.getItem(LAST_SEEN_VERSION_KEY)).toBeNull();
   });
