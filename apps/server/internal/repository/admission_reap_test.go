@@ -68,13 +68,13 @@ func TestReapStalePendingTx(t *testing.T) {
 	candidates := repository.NewAdmissionCandidateRepo(db)
 	now := time.Now().Unix()
 
-	// 必删：旧 boot 遗留的接收中记录。
+	// 回收：旧 boot 遗留的接收中记录。
 	staleOldBoot := strings.Repeat("1", 32)
 	insertCandidate(t, db, "receiving", "old-boot", staleOldBoot, now+3600)
-	// 必删：已过寿命的已封存候选。
+	// 回收：恰好到期的已封存候选。
 	staleStaged := strings.Repeat("2", 32)
-	insertCandidate(t, db, "staged", "cur-boot", staleStaged, now-1)
-	// 必删：已过寿命的待审候选。
+	insertCandidate(t, db, "staged", "cur-boot", staleStaged, now)
+	// 回收：已过寿命的待审候选。
 	staleReview := strings.Repeat("3", 32)
 	insertCandidate(t, db, "awaiting_review", "cur-boot", staleReview, now-1)
 	// 必留：本次启动仍在接收。
@@ -110,10 +110,16 @@ func TestReapStalePendingTx(t *testing.T) {
 		}
 	}
 
-	// 留下的必须恰好是三个活口。
+	// 操作号要保留；只有过期或中断的候选转为终态，其他状态不变。
+	for key, state := range map[string]string{staleOldBoot: "rejected", staleStaged: "expired", staleReview: "expired"} {
+		var got string
+		if err := db.Get(&got, "SELECT state FROM private_admission_candidate WHERE object_key=?", key); err != nil || got != state {
+			t.Fatalf("候选终态 = %s，期望 %s：%v", got, state, err)
+		}
+	}
 	var remaining []string
 	if err := db.SelectContext(context.Background(), &remaining,
-		`SELECT object_key FROM private_admission_candidate ORDER BY object_key`); err != nil {
+		`SELECT object_key FROM private_admission_candidate WHERE state NOT IN ('rejected','expired') ORDER BY object_key`); err != nil {
 		t.Fatalf("查询剩余：%v", err)
 	}
 	if len(remaining) != 3 {

@@ -69,12 +69,13 @@ const (
 	// 回收站（维护与清理控制台，单独成组）。
 	EnvTrashRetentionDays = "JIAN_TRASH_RETENTION_DAYS" // 回收站保留天数；0 = 不自动清理
 	EnvTrashMaxBytes      = "JIAN_TRASH_MAX_BYTES"      // 回收站字节上限；0 = 不限制（超限拒绝新清理）
+	EnvTrashGCInterval    = "JIAN_TRASH_GC_INTERVAL"    // 回收站保留期回收作业间隔，单位秒；0 禁用
+
 	// 私有候选暂存的条数上限：未完成候选（接收中/已封存/待审）按条数计入配额，
 	// 与字节上限相互独立——条数先满时即使磁盘很空也会拒绝新发布（413 admission_limit）。
 	// Maven SNAPSHOT 类仓库每次部署产生多个候选，默认 256 条容易占满，可按仓库调整。
 	EnvAdmissionRepoPendingCount  = "JIAN_ADMISSION_REPO_PENDING_COUNT"  // 单仓库未完成候选条数上限
 	EnvAdmissionTotalPendingCount = "JIAN_ADMISSION_TOTAL_PENDING_COUNT" // 全实例未完成候选条数上限
-	EnvTrashGCInterval    = "JIAN_TRASH_GC_INTERVAL"    // 回收站保留期回收作业间隔，单位秒；0 禁用
 
 	// 上游断路器补强：auto-block 退避起始时长，单位秒。
 	EnvAutoBlockBaseSeconds = "JIAN_AUTO_BLOCK_BASE_SECONDS" // proxy 上游首次失败的阻止窗口时长；非正数回落默认
@@ -123,11 +124,13 @@ const (
 	// 上限给具体值而不是「不限制」：回收站本身占盘，反复清理会把磁盘占满而不自知。
 	defaultTrashRetentionDays = 7
 	defaultTrashMaxBytes      = 2 << 30 // 2 GiB
+	defaultTrashGCInterval    = 24 * time.Hour
+
 	// 私有候选条数上限默认值：单仓 256、全局 4096（与既有硬编码口径一致，
 	// 调整只经环境变量，避免升级即改变现网行为）。
 	defaultAdmissionRepoPendingCount  = 256
 	defaultAdmissionTotalPendingCount = 4096
-	defaultTrashGCInterval    = 24 * time.Hour
+
 	// 自动备份与保留策略的默认值。
 	//
 	// 间隔默认 0 = **关闭**。这一条是**有意**的，不是遗漏：

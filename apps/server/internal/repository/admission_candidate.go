@@ -135,50 +135,27 @@ func AdmissionPublishGrantTx(ctx context.Context, tx *sqlx.Tx, repoID, userID in
 	return allowed, err
 }
 
-// GetAnyTx 按操作号取候选（管理员裁决用，不限定发起者）。
 // SumPendingTx 统计未决候选占用：接收中/已封存/待审的字节与条数。
 func (r *AdmissionCandidateRepo) SumPendingTx(ctx context.Context, tx *sqlx.Tx, repositoryID int64) (repoBytes, totalBytes int64, repoCount, totalCount int64, err error) {
-	row := tx.QueryRowxContext(ctx, `SELECT COALESCE(SUM(size_bytes),0), COUNT(*) FROM private_admission_candidate WHERE state IN ('receiving','staged','awaiting_review') AND repository_id=?`, repositoryID)
-	if err = row.Scan(&repoBytes, &repoCount); err != nil {
-		return 0, 0, 0, 0, err
-	}
-	row = tx.QueryRowxContext(ctx, `SELECT COALESCE(SUM(size_bytes),0), COUNT(*) FROM private_admission_candidate WHERE state IN ('receiving','staged','awaiting_review')`)
-	err = row.Scan(&totalBytes, &totalCount)
+	row := tx.QueryRowxContext(ctx, `SELECT COALESCE(SUM(size_bytes) FILTER (WHERE repository_id=?),0),
+ COALESCE(SUM(size_bytes),0), COUNT(*) FILTER (WHERE repository_id=?), COUNT(*)
+ FROM private_admission_candidate WHERE state IN ('receiving','staged','awaiting_review')`, repositoryID, repositoryID)
+	err = row.Scan(&repoBytes, &totalBytes, &repoCount, &totalCount)
 	return repoBytes, totalBytes, repoCount, totalCount, err
 }
 
-// ReapStalePendingTx 回收不可能再完成的候选，返回其对象键供上层删除私有字节。
-// 判定只有两类必死记录：
-//   - state=receiving 且 boot_id 非本次启动：进程已退出，该接收不可能还在进行；
-//   - 三态候选已过 expires_unix：登记寿命到期。
-// 本次 boot 仍在接收的 receiving 与未过期的 staged/awaiting_review 一律保留。
+// ReapStalePendingTx 将中断或过期的候选转入终态，返回其对象键供提交后清理。
+// 扫描任务和事实仍引用操作号，不能删除候选行；终态不计入未决配额。
 func (r *AdmissionCandidateRepo) ReapStalePendingTx(ctx context.Context, tx *sqlx.Tx, bootID string, now int64) ([]string, error) {
-	const staleWhere = `(state='receiving' AND boot_id<>?) OR (state IN ('receiving','staged','awaiting_review') AND expires_unix < ?)`
-	rows, err := tx.QueryxContext(ctx, `SELECT object_key FROM private_admission_candidate WHERE `+staleWhere, bootID, now)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
 	var keys []string
-	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		keys = append(keys, key)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if len(keys) == 0 {
-		return nil, nil
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM private_admission_candidate WHERE `+staleWhere, bootID, now); err != nil {
-		return nil, err
-	}
-	return keys, nil
+	err := tx.SelectContext(ctx, &keys, `UPDATE private_admission_candidate
+ SET state=CASE WHEN state='receiving' THEN 'rejected' ELSE 'expired' END, target_version=target_version+1
+ WHERE (state='receiving' AND boot_id<>?) OR (state IN ('receiving','staged','awaiting_review') AND expires_unix<=?)
+ RETURNING object_key`, bootID, now)
+	return keys, err
 }
 
+// GetAnyTx 按操作号取候选（管理员裁决用，不限定发起者）。
 func (r *AdmissionCandidateRepo) GetAnyTx(ctx context.Context, tx *sqlx.Tx, operationID string) (AdmissionCandidateRow, error) {
 	var row AdmissionCandidateRow
 	err := tx.GetContext(ctx, &row, `SELECT * FROM private_admission_candidate WHERE operation_id=?`, operationID)
