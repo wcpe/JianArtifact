@@ -102,6 +102,14 @@
 - 公开、已推送、已被协作者依赖或已被正式版本标签引用的历史不得 rebase、squash、amend 或 force push；问题用新 `fix`，撤销用 `git revert`，只有未共享本地分支可以整理。
 - 严禁 force push `main` / `master`；不得跳过 hooks。提交信息继续遵循 Conventional Commits、英文小写 type/scope、简体中文标题正文且禁止 AI 尾注。
 
+### 8.2 纯文档 PR 与 CI
+
+只改说明文字、排版或链接，且不改代码、依赖、配置、脚本或工作流的 PR，才按纯文档处理。涉及运行行为或构建输入的改动，即使同时改了文档，也照常跑 CI。
+
+纯文档 PR 经维护者明确同意后，可在分支最新提交的说明里加 `[skip ci]`，避免启动本仓库由 `pull_request` 触发的构建、测试和扫描。发 PR 前仍要核对完整差异，检查文档格式和链接。详见 [GitHub 跳过工作流说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)。
+
+跳过不等于通过。如果仓库要求的检查仍在等待，不得绕过合并门禁；需要正常检查时，另推一条不带跳过标记的提交。不要把跳过标记带进主线提交，以免跳过主线的发布工作流。
+
 ## 9. 文档如何长期演进（本次会话之后）
 
 这些文档不是一次性产物，而是随项目活下去。每篇的演进方式不同：
