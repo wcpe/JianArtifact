@@ -1,7 +1,9 @@
 package repository_test
 
 import (
+	"bytes"
 	"fmt"
+	"log"
 	"path/filepath"
 	"testing"
 
@@ -28,8 +30,13 @@ func benchDB(b *testing.B) *persistence.DB {
 		b.Fatalf("打开数据库：%v", err)
 	}
 	b.Cleanup(func() { _ = db.Close() })
+	// 自适应试跑时，基准名可能已输出、轮次尚未输出。迁移日志若插在两者间，
+	// benchstat 会丢弃整行。仅在建库期间暂存日志，失败时随错误一并输出。
+	var migrationLog bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&migrationLog)
 	if err := db.Migrate(); err != nil {
-		b.Fatalf("迁移：%v", err)
+		b.Fatalf("迁移：%v\n%s", err, migrationLog.String())
 	}
 	return db
 }

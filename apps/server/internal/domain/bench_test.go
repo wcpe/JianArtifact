@@ -85,7 +85,9 @@ func drainAndClose(b *testing.B, rc io.ReadCloser) {
 // 打开本地 blob 并读完全部内容。预热已在计时外完成，故计时区间内不再有回源与写库。
 func BenchmarkResolveProxyCacheHit(b *testing.B) {
 	payload := benchPayload(32 << 10)
+	var hits atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
 		_, _ = w.Write(payload)
 	}))
 	b.Cleanup(srv.Close)
@@ -113,6 +115,10 @@ func BenchmarkResolveProxyCacheHit(b *testing.B) {
 			drainAndClose(b, rc)
 		}
 	}
+	b.StopTimer()
+	if got := hits.Load(); got != 1 {
+		b.Fatalf("只有预热应回源：got %d want 1", got)
+	}
 }
 
 // BenchmarkResolveProxyColdFetch 测冷回源全链路：上游取字节 -> 流式写 blob（暂存保护）-> 落 asset 元数据
@@ -121,7 +127,7 @@ func BenchmarkResolveProxyCacheHit(b *testing.B) {
 // 口径说明：每轮用一个**新路径**，保证每轮都是真冷（否则第二轮起会命中缓存、退化成缓存命中基准）。
 // 基准主体会被框架按不同 b.N 试跑多次，而每次试跑都拿到全新的库与 blob 根目录
 // （b.TempDir() 每次调用返回一个新的子目录），故序号每轮递增即可保证「同一轮内不重访路径」。
-// 代价是每轮都会新增一条 asset 行与一份 blob，磁盘与表都会随轮次增长——这正是冷回源的真实形态。
+// 每轮新增一条 asset 行；固定内容仍走临时写入与哈希计算，但最终按摘要复用同一份 blob。
 func BenchmarkResolveProxyColdFetch(b *testing.B) {
 	payload := benchPayload(16 << 10)
 	var hits int64
@@ -170,13 +176,6 @@ type roundGate struct {
 	ch chan struct{}
 }
 
-// newRoundGate 构造一个处于关闭状态的闸门。
-func newRoundGate() *roundGate {
-	gate := &roundGate{}
-	gate.reset()
-	return gate
-}
-
 // reset 重新关闭闸门（新一轮开始前调用）。
 func (g *roundGate) reset() {
 	g.mu.Lock()
@@ -199,22 +198,29 @@ func (g *roundGate) release() {
 	g.mu.Unlock()
 }
 
-// benchUpstreamWaitTimeout 是「等待 leader 占用 single-flight 名额」的有界自旋上限。
-// 正常路径只需个位数次原子读；超时意味着 single-flight 合并失效或上游根本没被触发，
-// 此时直接终止基准，比让后续守卫给出误导性的回源计数更清楚。
-const benchUpstreamWaitTimeout = 5 * time.Second
-
-// waitUpstreamHits 有界自旋等待上游回源计数从 base 至少增长 want：
-// 每次只做一次原子读 + 一次 runtime.Gosched()，命中即刻返回，不引入固定休眠。
-func waitUpstreamHits(b *testing.B, hits *int64, base, want int64) {
-	b.Helper()
-	deadline := time.Now().Add(benchUpstreamWaitTimeout)
-	for atomic.LoadInt64(hits)-base < want {
+// waitForColdRequests 等待上游就位且每路都已实际查过本地缓存。只在调用 Resolve 前报到
+// 不足以证明首拉：落后的请求可能直接命中已落盘的内容，回源次数却仍是 1。
+// 返回错误而非直接终止基准，以便调用方先放行上游并回收所有请求。
+func waitForColdRequests(requests []context.Context, hits *int64, base int64) error {
+	deadline := time.Now().Add(5 * time.Second)
+	for atomic.LoadInt64(hits) == base {
 		if time.Now().After(deadline) {
-			b.Fatalf("等待上游回源 %d 次超时（当前 %d）", want, atomic.LoadInt64(hits)-base)
+			return fmt.Errorf("等待上游回源超时")
 		}
-		runtime.Gosched() // 让出 CPU：leader 阻塞在闸门上，让上游 handler 有机会把计数加上去
+		runtime.Gosched()
 	}
+	for i, ctx := range requests {
+		for domain.CacheOutcomeFromContext(ctx) == domain.CacheOutcomeUnknown {
+			if time.Now().After(deadline) {
+				return fmt.Errorf("等待第 %d 路查询缓存超时", i)
+			}
+			runtime.Gosched()
+		}
+		if domain.CacheOutcomeFromContext(ctx) != domain.CacheOutcomeMiss {
+			return fmt.Errorf("第 %d 路未走冷回源路径", i)
+		}
+	}
+	return nil
 }
 
 // BenchmarkResolveProxySingleFlight 测同键并发首拉：N 个并发请求指向同一未缓存路径时，
@@ -232,7 +238,7 @@ func BenchmarkResolveProxySingleFlight(b *testing.B) {
 
 func benchmarkResolveProxySingleFlight(b *testing.B, concurrency int) {
 	payload := benchPayload(16 << 10)
-	gate := newRoundGate()
+	var gate roundGate
 	var hits int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		atomic.AddInt64(&hits, 1)
@@ -246,73 +252,59 @@ func benchmarkResolveProxySingleFlight(b *testing.B, concurrency int) {
 		b.Fatalf("建 proxy 仓库：%v", err)
 	}
 
-	// 每轮复用同一批 goroutine 槽位与错误槽位，避免在计时区间内额外分配。
-	ready := make(chan struct{}, concurrency)
+	// 每路独立记录命中状态，各轮之间不可复用旧的判定结果。
+	requests := make([]context.Context, concurrency)
 	errs := make([]error, concurrency)
 	var failures int64
 	// fetch 是一路并发首拉的完整动作：解析、完整消费内容、关闭；失败记入本路错误槽位。
 	fetch := func(idx int, path string) {
-		asset, rc, err := svc.Resolve(context.Background(), "raw-proxy", path)
+		asset, rc, err := svc.Resolve(requests[idx], "raw-proxy", path)
 		if err != nil {
 			errs[idx] = err
 			atomic.AddInt64(&failures, 1)
 			return
 		}
-		_, copyErr := io.Copy(io.Discard, rc)
+		n, copyErr := io.Copy(io.Discard, rc)
 		closeErr := rc.Close()
-		if copyErr != nil || closeErr != nil || asset.Size != int64(len(payload)) {
-			errs[idx] = fmt.Errorf("读取并发首拉内容失败：copy=%v close=%v size=%d", copyErr, closeErr, asset.Size)
+		if copyErr != nil || closeErr != nil || n != asset.Size || asset.Size != int64(len(payload)) {
+			errs[idx] = fmt.Errorf("读取并发首拉内容失败：copy=%v close=%v read=%d size=%d", copyErr, closeErr, n, asset.Size)
 			atomic.AddInt64(&failures, 1)
 		}
 	}
 	round := func(path string) {
 		gate.reset()
+		for i := range requests {
+			requests[i] = domain.WithCacheOutcome(context.Background())
+		}
 		var wg sync.WaitGroup
-
-		// leader-first：先只起 1 路，轮询到本轮上游回源计数为 1（= 该路已进入 Resolve、
-		// 抢到 single-flight 名额并停在闸门前）之后，再起其余路。
-		// 为什么必须这样定序：若像早先那样让所有路先报「已就绪（将要进入 Resolve）」再统一放行，
-		// 被调度器推迟的那一路可能在本轮回源已经结束后才真正进入 Resolve——它要么退化成缓存命中、
-		// 要么另起一次回源，于是「每轮回源恰好 1 次」的收口断言会随调度假失败（低概率、-count 放大暴露）。
-		// 先占住名额再放其余路，则等待者只可能合并到这一次在飞回源上，断言才与调度无关。
 		base := atomic.LoadInt64(&hits)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			fetch(0, path)
-		}()
-		// 每轮多出的代价：这段有界自旋（正常情况下几次原子读 + 让出即返回）计入本轮耗时，
-		// 但成本每轮同阶且远小于一次真实回源，不会改变单飞合并的测量口径。
-		waitUpstreamHits(b, &hits, base, 1)
-
-		for i := 1; i < concurrency; i++ {
+		b.StartTimer()
+		for i := range requests {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
-				ready <- struct{}{} // 就位：即将进入 Resolve，加入 leader 的在飞请求。
 				fetch(idx, path)
 			}(i)
 		}
-		// 其余路全部就位后再放行上游：让它们都落在 leader 打开的同一个并发窗口内。
-		for i := 1; i < concurrency; i++ {
-			<-ready
-		}
+		waitErr := waitForColdRequests(requests, &hits, base)
 		gate.release()
 		wg.Wait()
+		b.StopTimer()
+		if waitErr != nil {
+			b.Fatal(waitErr)
+		}
 	}
 
 	seq := 0
 	before := atomic.LoadInt64(&hits)
+	b.StopTimer()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		seq++
 		round(fmt.Sprintf("sf/%08d.bin", seq))
 	}
-	b.StopTimer()
 
-	// 收敛性检查放在计时区间之外：单飞失效会让回源次数随并发倍增至 b.N*concurrency。
-	// 因每轮已 leader-first 定序（先占住名额、后放其余路），这里「b.N 轮 = b.N 次回源」是确定值，
-	// 不再依赖调度顺序。
+	// 每轮放行前已确认至少一次回源、每路均未命中；再用总回源次数排除重复回源。
 	if n := atomic.LoadInt64(&failures); n > 0 {
 		for i, err := range errs {
 			if err != nil {
