@@ -104,11 +104,11 @@
 
 ### 8.2 纯文档 PR 与 CI
 
-只改说明文字、排版或链接，且不改代码、依赖、配置、脚本或工作流的 PR，才按纯文档处理。涉及运行行为或构建输入的改动，即使同时改了文档，也照常跑 CI。
+如果 PR 只改根目录的 `README.md`、`CHANGELOG.md`、`SECURITY.md`、`docs/` 下的 Markdown，或 `docs/images/` 下的文档配图，CI、CodeQL 和依赖漏洞扫描不会因该 PR 启动。不需要在提交说明里加跳过标记。
 
-纯文档 PR 经维护者明确同意后，可在分支最新提交的说明里加 `[skip ci]`，避免启动本仓库由 `pull_request` 触发的构建、测试和扫描。发 PR 前仍要核对完整差异，检查文档格式和链接。详见 [GitHub 跳过工作流说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/skip-workflow-runs)。
+只要 PR 还改了其他文件（如代码、配置、锁文件、脚本或工作流），这三项检查就会照常运行。定时扫描、手动扫描、主线推送检查和发布流程不受影响。
 
-跳过不等于通过。如果仓库要求的检查仍在等待，不得绕过合并门禁；需要正常检查时，另推一条不带跳过标记的提交。不要把跳过标记带进主线提交，以免跳过主线的发布工作流。
+发纯文档 PR 前仍要核对差异，检查格式和链接。跳过工作流不等于通过检查；如果分支规则要求被跳过的检查，GitHub 会让该检查保持等待。详见 [GitHub 工作流路径过滤说明](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#using-filters-to-target-specific-paths-for-pull-request-or-push-events)。
 
 ## 9. 文档如何长期演进（本次会话之后）
 
