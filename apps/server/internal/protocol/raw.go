@@ -833,9 +833,11 @@ func quotaRejectionMessage(err error) string {
 //
 // 为什么要有它：这些出口原先只写响应、不留任何痕迹，线上/压测偶发的 500 事后无法
 // 诊断（错误值被丢弃，只剩一个 "internal"）。日志只含方法与路径这类常规运维数据，
-// 不含请求头与请求体，避免 Authorization / 令牌 / 口令进入日志。
+// 不含请求头与请求体；错误文本先脱敏，路径和错误说明按单行输出。
 func logInternalError(c *gin.Context, scene string, err error) {
-	log.Printf("警告：协议层内部错误（%s）：%s %s：%v", scene, c.Request.Method, c.Request.URL.Path, err)
+	path := domain.SanitizeDiagnosticPath(c.Request.URL.Path)
+	detail := domain.SanitizeDiagnosticPath(auth.RedactError(err))
+	log.Printf("警告：协议层内部错误（%s）：%s %s：%s", scene, c.Request.Method, path, detail)
 }
 
 // writeAssetErr 把领域错误映射为协议层 HTTP 状态：不存在 404、非 raw-hosted / 写只读仓库 409、

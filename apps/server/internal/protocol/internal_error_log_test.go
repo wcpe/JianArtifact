@@ -37,6 +37,22 @@ func captureProtocolLog(t *testing.T) *bytes.Buffer {
 	return buf
 }
 
+// TestLogInternalErrorRedactsDiagnosticFields 确认原生协议的诊断与管理 API
+// 同样脱敏，且多行错误不会切断当前日志记录。
+func TestLogInternalErrorRedactsDiagnosticFields(t *testing.T) {
+	logs := captureProtocolLog(t)
+	c, rec := newProtocolErrContext(http.MethodGet, "/repository/raw/demo/a.bin")
+	writeAssetErr(c, errors.New("读取失败\npassword: placeholder-value"))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("脱敏不应改变响应码，实际为 %d", rec.Code)
+	}
+	got := strings.TrimSpace(logs.String())
+	if !strings.Contains(got, "读取失败") || strings.Contains(got, "placeholder-value") || strings.Contains(got, "\n") {
+		t.Fatalf("诊断应保留场景并保持单行，实际为 %q", got)
+	}
+}
+
 // TestWriteAssetErrLogsUnmappedError 未映射的领域错误是 protocol 层 500 的唯一出口：
 // 对外仍是 500 + internal + "内部错误"（零变化），对内必须记下错误值、方法、路径；
 // 已映射错误（404/502 等）属正常拒绝，不产生内部错误日志。
