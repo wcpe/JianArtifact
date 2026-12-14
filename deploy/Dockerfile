@@ -4,10 +4,11 @@
 # 基础镜像通过 ARG 参数化：默认取生产推荐镜像（distroless nonroot）。
 # 在离线 / 内网环境可用 --build-arg 覆盖为本地已缓存镜像，例如：
 #   --build-arg WEB_IMAGE=node:22-alpine \
-#   --build-arg BUILD_IMAGE=golang:1.26.5-bookworm \
+#   --build-arg BUILD_IMAGE=golang:1.26.12-bookworm \
 #   --build-arg RUNTIME_IMAGE=alpine:3.20
 ARG WEB_IMAGE=node:22-bookworm-slim
-ARG BUILD_IMAGE=golang:1.26-bookworm
+# Docker 禁用自动下载工具链，默认镜像必须使用后端声明的修补版本。
+ARG BUILD_IMAGE=golang:1.26.12-bookworm
 ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
 
 # ---- Stage 1：前端构建 ----
