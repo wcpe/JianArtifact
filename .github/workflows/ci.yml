@@ -131,6 +131,7 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
       - name: 安装 Go
+        id: setup-go
         uses: actions/setup-go@v7
         with:
           go-version-file: apps/server/go.mod
@@ -144,7 +145,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/go/bin
-          key: go-tools-${{ runner.os }}-go1.26.11-golangci-lint-v1.64.8-govulncheck-v1.8.0
+          key: go-tools-${{ runner.os }}-go${{ steps.setup-go.outputs.go-version }}-golangci-lint-v1.64.8-govulncheck-v1.8.0
       - name: 安装 Go 质量工具
         run: |
           command -v golangci-lint >/dev/null || go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.64.8
