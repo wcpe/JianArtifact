@@ -5,7 +5,7 @@
 //   - 标签基数受控：未知方法与异常状态码归 other，缓存结果只取三个已知值；
 //   - 抓取路径不查询数据库、不访问网络，全部为进程内数据。
 //
-// 0.12.0 补强见 docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md：
+// 延迟与在途并发补强见 docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md：
 // 追加协议请求端到端延迟直方图与在途并发仪表，既有指标族名称 / 标签零变化。
 package metrics
 

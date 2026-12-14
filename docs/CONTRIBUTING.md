@@ -102,6 +102,14 @@
 - 公开、已推送、已被协作者依赖或已被正式版本标签引用的历史不得 rebase、squash、amend 或 force push；问题用新 `fix`，撤销用 `git revert`，只有未共享本地分支可以整理。
 - 严禁 force push `main` / `master`；不得跳过 hooks。提交信息继续遵循 Conventional Commits、英文小写 type/scope、简体中文标题正文且禁止 AI 尾注。
 
+### 8.2 纯文档 PR 与 CI
+
+如果 PR 只改根目录的 `README.md`、`CHANGELOG.md`、`SECURITY.md`、`docs/` 下的 Markdown，或 `docs/images/` 下的文档配图，CI、CodeQL 和依赖漏洞扫描不会因该 PR 启动。不需要在提交说明里加跳过标记。
+
+只要 PR 还改了其他文件（如代码、配置、锁文件、脚本或工作流），这三项检查就会照常运行。定时扫描、手动扫描、主线推送检查和发布流程不受影响。
+
+发纯文档 PR 前仍要核对差异，检查格式和链接。跳过工作流不等于通过检查；如果分支规则要求被跳过的检查，GitHub 会让该检查保持等待。详见 [GitHub 工作流路径过滤说明](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow#using-filters-to-target-specific-paths-for-pull-request-or-push-events)。
+
 ## 9. 文档如何长期演进（本次会话之后）
 
 这些文档不是一次性产物，而是随项目活下去。每篇的演进方式不同：
