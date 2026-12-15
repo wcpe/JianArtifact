@@ -93,14 +93,16 @@ describe("账号安全页", () => {
     expect(enrollCalled).toBe(false);
     await user.click(within(dialog).getByRole("button", { name: "开始登记" }));
 
-    // 第二步：纯文本 otpauth URI 展示 + 输入首枚 OTP 确认（不做二维码）。
+    // 第二步：二维码与纯文本登记地址同时展示，输入首枚 OTP 确认。
     await within(dialog).findByText(/otpauth:\/\/totp\//);
+    await within(dialog).findByRole("img", { name: /登记二维码/ });
     expect(enrollCalled).toBe(true);
     await user.type(within(dialog).getByLabelText(/一次性口令/), "123456");
     await user.click(within(dialog).getByRole("button", { name: "确认登记" }));
 
     // 第三步：恢复码逐行展示 + 「我已保存」确认。
     await within(dialog).findByText(/rc-aaaa1111/);
+    expect(within(dialog).queryByRole("img", { name: /登记二维码/ })).toBeNull();
     await waitFor(() =>
       expect(confirmBody).toEqual({ challengeToken: "test-challenge-token", otp: "123456" }),
     );

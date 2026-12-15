@@ -27,6 +27,18 @@ describe("EnrollStep", () => {
     expect(screen.getByText(/手动输入/)).toBeInTheDocument();
   });
 
+  it("为登记 URI 本地生成二维码图片，纯文本 URI 仍作为兜底展示", async () => {
+    renderStep();
+
+    // 二维码是异步生成的 SVG data URL，需等待其出现。
+    const qrImage = await screen.findByRole("img", { name: /二维码/ });
+    expect(qrImage).toBeInTheDocument();
+    expect(qrImage).toHaveAttribute("src", expect.stringContaining("data:image/svg+xml"));
+
+    // 纯文本入口保留：扫码失败时手动录入路径不受影响。
+    expect(screen.getByText(ENROLL_URI)).toBeInTheDocument();
+  });
+
   it("OTP 不满 6 位时确认按钮禁用，满 6 位后可点击并回调净化后的口令", async () => {
     const onConfirm = vi.fn();
     const user = userEvent.setup();
