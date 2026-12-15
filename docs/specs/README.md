@@ -47,6 +47,7 @@
 | FR-174        | [`0.14.0-web-configurable-runtime-settings.md`](0.14.0-web-configurable-runtime-settings.md)           | 退役配置清理（`sync_*`）        | 开发中，待用户验收   |
 | FR-180        | [`0.14.0-upgrade-wizard-mfa-selfservice.md`](0.14.0-upgrade-wizard-mfa-selfservice.md)                 | 平滑升级向导与 MFA Web 自助闭环 | 开发中               |
 | FR-39（补强） | [`0.14.0-protocol-latency-and-in-flight-metrics.md`](0.14.0-protocol-latency-and-in-flight-metrics.md) | 协议请求延迟直方图与在途并发    | 开发完成，待用户验收 |
+| FR-181        | [`0.14.0-core-path-benchmarks.md`](0.14.0-core-path-benchmarks.md)                                     | 核心路径 Go Benchmark 套件      | 开发完成，待用户验收 |
 
 > 本窗口只搬「运行期策略」。**启动期固定项**（监听地址 / 数据目录 / TLS / 启用格式 / 连接池）与**凭据密钥**刻意不进 UI——前者改完必须重启或会让实例起不来，后者进 UI 就多一个泄露面。
 
