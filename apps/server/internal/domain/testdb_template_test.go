@@ -68,7 +68,10 @@ func migrateFreshDB(path string) error {
 // 复制走 persistence.SnapshotFile（VACUUM INTO）：它是仓库既有的 SQLite 一致性
 // 快照原语，产出已 checkpoint、不含 -wal/-shm 残留的单文件，因此不依赖模板文件
 // 关闭时机的巧合。
-func migratedTestDBPath(t *testing.T, dir, name string) string {
+//
+// 形参取 testing.TB 而非 *testing.T：与外部测试包一侧的镜像（testdb_template_ext_test.go，
+// 那边有基准 benchDB 复用同一助手）保持同一签名，两文件可逐字对照，避免口径分叉。
+func migratedTestDBPath(t testing.TB, dir, name string) string {
 	t.Helper()
 	dst := filepath.Join(dir, name)
 	templatePath := os.Getenv(testDBTemplateEnv)
