@@ -61,7 +61,7 @@ func (h *CargoHandler) Get(c *gin.Context) {
 	}
 	data, err := h.cargo.Index(c.Request.Context(), repoName, crate)
 	if err != nil {
-		writeCargoError(c, cargoStatus(err), cargoCode(err), "索引不存在")
+		writeCargoErr(c, err, "索引不存在")
 		return
 	}
 	c.Header("Content-Type", "application/json")
@@ -96,7 +96,7 @@ func (h *CargoHandler) Put(c *gin.Context) {
 		if err != nil {
 			h.auditRejected(c, "cargo.publish", repoName, cargoAuditPath(rest), publishRejectionDetail(err))
 			h.recordQuotaRejection(err)
-			writeCargoError(c, cargoStatus(err), cargoCode(err), "发布失败")
+			writeCargoErr(c, err, "发布失败")
 			return
 		}
 		h.auditPublish(c, "cargo.publish", repoName, result.Path, result.Size)
@@ -106,7 +106,7 @@ func (h *CargoHandler) Put(c *gin.Context) {
 	if crate, version, ok := parseCargoYank(rest, "unyank"); ok {
 		if err := h.cargo.SetYanked(repoName, crate, version, false); err != nil {
 			h.auditRejected(c, "cargo.unyank", repoName, cargoAuditPath(rest), publishRejectionDetail(err))
-			writeCargoError(c, cargoStatus(err), cargoCode(err), "取消 yanked 失败")
+			writeCargoErr(c, err, "取消 yanked 失败")
 			return
 		}
 		h.auditPublish(c, "cargo.unyank", repoName, cargoAuditPath(rest), 0)
@@ -134,7 +134,7 @@ func (h *CargoHandler) Delete(c *gin.Context) {
 	}
 	if err := h.cargo.SetYanked(repoName, crate, version, true); err != nil {
 		h.auditRejected(c, "cargo.yank", repoName, cargoAuditPath(rest), publishRejectionDetail(err))
-		writeCargoError(c, cargoStatus(err), cargoCode(err), "设置 yanked 失败")
+		writeCargoErr(c, err, "设置 yanked 失败")
 		return
 	}
 	h.auditPublish(c, "cargo.yank", repoName, cargoAuditPath(rest), 0)
@@ -167,7 +167,7 @@ func (h *CargoHandler) config(c *gin.Context, repoName string) {
 	}
 	doc, err := h.cargo.Config(repoName, base, public)
 	if err != nil {
-		writeCargoError(c, cargoStatus(err), cargoCode(err), "配置不存在")
+		writeCargoErr(c, err, "配置不存在")
 		return
 	}
 	c.Header("Content-Type", "application/json")
@@ -177,7 +177,7 @@ func (h *CargoHandler) config(c *gin.Context, repoName string) {
 func (h *CargoHandler) download(c *gin.Context, repoName, crate, version string) {
 	asset, rc, err := h.cargo.Download(c.Request.Context(), repoName, crate, version)
 	if err != nil {
-		writeCargoError(c, cargoStatus(err), cargoCode(err), "crate 不存在")
+		writeCargoErr(c, err, "crate 不存在")
 		return
 	}
 	defer func() { _ = rc.Close() }()
@@ -290,6 +290,17 @@ func containsYanked(line string) bool {
 
 func writeCargoError(c *gin.Context, status int, code, message string) {
 	c.JSON(status, gin.H{"errors": []gin.H{{"detail": message, "code": code}}})
+}
+
+// writeCargoErr 按 cargoStatus/cargoCode 把领域错误映射为 Cargo 错误响应。
+// 未映射错误会落到 5xx：这种出口原先只回响应、丢弃错误值，出现时无从诊断，
+// 故先记日志（口径同 writeAssetErr 的 500 兜底）。4xx 属正常拒绝，不记日志。
+func writeCargoErr(c *gin.Context, err error, message string) {
+	status := cargoStatus(err)
+	if status >= http.StatusInternalServerError {
+		logInternalError(c, "Cargo 错误兜底", err)
+	}
+	writeCargoError(c, status, cargoCode(err), message)
 }
 
 func cargoStatus(err error) int {

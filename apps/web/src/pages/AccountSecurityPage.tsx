@@ -2,7 +2,7 @@
 // 普通用户同样需要登记自己的因子，故路由只要求登录、不要求管理员。
 //
 // 关键安全语义（与 security-two-factor-authentication.md 一致）：
-// - 登记 URI 纯文本展示、不做二维码（安全规格的刻意决定，见 security-two-factor-authentication.md）；
+// - 登记二维码仅在本地生成，保留纯文本 URI 供手动录入；
 // - 确认登记成功后服务端轮换会话（账号代次提升，所有旧会话作废），
 //   用户必须重新登录——向导说明页与收尾动作都如实告知，不伪装无感完成；
 // - 恢复码仅在确认响应里下发一次，逐行展示 + 一键复制，关闭即永失。
@@ -222,7 +222,7 @@ export function AccountSecurityPage() {
           ) : null}
 
           {step === "enroll" ? (
-            // 复用共享登记步：URI 纯文本展示（不做二维码）+ 首枚 OTP 确认；
+            // 复用共享登记步：本地二维码、纯文本 URI 与首枚 OTP 确认；
             // 保持手动确认（不开 autoSubmit），误输入不白白消耗挑战次数。
             <EnrollStep
               enrollUri={enrollUri}
