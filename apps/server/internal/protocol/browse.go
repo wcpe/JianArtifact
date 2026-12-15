@@ -305,6 +305,7 @@ func (h *RawHandler) serveBrowse(c *gin.Context) {
 	}
 	var buf bytes.Buffer
 	if err := browseTmpl.Execute(&buf, data); err != nil {
+		logInternalError(c, "渲染浏览页", err)
 		c.Status(http.StatusInternalServerError)
 		return
 	}
