@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
+	"github.com/wcpe/jianartifact/apps/server/internal/config"
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
@@ -115,6 +116,9 @@ type SettingsResponse struct {
 	// 负缓存 TTL 的 0 表示"关闭"，必须照实返回，否则界面无法把开关拨回关闭态。
 	GroupMemberTimeout int `json:"groupMemberTimeout"`
 	NegativeCacheTTL   int `json:"negativeCacheTTL"`
+	// 发布准入的未完成私有候选条数上限，从下一次候选登记起生效。
+	AdmissionRepoPendingCount  int64 `json:"admissionRepoPendingCount"`
+	AdmissionTotalPendingCount int64 `json:"admissionTotalPendingCount"`
 	// 运行期策略 13 项（分组与设置页「运行期策略」分区一致）。
 	//
 	// 回填的是**真的在用的值**：0 在这些项上都有明确语义（作业禁用 / 不自动清理 /
@@ -174,6 +178,9 @@ type SettingsRequest struct {
 	// proxy/group 读路径调优两项（秒）。负缓存 TTL 的 0 是"关闭"的合法取值。
 	GroupMemberTimeout *int `json:"groupMemberTimeout,omitempty"`
 	NegativeCacheTTL   *int `json:"negativeCacheTTL,omitempty"`
+	// 发布准入配额必须为正整数，未提交的字段保持不变。
+	AdmissionRepoPendingCount  *int64 `json:"admissionRepoPendingCount,omitempty"`
+	AdmissionTotalPendingCount *int64 `json:"admissionTotalPendingCount,omitempty"`
 	// 运行期策略 13 项。用指针是为了区分「本次未提供」与「显式传 0」——
 	// 其中 10 项的 0 是合法且有意义的取值（作业禁用 / 不自动清理 / 不限制 / 禁用缓存），
 	// 若用值类型，界面就永远无法把开关拨回关闭。
@@ -226,7 +233,7 @@ func (h *Handlers) settingsSnapshot() SettingsResponse {
 	}
 	// 间隔拆成"数值 + 单位"：界面据此回填两个控件，不需要自己猜该显示成天还是秒。
 	intervalValue, intervalUnit := domain.DurationToParts(int64(h.settingServiceOrZero().BackupAutoIntervalSecs()))
-	// 运行期策略 13 项的统一读取入口；nil 安全的零值服务，避免逐项判空。
+	// 运行期策略和发布准入配额统一从此处读取，零值服务可安全地回退默认值。
 	svc := h.settingServiceOrZero()
 	return SettingsResponse{
 		AnonymousAccess:    anonymous,
@@ -249,6 +256,8 @@ func (h *Handlers) settingsSnapshot() SettingsResponse {
 		BackupLatestPackageBytes:    h.latestBackupPackageBytes(),
 		GroupMemberTimeout:          groupMemberSecs,
 		NegativeCacheTTL:            negCacheTTLSecs,
+		AdmissionRepoPendingCount:   policyInt64Or(svc.AdmissionRepoPendingCount, config.DefaultAdmissionRepoPendingCount),
+		AdmissionTotalPendingCount:  policyInt64Or(svc.AdmissionTotalPendingCount, config.DefaultAdmissionTotalPendingCount),
 		BlobGCInterval:              policyIntOr(svc.BlobGCIntervalSecs, defaultBlobGCIntervalSecs),
 		StorageCleanupInterval:      policyIntOr(svc.StorageCleanupIntervalSecs, defaultStorageCleanupIntervalSecs),
 		BackupOrphanCleanupInterval: policyIntOr(svc.BackupOrphanCleanupIntervalSecs, defaultBackupOrphanCleanupIntervalSecs),
@@ -593,6 +602,19 @@ var (
 		zeroAllowed: true, zeroMeaning: "0 表示禁用缓存（每次请求实时聚合，代价是多跑一次全表扫描）",
 		overLimitHint: "有效期过长只会让仪表盘数字滞后（进程重启即自愈）",
 	}
+	// 发布准入配额与运行期策略分开定义，但同样使用统一的夹取边界。
+	admissionRepoPendingCountClamp = policyClamp{
+		name: "单仓库未完成候选条数上限", unit: "条", def: config.DefaultAdmissionRepoPendingCount, max: config.MaxAdmissionPendingCount,
+		zeroAllowed:   false,
+		zeroMeaning:   "正整数配额，0 会让下一次发布立即超限",
+		overLimitHint: "上限过大会放宽单仓库待审积压，仍受暂存字节配额约束",
+	}
+	admissionTotalPendingCountClamp = policyClamp{
+		name: "全实例未完成候选条数上限", unit: "条", def: config.DefaultAdmissionTotalPendingCount, max: config.MaxAdmissionPendingCount,
+		zeroAllowed:   false,
+		zeroMeaning:   "正整数配额，0 会让下一次发布立即超限",
+		overLimitHint: "上限过大会放宽全实例待审积压，仍受暂存字节配额约束",
+	}
 )
 
 // clampRuntimePolicy 把 13 项运行期策略的请求值逐项夹到合法区间，返回可直接写库的更新。
@@ -627,6 +649,36 @@ func clampRuntimePolicy(req SettingsRequest) domain.SettingsUpdate {
 		update.TrashMaxBytes = &n
 	}
 	return update
+}
+
+// clampAdmissionPendingCounts 将发布准入配额按正整数口径夹取，仅处理本次提交的字段。
+func clampAdmissionPendingCounts(req SettingsRequest) domain.SettingsUpdate {
+	clamp := func(v *int64, p policyClamp) *int64 {
+		if v == nil {
+			return nil
+		}
+		n := clampPolicy(p, *v)
+		return &n
+	}
+	return domain.SettingsUpdate{
+		AdmissionRepoPendingCount:  clamp(req.AdmissionRepoPendingCount, admissionRepoPendingCountClamp),
+		AdmissionTotalPendingCount: clamp(req.AdmissionTotalPendingCount, admissionTotalPendingCountClamp),
+	}
+}
+
+// applyAdmissionPendingCountChange 推送本次夹取后的配额；未提交项传 0 表示保持当前值。
+func (h *Handlers) applyAdmissionPendingCountChange(update domain.SettingsUpdate) {
+	if h.onAdmissionPendingCountChange == nil {
+		return
+	}
+	var repoLimit, totalLimit int64
+	if update.AdmissionRepoPendingCount != nil {
+		repoLimit = *update.AdmissionRepoPendingCount
+	}
+	if update.AdmissionTotalPendingCount != nil {
+		totalLimit = *update.AdmissionTotalPendingCount
+	}
+	h.onAdmissionPendingCountChange(repoLimit, totalLimit)
 }
 
 // GetSettings 返回基础配置四项，仅管理员。非契约端点，经 WithProtocolRoutes 注册。
@@ -693,6 +745,8 @@ func (h *Handlers) GetSettingHistory(c *gin.Context) {
 //
 // 剩下 4 个保留策略（宽限期 / 元数据保留 / 临时文件存活 / 回收站保留）**不需要回调**：
 // 它们的读取方是作业，而作业在每一轮开始时现读 setting 表，写库即已生效。
+//
+// 发布准入配额独立于上述 13 项。保存成功后只推送本次提交的配额，下一次候选登记即生效。
 func (h *Handlers) PutSettings(c *gin.Context) {
 	if _, ok := requireAdmin(c); !ok {
 		return
@@ -749,22 +803,31 @@ func (h *Handlers) PutSettings(c *gin.Context) {
 	}
 	// 运行期策略 13 项同口径：写入前夹取，表中存的就是实际会生效的值。
 	policy := clampRuntimePolicy(req)
+	admissionPending := clampAdmissionPendingCounts(req)
+	admissionPendingChanged := req.AdmissionRepoPendingCount != nil || req.AdmissionTotalPendingCount != nil
+	// 配额写入与回调必须串行，避免上一次回调应用旧值时覆盖后一次已提交的配额；
+	// 仅在请求涉及配额时加锁，其他设置仍可并发保存。
+	if admissionPendingChanged {
+		h.admissionPendingCountMu.Lock()
+	}
 	// 用 WithChanges 拿到本次真正写入的每个键的前后值：审计需要「从什么改成什么」，
 	// 且键集合必须与写库集合同源，否则新增设置项时会静默漏审计。
 	settingChanges, err := h.settings.UpdateSettingsWithChanges(domain.SettingsUpdate{
-		AnonymousAccess:     req.AnonymousAccess,
-		PublicURL:           req.PublicURL,
-		UpstreamTimeout:     req.UpstreamTimeout,
-		AllowedHosts:        req.AllowedHosts,
-		OriginTokenEnabled:  req.OriginTokenEnabled,
-		OriginTokenHeader:   req.OriginTokenHeader,
-		OriginTokenValue:    req.OriginTokenValue,
-		MihomoBin:           req.MihomoBin,
-		BackupAutoInterval:  intervalSecs,
-		BackupKeepLast:      req.BackupKeepLast,
-		BackupRetentionDays: req.BackupRetentionDays,
-		GroupMemberTimeout:  groupMemberSecs,
-		NegativeCacheTTL:    negCacheSecs,
+		AnonymousAccess:            req.AnonymousAccess,
+		PublicURL:                  req.PublicURL,
+		UpstreamTimeout:            req.UpstreamTimeout,
+		AllowedHosts:               req.AllowedHosts,
+		OriginTokenEnabled:         req.OriginTokenEnabled,
+		OriginTokenHeader:          req.OriginTokenHeader,
+		OriginTokenValue:           req.OriginTokenValue,
+		MihomoBin:                  req.MihomoBin,
+		BackupAutoInterval:         intervalSecs,
+		BackupKeepLast:             req.BackupKeepLast,
+		BackupRetentionDays:        req.BackupRetentionDays,
+		GroupMemberTimeout:         groupMemberSecs,
+		NegativeCacheTTL:           negCacheSecs,
+		AdmissionRepoPendingCount:  admissionPending.AdmissionRepoPendingCount,
+		AdmissionTotalPendingCount: admissionPending.AdmissionTotalPendingCount,
 
 		BlobGCInterval:               policy.BlobGCInterval,
 		StorageCleanupInterval:       policy.StorageCleanupInterval,
@@ -781,8 +844,15 @@ func (h *Handlers) PutSettings(c *gin.Context) {
 		CapacityCacheTTLSeconds:      policy.CapacityCacheTTLSeconds,
 	})
 	if err != nil {
+		if admissionPendingChanged {
+			h.admissionPendingCountMu.Unlock()
+		}
 		writeDomainErr(c, err)
 		return
+	}
+	if admissionPendingChanged {
+		h.applyAdmissionPendingCountChange(admissionPending)
+		h.admissionPendingCountMu.Unlock()
 	}
 	if req.UpstreamTimeout != nil && h.onUpstreamTimeoutChange != nil {
 		h.onUpstreamTimeoutChange(time.Duration(*req.UpstreamTimeout) * time.Second)

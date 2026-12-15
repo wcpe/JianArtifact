@@ -382,19 +382,25 @@ func (h *RawHandler) Put(c *gin.Context) {
 		reservationID, limit, err = h.reserveRawPublish(c, repo, artPath)
 	}
 	if err != nil {
+		h.abortRawPublish(c.Request.Context(), candidateRow, reservationID)
 		h.auditRejected(c, "asset.put", repo, artPath, publishRejectionDetail(err))
 		h.recordQuotaRejection(err)
 		writePublishErr(c, err)
 		return
 	}
 	if settle != nil {
-		defer func() { settle(false, 0) }()
+		defer func() {
+			if !domain.IsAssetCommitUnknown(err) {
+				settle(false, 0)
+			}
+		}()
 	}
 	body := io.Reader(c.Request.Body)
 	if candidateRow.OperationID != "" {
 		// 准入已把字节封存并裁定；发布链只消费已验证的封存字节。
 		candidateRC, _, err = h.admission.PromoteBytes(c.Request.Context(), candidateRow)
 		if err != nil {
+			h.abortRawPublish(c.Request.Context(), candidateRow, reservationID)
 			h.auditRejected(c, "asset.put", repo, artPath, publishRejectionDetail(err))
 			writeAdmissionPutErr(c, err)
 			return
@@ -422,21 +428,23 @@ func (h *RawHandler) Put(c *gin.Context) {
 		if reservationID != 0 {
 			reservation = h.publish.CommitReservation(reservationID)
 		}
+		if candidateRow.OperationID != "" {
+			ctx = h.admission.WithPublishCandidate(ctx, candidateRow)
+		}
 		asset, operationID, err = h.assets.PutWithReservedSecurityAudit(ctx, h.securityAudit, reservation, actor, repo, artPath, body, c.GetHeader("Content-Type"))
 	}
 	if err != nil {
-		if operationID != "" && errors.Is(err, domain.ErrSecurityAuditUnavailable) {
-			// 未决不是拒绝，也不表示可以重试写入。既有 Raw 错误封套不公开内部操作号。
+		if domain.IsAssetCommitUnknown(err) {
+			// 结果未决时保留候选和预留，交由原操作恢复，协议不公开内部操作号。
 			auth.WriteError(c, http.StatusServiceUnavailable, "security_audit_unavailable", "提交结果暂无法确认，请勿据此重试写入")
 			return
 		}
-		// 只有完成结果确定失败时才释放；未决预约留给启动恢复收口。
-		if reservationID != 0 {
-			if releaseErr := h.publish.Settle(reservationID, false); releaseErr != nil {
-				log.Printf("未提交发布的额度预留释放失败（reservation=%d）：%v", reservationID, releaseErr)
-			}
-		}
+		h.abortRawPublish(ctx, candidateRow, reservationID)
 		h.auditRejected(c, "asset.put", repo, artPath, publishRejectionDetail(err))
+		if errors.Is(err, domain.ErrAdmissionUnavailable) {
+			writeAdmissionPutErr(c, err)
+			return
+		}
 		if errors.Is(err, domain.ErrQuotaExceeded) {
 			h.recordQuotaRejection(err)
 			writePublishErr(c, err)
@@ -448,8 +456,8 @@ func (h *RawHandler) Put(c *gin.Context) {
 	if settle != nil {
 		settle(true, asset.Size)
 	}
-	if candidateRow.OperationID != "" {
-		// 提升已提交：同事务把候选标记为 published。
+	if h.securityAudit == nil && candidateRow.OperationID != "" {
+		// 未装配安全审计的兼容入口仍在发布后标记，审计入口已在完成事务中标记。
 		if _, markErr := h.admission.MarkPublished(c.Request.Context(), candidatePrincipal, candidateRow, asset.ID); markErr != nil {
 			log.Printf("准入候选提升后标记失败（operation=%s）：%v", candidateRow.OperationID, markErr)
 		}
@@ -475,6 +483,20 @@ func (h *RawHandler) Put(c *gin.Context) {
 			fact.Outcome, fact.ErrorCode = "failed", "internal_error"
 		}
 		h.securityAudit.RecordResponse(ctx, fact)
+	}
+}
+
+// abortRawPublish 仅在明确未提交时归还本次发布的预留和候选名额。
+func (h *RawHandler) abortRawPublish(ctx context.Context, row repository.AdmissionCandidateRow, reservationID int64) {
+	if reservationID != 0 {
+		if err := h.publish.Settle(reservationID, false); err != nil {
+			log.Printf("未提交发布的额度预留释放失败（reservation=%d）：%v", reservationID, err)
+		}
+	}
+	if row.OperationID != "" {
+		if err := h.admission.AbortIntake(ctx, row); err != nil {
+			log.Printf("未提交发布的准入候选释放失败（operation=%s）：%v", row.OperationID, err)
+		}
 	}
 }
 
@@ -861,6 +883,9 @@ func cleanArtifactPath(raw string) string {
 type admissionService interface {
 	IntakeCandidate(ctx context.Context, principal *auth.Principal, repositoryID int64, canonicalPath, contentType string, body io.Reader) (repository.AdmissionCandidateRow, error)
 	PromoteBytes(ctx context.Context, row repository.AdmissionCandidateRow) (io.ReadCloser, int64, error)
+	WithPublishCandidate(ctx context.Context, row repository.AdmissionCandidateRow) context.Context
+	AbortIntake(ctx context.Context, row repository.AdmissionCandidateRow) error
+	BindBatchPublishCompletion(ctx context.Context, principal *auth.Principal, row repository.AdmissionCandidateRow, mainPath string, planned []*repository.Asset) repository.MutationCompletionHook
 	MarkPublished(ctx context.Context, principal *auth.Principal, row repository.AdmissionCandidateRow, assetID int64) (domain.AdmissionStatus, error)
 }
 

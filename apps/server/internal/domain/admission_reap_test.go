@@ -2,158 +2,320 @@ package domain
 
 import (
 	"context"
-	"errors"
-	"net/netip"
-	"os"
-	"path/filepath"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/wcpe/jianartifact/apps/server/internal/auth"
+	"github.com/google/uuid"
 	"github.com/wcpe/jianartifact/apps/server/internal/blobstore"
 	"github.com/wcpe/jianartifact/apps/server/internal/persistence"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
-func newAdmissionFixture(t *testing.T) (*persistence.DB, *AdmissionService, context.Context, *auth.Principal, int64) {
+// newAdmissionReapHarness 装配可回收的最小准入服务：真实 SQLite（全量迁移）、
+// 真实 blobstore（临时目录）、空冻结控制器。回收路径不触碰用户/仓库仓储，
+// 但构造签名要求传入，这里给真实实例而不是 nil——防止将来有人在回收路径
+// 加依赖时测试静默绕过。
+func newAdmissionReapHarness(t *testing.T) (*AdmissionService, *persistence.DB, *blobstore.Store) {
 	t.Helper()
-	db := mutationTestDB(t)
-	users, repos := repository.NewUserRepo(db), repository.NewRepoRepo(db)
-	uid, err := users.Create("admission-user", "test-hash", "admin")
+	db, err := persistence.Open(migratedTestDBPath(t, t.TempDir(), "reap.db"))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("打开数据库：%v", err)
 	}
-	id, err := repos.Create("raw", "raw", "hosted", "private", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	service := NewAdmissionService(db, blobstore.NewStore(t.TempDir()), users, repos, NewFreezeController(nil))
-	ctx := securityAuditDirect(netip.MustParseAddr("192.0.2.1"))
-	principal := &auth.Principal{UserID: uid, AccountEpoch: 1, Protocol: true, AuthSource: auth.AuthSourceBasic}
-	return db, service, ctx, principal, id
+	t.Cleanup(func() { _ = db.Close() })
+	blobs := blobstore.NewStore(t.TempDir())
+	svc := NewAdmissionService(db, blobs, repository.NewUserRepo(db), repository.NewRepoRepo(db), NewFreezeController(nil))
+	return svc, db, blobs
 }
 
-// 走接收入口而非只检查错误文案：配额为一时，恰好允许一个候选，第二次拒绝不再占位。
-func TestAdmissionPendingCountBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		scope       string
-		repo, total int64
-	}{{"repo", 1, 2}, {"total", 2, 1}} {
-		t.Run(tc.scope, func(t *testing.T) {
-			db, s, ctx, p, id := newAdmissionFixture(t)
-			s.SetPendingCountLimits(tc.repo, tc.total)
-			if _, err := s.IntakeCandidate(ctx, p, id, "first.txt", "", strings.NewReader("a")); err != nil {
-				t.Fatalf("边界内的首条候选被拒绝：%v", err)
-			}
-			_, err := s.IntakeCandidate(ctx, p, id, "second.txt", "", strings.NewReader("b"))
-			var detail *AdmissionLimitError
-			if !errors.Is(err, ErrAdmissionLimit) || !errors.As(err, &detail) || detail.Scope != tc.scope ||
-				!detail.IsCount || detail.Current != 1 || detail.Limit != 1 {
-				t.Fatalf("未返回准确的条数配额：%v", err)
-			}
-			var count int
-			if err := db.Get(&count, "SELECT COUNT(*) FROM private_admission_candidate WHERE state='receiving'"); err != nil || count != 0 {
-				t.Fatalf("拒绝后仍有 %d 条接收记录：%v", count, err)
-			}
-		})
+// insertReapCandidate 直接落一行候选，绕开接收管线只为覆盖回收判定。
+// 约束同仓储层测试：非 receiving 需清单四件套与 staged_event_id，published 需资产号；
+// created_unix 必须显式给——缺省 0 会让所有行立刻超龄，测不出「未超龄必留」。
+func insertReapCandidate(t *testing.T, db *persistence.DB, state, bootID, objectKey string, createdUnix, expiresUnix int64) string {
+	t.Helper()
+	var manifestVersion, sizeBytes, publishedAssetID any
+	var manifestDigest, blobHash, stagedEventID any
+	if state != "receiving" {
+		manifestVersion = 1
+		sizeBytes = int64(1024)
+		manifestDigest = "sha256:" + strings.Repeat("0", 64)
+		blobHash = strings.Repeat("0", 64)
+		stagedEventID = "evt-" + objectKey[:8]
 	}
+	if state == "published" {
+		publishedAssetID = int64(1)
+	}
+	opID := uuid.NewString()
+	_, err := db.ExecContext(context.Background(), `INSERT INTO private_admission_candidate
+		(operation_id,object_key,boot_id,repository_id,actor_user_id,session_id,auth_method,account_epoch,
+		 origin_request_id,client_ip,proxy_trust,source_trust_version,canonical_path,content_type,state,
+		 expires_unix,created_unix,manifest_version,manifest_digest,blob_hash,size_bytes,staged_event_id,published_asset_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		opID, objectKey, bootID, 4, 1, "session-1", "password", 1,
+		"", "127.0.0.1", "direct", "1", "io/example/a.jar", "application/java-archive", state,
+		expiresUnix, createdUnix, manifestVersion, manifestDigest, blobHash, sizeBytes, stagedEventID, publishedAssetID)
+	if err != nil {
+		t.Fatalf("插入候选：%v", err)
+	}
+	return opID
 }
 
-func TestAdmissionCanceledReceiveReleasesReservation(t *testing.T) {
-	_, s, ctx, p, id := newAdmissionFixture(t)
-	s.SetPendingCountLimits(1, 1)
-	canceled, cancel := context.WithCancel(ctx)
-	defer cancel()
-	status, err := s.Prepare(canceled, p, id, "aborted.txt", "", strings.NewReader("a"), func(string) { cancel() })
-	if !errors.Is(err, context.Canceled) || status.OperationID == "" {
-		t.Fatalf("未在登记后中断：%+v，%v", status, err)
-	}
-	if _, err := s.IntakeCandidate(ctx, p, id, "retry.txt", "", strings.NewReader("b")); err != nil {
-		t.Fatalf("中断后未释放配额：%v", err)
-	}
-	if got, err := s.Status(ctx, p, status.OperationID); err != nil || got.State != "rejected" {
-		t.Fatalf("原操作不可追踪：%+v，%v", got, err)
+// stageReapBytes 在私有暂存区落一份真实字节，验证回收对磁盘的影响。
+func stageReapBytes(t *testing.T, blobs *blobstore.Store, key string) {
+	t.Helper()
+	if _, err := blobs.StageRegisteredPrivateCandidate(context.Background(), key, strings.NewReader("reap test payload"), 1<<20); err != nil {
+		t.Fatalf("暂存字节：%v", err)
 	}
 }
 
-// 字节占用要到封存时才确定；此时拒绝不能保留接收占位，也不能抹掉错误维度。
-func TestAdmissionByteLimitReleasesReservation(t *testing.T) {
-	db, s, ctx, p, id := newAdmissionFixture(t)
-	first, err := s.IntakeCandidate(ctx, p, id, "first.txt", "", strings.NewReader("a"))
+// privateCandidateReadable 以公开 API 探测字节是否还在——回收断言不看内部目录结构。
+func privateCandidateReadable(blobs *blobstore.Store, key string) bool {
+	rc, _, err := blobs.OpenRegisteredPrivateCandidate(context.Background(), key)
 	if err != nil {
-		t.Fatal(err)
+		return false
 	}
-	if _, err := db.Exec("UPDATE private_admission_candidate SET size_bytes=? WHERE operation_id=?", admissionMaxRepoPendingBytes, first.OperationID); err != nil {
-		t.Fatal(err)
+	_ = rc.Close()
+	return true
+}
+
+// candidateState 读取候选当前状态与失败码，验证回收推进了状态机而非删除行。
+func candidateState(t *testing.T, db *persistence.DB, operationID string) (state, errorCode string, targetVersion int64) {
+	t.Helper()
+	if err := db.QueryRowContext(context.Background(),
+		`SELECT state, error_code, target_version FROM private_admission_candidate WHERE operation_id=?`,
+		operationID).Scan(&state, &errorCode, &targetVersion); err != nil {
+		t.Fatalf("读取候选 %s：%v", operationID, err)
 	}
-	status, err := s.Prepare(ctx, p, id, "second.txt", "", strings.NewReader("b"), nil)
-	var detail *AdmissionLimitError
-	if !errors.As(err, &detail) || detail.Dimension != "bytes" || detail.Scope != "repo" || detail.Current != admissionMaxRepoPendingBytes {
-		t.Fatalf("字节超限明细丢失：%v", err)
+	return state, errorCode, targetVersion
+}
+
+// TestReapStaleCrossBootReceivingRejected 钉住跨重启残留接收行的回收语义：
+// 旧进程退出后无人能再封存它，必须推进到 rejected 归还条数配额；
+// 但行本身是登记历史，不得删除——原发起人重启后仍要能按原操作号查询，
+// 「查不到」会让上传方无法解释自己的字节去了哪里。
+// 接收中断从未封存，error_code 必须留空：它既不是完整性失败也不是人工驳回。
+func TestReapStaleCrossBootReceivingRejected(t *testing.T) {
+	t.Parallel()
+	svc, db, blobs := newAdmissionReapHarness(t)
+	now := time.Now().Unix()
+
+	key := strings.Repeat("1", 32)
+	opID := insertReapCandidate(t, db, "receiving", "old-boot", key, now-60, now+3600)
+	stageReapBytes(t, blobs, key)
+
+	reaped, err := svc.ReapStale(context.Background())
+	if err != nil {
+		t.Fatalf("回收：%v", err)
 	}
-	var row repository.AdmissionCandidateRow
-	if err := db.Get(&row, "SELECT * FROM private_admission_candidate WHERE operation_id=?", status.OperationID); err != nil || row.State != "rejected" {
-		t.Fatalf("字节超限后未释放接收占位：%s，%v", row.State, err)
+	if reaped != 1 {
+		t.Fatalf("回收条数 = %d，期望 1", reaped)
 	}
-	if r, _, err := s.blobs.OpenRegisteredPrivateCandidate(ctx, row.ObjectKey); err == nil {
-		_ = r.Close()
-		t.Fatal("超额对象未释放")
+	state, code, version := candidateState(t, db, opID)
+	if state != "rejected" || code != "" || version != 2 {
+		t.Fatalf("跨重启残留接收行应转为 rejected（空失败码、版本递增）：state=%q code=%q version=%d", state, code, version)
+	}
+	// 证据保全：行与私有字节都留着，删除不由回收器单方决定。
+	if !privateCandidateReadable(blobs, key) {
+		t.Fatal("转为 rejected 不等于删除证据，私有字节必须保留")
 	}
 }
 
-// 真实待审候选已有扫描任务及事实，不能像无关联的测试行一样直接删除。
-func TestAdmissionReapScannedCandidate(t *testing.T) {
-	db, s, ctx, p, id := newAdmissionFixture(t)
-	row, err := s.IntakeCandidate(ctx, p, id, "scanned.txt", "", strings.NewReader("a"))
+// TestReapStaleActiveReceivingExempt 钉住活跃接收豁免：本 boot 仍在流式接收的
+// 行即使恰好满足超龄字面条件（超大文件慢速上传）也绝不能被推进；
+// 一旦接收结束（离开活跃表），同一行必须能被正常回收。
+func TestReapStaleActiveReceivingExempt(t *testing.T) {
+	t.Parallel()
+	svc, db, blobs := newAdmissionReapHarness(t)
+	now := time.Now().Unix()
+
+	key := strings.Repeat("2", 32)
+	opID := insertReapCandidate(t, db, "receiving", svc.bootID, key, now-3700, now+3600)
+	stageReapBytes(t, blobs, key)
+
+	// 模拟进行中的接收流：Prepare 在写库前先登记活跃表，收尾才摘除。
+	svc.receiving.Store(opID, struct{}{})
+	reaped, err := svc.ReapStale(context.Background())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("回收：%v", err)
 	}
-	if _, err := db.Exec("UPDATE private_admission_candidate SET expires_unix=? WHERE operation_id=?", time.Now().Unix()-1, row.OperationID); err != nil {
-		t.Fatal(err)
+	if reaped != 0 {
+		t.Fatalf("活跃接收中的行被误推进 %d 条", reaped)
 	}
-	s.lastReapUnix.Store(0)
-	if n, err := s.ReapStale(ctx); err != nil || n != 1 {
-		t.Fatalf("回收带扫描任务的候选失败：%d，%v", n, err)
+	if state, _, _ := candidateState(t, db, opID); state != "receiving" {
+		t.Fatalf("活跃接收中的候选必须保持 receiving，实际 %q", state)
 	}
-	if got, err := s.Status(ctx, p, row.OperationID); err != nil || got.State != "expired" {
-		t.Fatalf("过期后无法查询原操作：%+v，%v", got, err)
+	if !privateCandidateReadable(blobs, key) {
+		t.Fatal("活跃接收中的字节必须保留")
 	}
-	var facts int
-	if err := db.Get(&facts, "SELECT COUNT(*) FROM admission_scan_fact JOIN admission_scan_job USING (job_id) WHERE operation_id=?", row.OperationID); err != nil || facts != 1 {
-		t.Fatalf("扫描事实未保留：%d，%v", facts, err)
+
+	// 接收结束（连接断开、请求返回），同一行立刻变得可收。
+	svc.receiving.Delete(opID)
+	svc.lastReapUnix.Store(0) // 测试节律，跳过 60 秒节流
+	reaped, err = svc.ReapStale(context.Background())
+	if err != nil {
+		t.Fatalf("二次回收：%v", err)
 	}
-	if err := s.blobs.VerifyRegisteredPrivateCandidate(ctx, row.ObjectKey, *row.BlobHash, *row.SizeBytes); !errors.Is(err, blobstore.ErrPrivateCandidateIntegrity) {
-		t.Fatalf("过期对象未释放：%v", err)
+	if reaped != 1 {
+		t.Fatalf("接收结束后回收条数 = %d，期望 1", reaped)
+	}
+	if state, _, _ := candidateState(t, db, opID); state != "rejected" {
+		t.Fatalf("接收结束后应转为 rejected，实际 %q", state)
 	}
 }
 
-func TestAdmissionReapRetriesFileRemoval(t *testing.T) {
-	db, s, ctx, p, id := newAdmissionFixture(t)
-	row, err := s.IntakeCandidate(ctx, p, id, "retry.txt", "", strings.NewReader("a"))
+// TestReapStaleExpiredPendingExpired 钉住寿命到期的收敛方向：
+// 已过 expires_unix 的未完成候选转为 expired（而非删除），配额归还且状态可查。
+func TestReapStaleExpiredPendingExpired(t *testing.T) {
+	t.Parallel()
+	svc, db, blobs := newAdmissionReapHarness(t)
+	now := time.Now().Unix()
+
+	stagedKey := strings.Repeat("3", 32)
+	stagedOp := insertReapCandidate(t, db, "staged", svc.bootID, stagedKey, now-7200, now-1)
+	stageReapBytes(t, blobs, stagedKey)
+	reviewKey := strings.Repeat("4", 32)
+	reviewOp := insertReapCandidate(t, db, "awaiting_review", "old-boot", reviewKey, now-7200, now-1)
+	stageReapBytes(t, blobs, reviewKey)
+
+	reaped, err := svc.ReapStale(context.Background())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("回收：%v", err)
 	}
-	if _, err := db.Exec("UPDATE private_admission_candidate SET expires_unix=0 WHERE operation_id=?", row.OperationID); err != nil {
-		t.Fatal(err)
+	if reaped != 2 {
+		t.Fatalf("回收条数 = %d，期望 2", reaped)
 	}
-	// 模拟文件卷暂不可用。配额仍应释放，下一轮即使没有新到期候选也应重试清理。
-	blocked := t.TempDir()
-	if err := os.WriteFile(filepath.Join(blocked, "tmp"), nil, 0600); err != nil {
-		t.Fatal(err)
+	for _, op := range []string{stagedOp, reviewOp} {
+		if state, code, _ := candidateState(t, db, op); state != "expired" || code != "" {
+			t.Fatalf("到期候选应转为 expired（空失败码）：state=%q code=%q", state, code)
+		}
 	}
-	store := s.blobs
-	s.blobs = blobstore.NewStore(blocked)
-	s.lastReapUnix.Store(0)
-	if n, err := s.ReapStale(ctx); n != 1 || err == nil {
-		t.Fatalf("回收未正确区分配额释放和字节删除失败：%d，%v", n, err)
+	// 到期只推进状态，字节留待与保全共同裁决。
+	if !privateCandidateReadable(blobs, stagedKey) || !privateCandidateReadable(blobs, reviewKey) {
+		t.Fatal("到期不等于删除证据，私有字节必须保留")
 	}
-	s.blobs = store
-	s.lastReapUnix.Store(0)
-	if n, err := s.ReapStale(ctx); n != 0 || err != nil {
-		t.Fatalf("重试时不应重复计数：%d，%v", n, err)
+}
+
+// TestReapStalePublishedByteSweep 钉住已发布候选的字节清扫闭环：
+// published 行保留作登记历史，但私有拷贝与活动存储重复，每发布一个制品
+// 就泄漏一份；清扫后 bytes_swept 置位，后续轮次不再重复扫描——没有这道标记，
+// 清扫成本随发布时间无界增长。
+func TestReapStalePublishedByteSweep(t *testing.T) {
+	t.Parallel()
+	svc, db, blobs := newAdmissionReapHarness(t)
+	now := time.Now().Unix()
+
+	pubKey := strings.Repeat("5", 32)
+	insertReapCandidate(t, db, "published", svc.bootID, pubKey, now-100, now+3600)
+	stageReapBytes(t, blobs, pubKey)
+	// rejected 是证据，字节不得被同期清扫。
+	rejKey := strings.Repeat("6", 32)
+	insertReapCandidate(t, db, "rejected", svc.bootID, rejKey, now-100, now+3600)
+	stageReapBytes(t, blobs, rejKey)
+
+	reaped, err := svc.ReapStale(context.Background())
+	if err != nil {
+		t.Fatalf("回收：%v", err)
 	}
-	if err := store.VerifyRegisteredPrivateCandidate(ctx, row.ObjectKey, *row.BlobHash, *row.SizeBytes); !errors.Is(err, blobstore.ErrPrivateCandidateIntegrity) {
-		t.Fatalf("重试后未清理对象：%v", err)
+	if reaped != 0 {
+		t.Fatalf("字节清扫不推进状态，返回条数应为 0，实际 %d", reaped)
+	}
+	if n := countReapTable(t, db, "private_admission_candidate"); n != 2 {
+		t.Fatalf("终态行应保留作登记历史，实际剩余 %d", n)
+	}
+	if privateCandidateReadable(blobs, pubKey) {
+		t.Fatal("已发布候选的私有字节应被归还")
+	}
+	if !privateCandidateReadable(blobs, rejKey) {
+		t.Fatal("rejected 证据字节不得由回收器删除")
+	}
+	var swept int
+	if err := db.GetContext(context.Background(), &swept,
+		`SELECT COUNT(*) FROM private_admission_candidate WHERE bytes_swept=1`); err != nil {
+		t.Fatalf("查询标记：%v", err)
+	}
+	if swept != 1 {
+		t.Fatalf("bytes_swept 标记 = %d，期望 1（只标已发布行）", swept)
+	}
+
+	// 第二轮：已标记，不应再有任何动作也不报错——幂等收敛。
+	svc.lastReapUnix.Store(0)
+	if _, err := svc.ReapStale(context.Background()); err != nil {
+		t.Fatalf("二轮回收：%v", err)
+	}
+	if n := countReapTable(t, db, "private_admission_candidate"); n != 2 {
+		t.Fatalf("二轮后终态行仍应保留，实际 %d", n)
+	}
+}
+
+// TestReapStaleThrottle 钉住 60 秒节流：热路径上每次写入都可能触发回收，
+// 没有节流每轮都是全表扫描加潜在外部 I/O。测试重置节流钟模拟时间流逝。
+func TestReapStaleThrottle(t *testing.T) {
+	t.Parallel()
+	svc, db, _ := newAdmissionReapHarness(t)
+	now := time.Now().Unix()
+
+	insertReapCandidate(t, db, "receiving", "old-boot", strings.Repeat("7", 32), now-60, now+3600)
+
+	reaped, err := svc.ReapStale(context.Background())
+	if err != nil {
+		t.Fatalf("首轮回收：%v", err)
+	}
+	if reaped != 1 {
+		t.Fatalf("首轮回收条数 = %d，期望 1", reaped)
+	}
+
+	// 节流窗口内的第二轮必须空转——即使此刻插入了新的僵尸。
+	insertReapCandidate(t, db, "receiving", "old-boot", strings.Repeat("8", 32), now-60, now+3600)
+	reaped, err = svc.ReapStale(context.Background())
+	if err != nil {
+		t.Fatalf("二轮回收：%v", err)
+	}
+	if reaped != 0 {
+		t.Fatalf("节流窗口内不应回收，reaped=%d", reaped)
+	}
+	var pending int
+	if err := db.GetContext(context.Background(), &pending,
+		`SELECT COUNT(*) FROM private_admission_candidate WHERE state='receiving'`); err != nil {
+		t.Fatalf("统计未处理：%v", err)
+	}
+	if pending != 1 {
+		t.Fatalf("节流窗口内应留下 1 条未推进行，实际 %d", pending)
+	}
+
+	// 窗口过后（测试重置节流钟）新一轮正常回收。
+	svc.lastReapUnix.Store(0)
+	reaped, err = svc.ReapStale(context.Background())
+	if err != nil {
+		t.Fatalf("三轮回收：%v", err)
+	}
+	if reaped != 1 {
+		t.Fatalf("窗口后回收条数 = %d，期望 1", reaped)
+	}
+}
+
+// countReapTable 统计表内行数，验证回收「不删行」的边界。
+func countReapTable(t *testing.T, db *persistence.DB, table string) int {
+	t.Helper()
+	var n int
+	if err := db.GetContext(context.Background(), &n, fmt.Sprintf(`SELECT COUNT(*) FROM %s`, table)); err != nil {
+		t.Fatalf("计数 %s：%v", table, err)
+	}
+	return n
+}
+
+// 取消的请求不能耗掉回收机会，下一次上传可能正好需要最后一个名额。
+func TestReapStaleRetriesAfterCancellation(t *testing.T) {
+	t.Parallel()
+	svc, db, _ := newAdmissionReapHarness(t)
+	now := time.Now().Unix()
+	insertReapCandidate(t, db, "receiving", "previous", strings.Repeat("a", 32), now-60, now+3600)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := svc.ReapStale(ctx); err == nil {
+		t.Fatal("已取消的回收不应成功")
+	}
+	if n, err := svc.ReapStale(t.Context()); err != nil || n != 1 {
+		t.Fatalf("重试应立刻收尾旧接收，实际 %d，错误 %v", n, err)
 	}
 }

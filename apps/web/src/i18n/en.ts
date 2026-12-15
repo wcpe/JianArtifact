@@ -141,11 +141,10 @@ export const en = {
       "The domain allowlist and Origin Token are node-local configuration and are not moved to other nodes by a consistency backup package.",
     effectsLockout:
       "Before changing the allowlist, confirm that the new domain already resolves: requests from outside the list return 404 directly, including your own access.",
-    // Runtime policy section (13 settings). Effect timing must be stated honestly —
-    // claiming "takes effect immediately" makes operators verify right away and
-    // conclude that the configuration did not apply.
+    // 运行期策略分区逐项标明生效时机，区分作业调度、清理与请求。
     runtimePolicyTitle: "Runtime policy",
-    runtimePolicyHint: "Job intervals, retention rules and thresholds (node-local)",
+    runtimePolicyHint:
+      "Job intervals, retention rules, thresholds and publication admission quotas (node-local)",
     runtimePolicySaveOne: 'Save "{{label}}"',
     runtimePolicySaveOneShort: "Save",
     runtimePolicyNoChange: "Matches the currently applied value, nothing to save",
@@ -163,6 +162,7 @@ export const en = {
     unitMinutes: "minutes",
     unitHours: "hours",
     unitDays: "days",
+    unitCount: "entries",
     unitBytes: "bytes",
     unitMegabytes: "MB",
     unitGigabytes: "GB",
@@ -195,12 +195,14 @@ export const en = {
     runtimePolicyGroupJobIntervals: "Job intervals",
     runtimePolicyGroupRetention: "Retention rules",
     runtimePolicyGroupThresholds: "Capacity & thresholds",
+    runtimePolicyGroupAdmissionQuota: "Publication admission quotas",
     runtimePolicyGroupUpstream: "Upstream & search",
     runtimePolicyTimingJobIntervals:
       "Effective from the next scheduled run (a run in progress is not interrupted)",
     runtimePolicyTimingNextJobRun: "Takes effect on the next job run",
     runtimePolicyTimingNextCleanup: "Takes effect on the next cleanup",
     runtimePolicyTimingNextRequest: "Takes effect on the next request",
+    runtimePolicyTimingNextPublish: "Applies to the next upload for publication",
     runtimePolicyPositiveRequired:
       "{{label}} must be greater than 0 (this setting has no off state)",
     runtimePolicyNonNegative: "{{label}} cannot be negative (0 disables it or removes the limit)",
@@ -244,6 +246,12 @@ export const en = {
     runtimePolicyCapacityCacheTtlSecondsLabel: "Capacity cache TTL (seconds)",
     runtimePolicyCapacityCacheTtlSecondsHelp:
       "Cache lifetime for the dashboard capacity aggregation; 0 disables the cache (aggregated on every request at the cost of an extra full scan).",
+    runtimePolicyAdmissionRepoPendingCountLabel: "Pending upload limit per repository",
+    runtimePolicyAdmissionRepoPendingCountHelp:
+      "Each repository allows 4,096 entries by default. Uploads in progress, staged files, and files awaiting review all count toward the limit. Published files do not count. At the limit, the repository rejects new uploads for publication (HTTP 413, admission quota exceeded). Changes apply to the next upload. The temporary storage limit in bytes still applies.",
+    runtimePolicyAdmissionTotalPendingCountLabel: "Instance-wide pending upload limit",
+    runtimePolicyAdmissionTotalPendingCountHelp:
+      "The default is 32,768 entries across all repositories. Uploads in progress, staged files, and files awaiting review all count toward the limit. Published files do not count. At the limit, all repositories reject new uploads for publication (HTTP 413, admission quota exceeded). Changes apply to the next upload. The temporary storage limit in bytes still applies.",
   },
   // Maintenance & cleanup. Wording keeps "recoverable"
   // and "irreversible" clearly apart — confusing the two is the main risk here.

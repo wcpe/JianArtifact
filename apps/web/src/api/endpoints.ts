@@ -1337,7 +1337,7 @@ export interface SettingsConfig {
   /** 404 负缓存 TTL（秒）：0 = 关闭负缓存（每次请求都真实回源）。 */
   negativeCacheTTL: number;
 
-  // —— 运行期策略 13 项 ——
+  // —— 运行期策略与发布准入配额 ——
   // 分组与设置页「运行期策略」分区一致；接口返回的是**实际会生效的值**，
   // 因此 10 项的 0（作业禁用 / 不自动清理 / 不限制 / 禁用缓存）必须原样保留，
   // 归一化时一律只能用 `??` 判 undefined，不能写成 `|| 86400`。
@@ -1376,6 +1376,10 @@ export interface SettingsConfig {
   searchTimeoutSeconds: number;
   /** 仪表盘容量缓存 TTL（秒）：0 = 禁用缓存（每次实时聚合）；下一次请求生效。 */
   capacityCacheTtlSeconds: number;
+  /** 单仓库未完成私有候选条数上限（节点本地，默认 4096，范围 1–1,000,000），保存后下次发布上传生效。 */
+  admissionRepoPendingCount: number;
+  /** 全实例未完成私有候选条数上限（节点本地，默认 32768，范围 1–1,000,000），保存后下次发布上传生效。 */
+  admissionTotalPendingCount: number;
 }
 
 /**
@@ -1412,8 +1416,7 @@ function normalizeSettings(raw: SettingsConfig): SettingsConfig {
     // 「关闭」，只能用 ?? 判 undefined，不能写成 `|| 60` —— 那会把关闭态打回默认。
     groupMemberTimeout: raw.groupMemberTimeout ?? 3,
     negativeCacheTTL: raw.negativeCacheTTL ?? 60,
-    // 运行期策略 13 项：缺省值与后端 settings_handlers.go 的同名常量一致
-    // （defaultBlobGCIntervalSecs 等），避免旧后端 / 未播种实例让界面显示假象。
+    // 运行期策略与发布准入配额的缺省值与后端保持一致，兼容旧后端及未播种实例。
     //
     // 全部只能 `??`：其中 10 项的 0 是合法且有意义的取值（作业禁用 / 不自动清理 /
     // 不限制 / 禁用缓存）。写成 `|| 86400` 会把「已禁用」显示成「每天一次」，
@@ -1433,10 +1436,13 @@ function normalizeSettings(raw: SettingsConfig): SettingsConfig {
     autoBlockBaseSeconds: raw.autoBlockBaseSeconds ?? 40,
     searchTimeoutSeconds: raw.searchTimeoutSeconds ?? 10,
     capacityCacheTtlSeconds: raw.capacityCacheTtlSeconds ?? 30,
+    // 发布准入配额只在缺值时回填。显式返回的 0 应原样保留，交给表单校验。
+    admissionRepoPendingCount: raw.admissionRepoPendingCount ?? 4096,
+    admissionTotalPendingCount: raw.admissionTotalPendingCount ?? 32768,
   };
 }
 
-/** 读取实例级基础配置（匿名开关 / 对外 URL / 回源超时 / 域名单 / 回源 Token / 备份三项 / 运行期策略 13 项，仅 admin）。 */
+/** 读取实例级基础配置（含备份、运行期策略和发布准入配额，仅 admin）。 */
 export function getSettings(): Promise<SettingsConfig> {
   return request<SettingsConfig>("/settings").then(normalizeSettings);
 }

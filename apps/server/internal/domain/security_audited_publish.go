@@ -23,11 +23,29 @@ type securityAuditedPublish struct {
 	proof *auth.CredentialProof
 	// principal 是入口鉴权时的主体快照；非空时在完成事务内复核
 	// 实时 ACL 与机器凭据作用域仍允许本次公开（排队有权不代表公开有权）。
-	principal *auth.Principal
-	users     *repository.UserRepo
-	repoSvc   *RepositoryService
-	repo      *repository.Repository
-	failed    bool
+	principal        *auth.Principal
+	users            *repository.UserRepo
+	repoSvc          *RepositoryService
+	repo             *repository.Repository
+	failed           bool
+	publishedAssetID int64
+}
+
+type admissionPublishKey struct{}
+
+type admissionPublish struct {
+	service *AdmissionService
+	row     repository.AdmissionCandidateRow
+}
+
+// WithPublishCandidate 将本次原生单件上传的封存记录带入发布完成事务。
+func (s *AdmissionService) WithPublishCandidate(ctx context.Context, row repository.AdmissionCandidateRow) context.Context {
+	return context.WithValue(ctx, admissionPublishKey{}, admissionPublish{service: s, row: row})
+}
+
+// IsAssetCommitUnknown 用于协议层区分已确认失败与仍须保留恢复材料的提交。
+func IsAssetCommitUnknown(err error) bool {
+	return errors.Is(err, errAssetCommitUnknown)
 }
 
 func (a *securityAuditedPublish) mapWriteError(err error) error {
@@ -81,8 +99,22 @@ func (s *AssetService) PutWithReservedSecurityAudit(ctx context.Context, audit *
 	if err != nil {
 		return nil, operationID, s.cleanupFailedWrite(asset.BlobHash, err)
 	}
+	asset.ID = audited.publishedAssetID
 	s.negCache.remove(repo.ID, path)
 	return asset, operationID, nil
+}
+
+// completeTx 只接受本次接收、仍未过期且与完成事务实际写入内容一致的候选。
+func (p admissionPublish) completeTx(tx *sqlx.Tx, a *securityAuditedPublish, assets []repository.Asset) error {
+	if len(assets) != 1 {
+		return ErrAdmissionUnavailable
+	}
+	id, err := completeAdmissionPublishTx(a.ctx, p.service, tx, a.principal, a.repo, a.actor, p.row, assets, assets[0].Path)
+	if err != nil {
+		return err
+	}
+	a.publishedAssetID = id
+	return nil
 }
 
 // recheckPublishPermission 在完成事务内按实时 ACL 与机器凭据作用域复核公开权限：
@@ -154,6 +186,11 @@ func (a *securityAuditedPublish) bind(operationID string, items []repository.Ass
 		if existing != nil {
 			if err := existing(tx); err != nil {
 				return err
+			}
+		}
+		if candidate, ok := a.ctx.Value(admissionPublishKey{}).(admissionPublish); ok {
+			if err := candidate.completeTx(tx, a, assets); err != nil {
+				return errors.Join(ErrAdmissionUnavailable, err)
 			}
 		}
 		if err := commit(tx); err != nil {

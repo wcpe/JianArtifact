@@ -1,7 +1,7 @@
 // 设置页只保留可在管理端保存的服务配置。
 // 布局（v0.8.x）：顶部概览带（当前生效值 + 已保存/未保存 + 保存）→ 双栏分区卡
 // （左「服务设置」，右「安全防护」+「允许访问的域名」）→ 全宽的「运行期策略」分区
-// （13 项全部铺开、逐项独立保存）→ 窄屏自动回落单栏。
+// （13 项运行期策略和 2 项发布准入配额共 15 项，全部铺开、逐项独立保存）→ 窄屏自动回落单栏。
 import {
   IconClock,
   IconCopy,
@@ -67,15 +67,15 @@ const MAX_SECS = 3600;
 // maxBackupAutoIntervalSecs（作业间隔 30 天）、maxConfigHours / maxConfigDays（一年）、
 // maxTrashMaxBytes（1 TiB）、maxConfigSecs（秒级请求预算 3600）。
 //
-// 为什么不像后端那样分成 4 个量纲各定一个常量就够了：前端的区间只用来在保存前
-// 拦「明显笔误」，真正的夹取与留痕在后端做（环境变量入口与设置页入口必须同口径，
-// 界面自己再夹一套就成了第二份真源）。所以这里的上界照抄后端，不另立标准。
+// 前端按后端区间检查明显笔误，最终值以后端保存结果为准。
 const MAX_JOB_INTERVAL_SECS = 30 * 24 * 3600;
 const MAX_CONFIG_HOURS = 8760;
 const MAX_CONFIG_DAYS = 365;
 // 1 TiB。必须写成幂运算而不是 `1 << 40`：JS 位运算按 32 位有符号整数执行，
 // `1 << 40` 实际得到 256，上界会静默变成一个荒谬的小值。
 const MAX_TRASH_BYTES = 1024 ** 4;
+// 发布准入条数上限与后端 admission 配额常量一致；正整数，0 无关闭语义。
+const MAX_ADMISSION_PENDING_COUNT = 1_000_000;
 
 /** 设置页里所有走「绿/红描边 + 状态行」的数值字段键。 */
 type EditableNumberKey =
@@ -103,7 +103,7 @@ const SETTING_KEY_BY_FIELD: Record<EditableFieldKey, string> = {
   originTokenHeader: "origin_token_header",
   originTokenValue: "origin_token_value",
   allowedHosts: "allowed_hosts",
-  // 13 项运行期策略的键名由各自的声明提供（见 RuntimePolicyField.settingKey）。
+  // 运行期策略与配额字段的键名由各自的声明提供（见 RuntimePolicyField.settingKey）。
   blobGcInterval: "blob_gc_interval",
   storageCleanupInterval: "storage_cleanup_interval",
   backupOrphanCleanupInterval: "backup_orphan_cleanup_interval",
@@ -117,6 +117,8 @@ const SETTING_KEY_BY_FIELD: Record<EditableFieldKey, string> = {
   autoBlockBaseSeconds: "auto_block_base_seconds",
   searchTimeoutSeconds: "search_timeout_seconds",
   capacityCacheTtlSeconds: "capacity_cache_ttl_seconds",
+  admissionRepoPendingCount: "admission_repo_pending_count",
+  admissionTotalPendingCount: "admission_total_pending_count",
 };
 
 /** 设置页里所有会被校验与标注状态的字段（数值 + 文本 + 开关）。 */
@@ -136,17 +138,21 @@ type RuntimePolicyKey =
   | "trashMaxBytes"
   | "autoBlockBaseSeconds"
   | "searchTimeoutSeconds"
-  | "capacityCacheTtlSeconds";
+  | "capacityCacheTtlSeconds"
+  | "admissionRepoPendingCount"
+  | "admissionTotalPendingCount";
 
 /**
  * 生效时机（规格 §2.2）。**必须逐项如实标注**。
  *
- * 这是本批最容易做错的地方：13 项里没有一项真正「保存即影响当前状态」——
- * 作业间隔要等调度器下一轮、保留策略要等作业下一轮现读、请求预算要等下一次请求。
+ * 这是本批最容易做错的地方：没有一项真正「保存即影响当前状态」——
+ * 作业间隔要等调度器下一轮、保留策略要等作业下一轮现读、准入配额要等下一次发布上传、
+ * 请求预算要等下一次请求。
  * 一律写「立即生效」会让运维改完立刻去验证，然后得出「配置没生效」的错误结论；
  * 写错比不写更糟。
  */
-type RuntimePolicyTiming = "jobInterval" | "nextJobRun" | "nextCleanup" | "nextRequest";
+type RuntimePolicyTiming =
+  "jobInterval" | "nextJobRun" | "nextCleanup" | "nextRequest" | "nextPublish";
 
 /**
  * 数值量纲：决定界面用哪种单位控件输入。
@@ -154,8 +160,9 @@ type RuntimePolicyTiming = "jobInterval" | "nextJobRun" | "nextCleanup" | "nextR
  * - seconds：以秒为提交单位，界面可切到分钟/小时/天（避免面对 86400 这种数字）
  * - hours / days：单位固定，只显示后缀（这些项换单位没有意义，1.5 天不如 36 小时直观）
  * - bytes：以字节为提交单位，界面可切到 MB/GB/TB
+ * - count：条数，固定后缀「条」，不提供单位切换
  */
-type RuntimePolicyDimension = "seconds" | "hours" | "days" | "bytes";
+type RuntimePolicyDimension = "seconds" | "hours" | "days" | "bytes" | "count";
 
 /** 单项运行期策略的声明式描述。 */
 interface RuntimePolicyField {
@@ -181,10 +188,10 @@ interface RuntimePolicyGroup {
 }
 
 /**
- * 四组：作业间隔 / 保留策略 / 容量与阈值 / 回源与搜索。
+ * 五组：作业间隔 / 保留策略 / 容量与阈值 / 发布准入配额 / 回源与搜索。
  *
- * 为什么用声明式数组而不是逐项手写 13 段 JSX：13 项除「键 / 区间 / 生效时机」外完全同构，
- * 手写会让「某一项漏写 0 的语义」这类缺陷藏在 13 份雷同代码里；集中声明后，
+ * 为什么用声明式数组而不是逐项手写 JSX：这些项除「键 / 区间 / 生效时机」外完全同构，
+ * 手写会让「某一项漏写 0 的语义」这类缺陷藏在雷同代码里；集中声明后，
  * 区间与生效时机都是必填字段，漏一项的后果是编译期就少一个元素、界面直接显示不出来。
  */
 const RUNTIME_POLICY_GROUPS: RuntimePolicyGroup[] = [
@@ -238,7 +245,7 @@ const RUNTIME_POLICY_GROUPS: RuntimePolicyGroup[] = [
     id: "retention",
     titleKey: "settings.runtimePolicyGroupRetention",
     fields: [
-      // 宽限期是唯一**不允许 0** 的一项：零宽限会让「刚拷进 backups/、还没在界面导入」
+      // 宽限期不允许 0：零宽限会让「刚拷进 backups/、还没在界面导入」
       // 的包在下一轮就被判为孤儿删掉，而这正是宽限期存在的唯一目的。
       {
         key: "backupOrphanGraceHours",
@@ -300,6 +307,28 @@ const RUNTIME_POLICY_GROUPS: RuntimePolicyGroup[] = [
     ],
   },
   {
+    id: "admissionQuota",
+    titleKey: "settings.runtimePolicyGroupAdmissionQuota",
+    fields: [
+      {
+        key: "admissionRepoPendingCount",
+        min: 1,
+        max: MAX_ADMISSION_PENDING_COUNT,
+        timing: "nextPublish",
+        dimension: "count",
+        settingKey: SETTING_KEY_BY_FIELD.admissionRepoPendingCount,
+      },
+      {
+        key: "admissionTotalPendingCount",
+        min: 1,
+        max: MAX_ADMISSION_PENDING_COUNT,
+        timing: "nextPublish",
+        dimension: "count",
+        settingKey: SETTING_KEY_BY_FIELD.admissionTotalPendingCount,
+      },
+    ],
+  },
+  {
     id: "upstream",
     titleKey: "settings.runtimePolicyGroupUpstream",
     fields: [
@@ -325,7 +354,7 @@ const RUNTIME_POLICY_GROUPS: RuntimePolicyGroup[] = [
   },
 ];
 
-/** 展平后的 13 项：校验、脏值签名与提交体都按这一份固定顺序遍历。 */
+/** 展平后的全部运行期策略与配额项：校验、脏值签名与提交体都按这一份固定顺序遍历。 */
 const RUNTIME_POLICY_FIELDS: RuntimePolicyField[] = RUNTIME_POLICY_GROUPS.flatMap(
   (group) => group.fields,
 );
@@ -346,8 +375,7 @@ interface UnitDraft {
 /**
  * 推断某字段初次渲染时应显示的单位与数值。
  *
- * 时长按「能整除的最大单位」拆（86400 秒 → 1 天）；小时/天量纲本就是原值；
- * 字节按 MB/GB/TB 拆（2 GiB → 2 GB）。
+ * 秒和字节换算成便于阅读的单位，小时、天和条数直接使用原值。
  */
 function inferUnitDraft(field: RuntimePolicyField, base: number): UnitDraft {
   if (field.dimension === "bytes") {
@@ -390,6 +418,7 @@ const UNIT_LABEL_KEYS: Record<string, string> = {
   minutes: "settings.unitMinutes",
   hours: "settings.unitHours",
   days: "settings.unitDays",
+  count: "settings.unitCount",
 };
 
 /** 把单位标识翻成当前语言的单位名。 */
@@ -399,16 +428,11 @@ function unitLabel(t: (key: string) => string, unit: string): string {
 }
 
 /** 固定单位字段的后缀文案；可切换单位的项由下拉承载，不再重复显示后缀。 */
-function unitSuffix(
-  t: (key: string) => string,
-  field: RuntimePolicyField,
-  draft: UnitDraft,
-): string | undefined {
-  if (field.dimension === "hours") return unitLabel(t, "hours");
-  if (field.dimension === "days") return unitLabel(t, "days");
-  // 秒/字节量纲：单位已在右侧下拉里显示，输入框内不再叠一个后缀。
-  void draft;
-  return undefined;
+function unitSuffix(t: (key: string) => string, field: RuntimePolicyField): string | undefined {
+  if (field.dimension === "seconds" || field.dimension === "bytes") return undefined;
+  const label = unitLabel(t, field.dimension);
+  // 英文单位和数字之间需要空格，中文量词紧跟数字。
+  return /^[a-z]/i.test(label) ? ` ${label}` : label;
 }
 
 /** 把秒数写成人类可读形式（用于「将提交 N 秒」这类说明）。 */
@@ -431,9 +455,7 @@ function formatHistoryValue(
   if (!Number.isFinite(n)) return raw;
   if (field.dimension === "bytes") return formatBytes(n);
   if (field.dimension === "seconds") return humanizeSeconds(t, n);
-  if (field.dimension === "hours") return `${n} ${unitLabel(t, "hours")}`;
-  if (field.dimension === "days") return `${n} ${unitLabel(t, "days")}`;
-  return raw;
+  return `${n} ${unitLabel(t, field.dimension)}`;
 }
 
 /**
@@ -449,8 +471,8 @@ function formatHistoryValue(
 /**
  * 数值字段的校验辅助：把「描边类名 + 是否显示错误 + 底部状态行」收成一处。
  *
- * 为什么做成共享的：设置页有 16 个数值输入（13 项运行期策略 + 回源超时 +
- * 成员确认预算 + 负缓存 TTL）。三套各自手写，迟早出现「有的字段红框但不报原因」
+ * 为什么做成共享的：设置页有多个数值输入（运行期策略、发布准入配额与回源调优）。
+ * 三套各自手写，迟早出现「有的字段红框但不报原因」
  * 这类不一致；集中一处后，新增字段只填区间即可获得同样的反馈。
  *
  * 状态口径（三态，缺一不可）：
@@ -737,20 +759,21 @@ function SettingHistoryBody({
 /**
  * 生效时机的展示口径：文案键 + 徽章色。
  *
- * 用不同色区分而不是全用同一色：这四类的验证方式完全不同（看调度器状态 / 等下一轮作业 /
- * 等下一次清理 / 直接发一个请求），颜色是唯一能在不改布局的前提下做出区分的信号。
+ * 用不同色区分而不是全用同一色：各类的验证方式不同（看调度器状态 / 等下一轮作业 /
+ * 等下一次清理 / 等下一次发布上传 / 直接发一个请求），颜色是唯一能在不改布局的前提下做出区分的信号。
  */
 const RUNTIME_POLICY_TIMING: Record<RuntimePolicyTiming, { textKey: string; tone: OpsTone }> = {
   jobInterval: { textKey: "settings.runtimePolicyTimingJobIntervals", tone: "blue" },
   nextJobRun: { textKey: "settings.runtimePolicyTimingNextJobRun", tone: "indigo" },
   nextCleanup: { textKey: "settings.runtimePolicyTimingNextCleanup", tone: "cyan" },
   nextRequest: { textKey: "settings.runtimePolicyTimingNextRequest", tone: "teal" },
+  nextPublish: { textKey: "settings.runtimePolicyTimingNextPublish", tone: "grape" },
 };
 
 /**
  * 单项的标签 / 帮助文案键：由字段名推导（runtimePolicyBlobGcIntervalLabel / ...Help）。
  *
- * 13 × 2 个键手写两遍，正是「中英不同步」与「某一项文案接错字段」的典型产生方式；
+ * 每项的标签与帮助键若手写两遍，正是「中英不同步」与「某一项文案接错字段」的典型产生方式；
  * 推导后键名与字段名的对应关系只有一处。
  */
 function runtimePolicyTextKeys(key: RuntimePolicyKey): { label: string; help: string } {
@@ -791,7 +814,7 @@ function normalizeForm(initial: SettingsConfig): SettingsConfig {
     // 是「关闭」的合法取值，必须用 ?? 而不是 ||，否则关闭态会被打回 60。
     groupMemberTimeout: initial.groupMemberTimeout ?? 3,
     negativeCacheTTL: initial.negativeCacheTTL ?? 60,
-    // 13 项运行期策略（本页「运行期策略」分区可编辑）。缺省值与后端
+    // 运行期策略与发布准入配额（本页「运行期策略」分区可编辑）。缺省值与后端
     // settings_handlers.go 的同名常量一致，兜「旧后端 / 未播种」两种情形。
     //
     // 同样只能用 ??：其中 10 项的 0 是合法取值（禁用作业 / 不自动清理 /
@@ -811,6 +834,10 @@ function normalizeForm(initial: SettingsConfig): SettingsConfig {
     autoBlockBaseSeconds: initial.autoBlockBaseSeconds ?? 40,
     searchTimeoutSeconds: initial.searchTimeoutSeconds ?? 10,
     capacityCacheTtlSeconds: initial.capacityCacheTtlSeconds ?? 30,
+    // 发布准入配额用 ?? 回填默认值：旧后端未返回该字段时仍显示 4096/32768，
+    // 不能让输入框变成 undefined。
+    admissionRepoPendingCount: initial.admissionRepoPendingCount ?? 4096,
+    admissionTotalPendingCount: initial.admissionTotalPendingCount ?? 32768,
   };
 }
 
@@ -852,7 +879,7 @@ function formSignature(form: SettingsConfig): string {
     form.originTokenValue,
     form.groupMemberTimeout,
     form.negativeCacheTTL,
-    // 13 项运行期策略逐项计入：漏掉它们会让「改了运行期策略但状态仍显示已保存」，
+    // 运行期策略与发布准入配额逐项计入：漏掉它们会让「改了设置但状态仍显示已保存」，
     // 甚至因签名相同被判为未改动。顺序固定（与声明顺序一致），故按列表展开即可。
     ...RUNTIME_POLICY_FIELDS.map((field) => form[field.key]),
   ]);
@@ -1757,7 +1784,7 @@ function ServiceSettingsForm({ initial }: { initial: SettingsConfig }) {
         </Stack>
       </SimpleGrid>
 
-      {/* 运行期策略：13 项全部铺开，每项独立保存。
+      {/* 运行期策略与发布准入配额全部铺开，每项独立保存。
           不再做成可折叠分区——折叠让「改哪一项」变成先找再展开的两步操作，
           而这里的字段本就是运维最常反复调整的对象。
 
@@ -1792,6 +1819,8 @@ function ServiceSettingsForm({ initial }: { initial: SettingsConfig }) {
                   // 只在「这一项被改过」时才允许单独保存，避免把未改动的项也提交一遍。
                   const fieldDirty = form[field.key] !== savedValues[field.key];
                   const fieldSaving = savingField === field.key;
+                  // 按钮与回车共用同一保存条件，避免清空输入后按回车提交旧值。
+                  const canSaveField = fieldDirty && fieldError === null && savingField === null;
                   // 校验文案只在用户完成输入后（失焦/回车）才显示，不在打字途中弹。
                   const showError = touchedFields[field.key] && fieldError !== null;
                   const isDuration = field.dimension === "seconds";
@@ -1822,14 +1851,14 @@ function ServiceSettingsForm({ initial }: { initial: SettingsConfig }) {
                           clampBehavior="none"
                           // 这里显示的是「所选单位下的数值」，提交前统一换算回基础单位。
                           value={draft.value === null ? "" : draft.value}
-                          // 固定单位（小时/天）只显示后缀，不给切换控件。
-                          suffix={unitSuffix(t, field, draft)}
+                          // 固定单位（小时/天/条）只显示后缀，不给切换控件。
+                          suffix={unitSuffix(t, field)}
                           disabled={fieldSaving}
                           // 错误文案只由底部状态行渲染；这里传 true 仅为无障碍标记
                           // （aria-invalid），不重复显示同一句话。
                           error={showError ? true : undefined}
                           // 绿 / 红描边走 CSS 类而不是内联 styles：
-                          // styles 每次渲染新建对象（13 字段 × 每次输入），实测拖慢约 30%
+                          // styles 每次渲染新建对象（每个字段 × 每次输入），实测拖慢约 30%
                           // 导致并行门禁超时；且 Mantine 的 error 选择器优先级高于内联样式，
                           // 绿框会被红框覆盖。类名 + !important 才能稳定压过。
                           // 未校验过（没碰过）不加类，保持默认外观。
@@ -1865,10 +1894,10 @@ function ServiceSettingsForm({ initial }: { initial: SettingsConfig }) {
                             setTouchedFields((prev) => ({ ...prev, [field.key]: true }))
                           }
                           onKeyDown={(event) => {
-                            // 回车＝确认这一项：先标记已校验，再在可保存时单独提交。
+                            // 回车与保存按钮同一口径：先标记已校验，仅在可保存时提交。
                             if (event.key === "Enter") {
                               setTouchedFields((prev) => ({ ...prev, [field.key]: true }));
-                              if (validateRuntimeField(field, form[field.key]) === null) {
+                              if (canSaveField) {
                                 saveRuntimeField(field);
                               }
                             }
@@ -1915,7 +1944,7 @@ function ServiceSettingsForm({ initial }: { initial: SettingsConfig }) {
                           size="compact-sm"
                           variant={fieldDirty ? "light" : "subtle"}
                           loading={fieldSaving}
-                          disabled={!fieldDirty || fieldError !== null || savingField !== null}
+                          disabled={!canSaveField}
                           onClick={() => saveRuntimeField(field)}
                           aria-label={t("settings.runtimePolicySaveOne", { label })}
                         >

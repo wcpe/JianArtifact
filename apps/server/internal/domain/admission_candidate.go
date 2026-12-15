@@ -23,6 +23,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/auditctx"
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
 	"github.com/wcpe/jianartifact/apps/server/internal/blobstore"
+	"github.com/wcpe/jianartifact/apps/server/internal/config"
 	"github.com/wcpe/jianartifact/apps/server/internal/persistence"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
@@ -34,11 +35,6 @@ const (
 	// 安全治理 私有暂存容量上限（拟议预算）：超上限返回 admission_limit。
 	admissionMaxRepoPendingBytes  int64 = 4 << 30
 	admissionMaxTotalPendingBytes int64 = 32 << 30
-	// 条数上限的缺省值：可经配置覆盖（JIAN_ADMISSION_REPO_PENDING_COUNT /
-	// JIAN_ADMISSION_TOTAL_PENDING_COUNT）。Maven SNAPSHOT 每次部署产生多个候选，
-	// 256 条对这类仓库偏紧，因此不再写死。
-	admissionDefaultRepoPendingCount  int64 = 256
-	admissionDefaultTotalPendingCount int64 = 4096
 	// 安全治理 扫描任务：内置完整性检测版本号与租约。
 	admissionScanEngine        = "builtin-integrity"
 	admissionScanEngineVersion = "1"
@@ -116,6 +112,23 @@ type AdmissionStatus struct {
 
 // admissionStatus 只投影白名单字段。
 
+// admissionPendingCountLimits 是两项条数配额的一份不可变快照。
+// 登记时一次读取整份快照，避免混读两次保存之间不同批次的配额。
+type admissionPendingCountLimits struct {
+	repoLimit  int64
+	totalLimit int64
+}
+
+func (l *admissionPendingCountLimits) effective() admissionPendingCountLimits {
+	if l != nil {
+		return *l
+	}
+	return admissionPendingCountLimits{
+		repoLimit:  config.DefaultAdmissionRepoPendingCount,
+		totalLimit: config.DefaultAdmissionTotalPendingCount,
+	}
+}
+
 // AdmissionService 登记和追踪私有候选；批准后把字节提升为公开资产。
 type AdmissionService struct {
 	rows         *repository.AdmissionCandidateRepo
@@ -134,11 +147,11 @@ type AdmissionService struct {
 	// lastReapUnix 记录上次僵尸候选回收的 Unix 秒，把回收节流到每分钟最多一次，
 	// 使回收挂在写入热路径上也不会每次都做全表清理。
 	lastReapUnix atomic.Int64
-	// 已提交终态但暂未清掉的对象键，在本进程下一轮回收时重试。
-	pendingRemovals sync.Map
-	// 未完成候选的条数配额上限；构造时取缺省值，可经 SetPendingCountLimits 覆盖。
-	repoPendingCountLimit  int64
-	totalPendingCountLimit int64
+	// 设置页可在候选登记期间成对更新条数上限，以不可变快照保证并发读写一致。
+	pendingCountLimits atomic.Pointer[admissionPendingCountLimits]
+	// 同 boot 候选卡住多久（秒）视为不可能再推进并回收；构造时取缺省值，
+	// 可经 SetStuckTimeout 覆盖。正常上传全程以秒计，默认 1 小时已极宽裕。
+	stuckTimeoutSeconds int64
 }
 
 // SetAssetService 注入提升发布所需的资产服务（在首个请求前调用）。
@@ -149,18 +162,53 @@ func NewAdmissionService(db *persistence.DB, blobs *blobstore.Store, users *repo
 	if _, err := rand.Read(ck); err != nil {
 		panic(err)
 	}
-	return &AdmissionService{rows: repository.NewAdmissionCandidateRepo(db), jobs: repository.NewAdmissionScanJobRepo(), confirmKey: ck, users: users, repos: repos, events: repository.NewSecurityEventRepo(db), blobs: blobs, freeze: freeze, bootID: rand.Text(), intake: make(chan struct{}, 4), verification: make(chan struct{}, 2), repoPendingCountLimit: admissionDefaultRepoPendingCount, totalPendingCountLimit: admissionDefaultTotalPendingCount}
+	svc := &AdmissionService{
+		rows: repository.NewAdmissionCandidateRepo(db), jobs: repository.NewAdmissionScanJobRepo(),
+		confirmKey: ck, users: users, repos: repos, events: repository.NewSecurityEventRepo(db),
+		blobs: blobs, freeze: freeze, bootID: rand.Text(),
+		intake: make(chan struct{}, 4), verification: make(chan struct{}, 2),
+		stuckTimeoutSeconds: admissionDefaultStuckTimeoutSeconds,
+	}
+	svc.pendingCountLimits.Store(&admissionPendingCountLimits{
+		repoLimit:  config.DefaultAdmissionRepoPendingCount,
+		totalLimit: config.DefaultAdmissionTotalPendingCount,
+	})
+	return svc
 }
 
-// SetPendingCountLimits 注入未完成候选的条数配额上限（在首个请求前调用）。
-// 非正数保持当前值——0 会让任何一次发布都立刻超限，不是有意义的配置。
+// SetStuckTimeout 注入同 boot 卡死候选的回收超时秒数（在首个请求前调用）。
+// 非正数保持当前值——0 会把刚登记还在推进的候选也收掉，不是有意义的配置。
+func (s *AdmissionService) SetStuckTimeout(seconds int64) {
+	if seconds > 0 {
+		s.stuckTimeoutSeconds = seconds
+	}
+}
+
+// SetPendingCountLimits 在运行期成对更新未完成候选的条数上限，从下一次登记起生效。
+// 非正数保持对应的当前值，避免把所有发布都判为超限。
 func (s *AdmissionService) SetPendingCountLimits(repoLimit, totalLimit int64) {
-	if repoLimit > 0 {
-		s.repoPendingCountLimit = repoLimit
+	for {
+		current := s.pendingCountLimits.Load()
+		next := current.effective()
+		if repoLimit > 0 {
+			next.repoLimit = repoLimit
+		}
+		if totalLimit > 0 {
+			next.totalLimit = totalLimit
+		}
+		if next == current.effective() {
+			return
+		}
+		if s.pendingCountLimits.CompareAndSwap(current, &next) {
+			return
+		}
 	}
-	if totalLimit > 0 {
-		s.totalPendingCountLimit = totalLimit
-	}
+}
+
+// pendingCountLimitSnapshot 一次读取两项配额，供同一次登记判定共同使用。
+func (s *AdmissionService) pendingCountLimitSnapshot() (repoLimit, totalLimit int64) {
+	limits := s.pendingCountLimits.Load().effective()
+	return limits.repoLimit, limits.totalLimit
 }
 
 // Prepare 接收内部调用方交来的已验证会话和 HTTP 来源。registered 只在确认登记后通知操作号，
@@ -229,30 +277,31 @@ func (s *AdmissionService) Prepare(ctx context.Context, principal *auth.Principa
 	row := repository.AdmissionCandidateRow{OperationID: op.String(), ObjectKey: blobstore.NewRegisteredPrivateCandidateKey(random), BootID: s.bootID, RepositoryID: repositoryID,
 		ActorUserID: principal.UserID, SessionID: sessionID, AccountEpoch: principal.AccountEpoch, AuthMethod: principal.AuthSource, OriginRequestID: snapshot.OriginRequestID, ClientIP: snapshot.ClientIP.String(),
 		ProxyTrust: string(snapshot.ProxyTrust), SourceTrustVersion: snapshot.SourceTrustVersion, CanonicalPath: canonicalPath, ContentType: contentType, State: "receiving", TargetVersion: 1,
-		ExpiresUnix: time.Now().UTC().Add(admissionLifetime).Unix()}
+		ExpiresUnix: time.Now().UTC().Add(admissionLifetime).Unix(), CreatedUnix: time.Now().UTC().Unix()}
 	s.receiving.Store(row.OperationID, struct{}{})
 	defer s.receiving.Delete(row.OperationID)
 	err = s.rows.Write(ctx, func(tx *sqlx.Tx) error {
-		_, _, err := s.authorize(ctx, tx, principal, row.RepositoryID)
-		if err != nil {
+		if _, _, err := s.authorize(ctx, tx, principal, row.RepositoryID); err != nil {
 			return err
 		}
-		// 登记即占一个名额。先查再插入，二者在同一写事务中，不能等到封存时再把自己算进去。
+		// 登记事务以 BEGIN IMMEDIATE 串行争用最后一个名额，超限时尚未登记或读取请求体。
 		_, _, repoCount, totalCount, err := s.rows.SumPendingTx(ctx, tx, row.RepositoryID)
 		if err != nil {
 			return err
 		}
-		if repoCount >= s.repoPendingCountLimit {
-			return &AdmissionLimitError{Dimension: "count", Scope: "repo", Current: repoCount, Limit: s.repoPendingCountLimit, IsCount: true}
+		// 一次读取整份配额快照，确保两项判定与超限错误报告来自同一批设置。
+		repoLimit, totalLimit := s.pendingCountLimitSnapshot()
+		if repoCount >= repoLimit {
+			return &AdmissionLimitError{Dimension: "count", Scope: "repo", Current: repoCount, Limit: repoLimit, IsCount: true}
 		}
-		if totalCount >= s.totalPendingCountLimit {
-			return &AdmissionLimitError{Dimension: "count", Scope: "total", Current: totalCount, Limit: s.totalPendingCountLimit, IsCount: true}
+		if totalCount >= totalLimit {
+			return &AdmissionLimitError{Dimension: "count", Scope: "total", Current: totalCount, Limit: totalLimit, IsCount: true}
 		}
 		return s.rows.InsertTx(ctx, tx, row)
 	}, s.commitWhenWritable)
 	if errors.Is(err, repository.ErrAdmissionCommitUnknown) {
 		observed, readErr := s.observeCommit(ctx, row)
-		if readErr != nil || observed.State != "receiving" || observed.StagedEventID != nil {
+		if readErr != nil || observed.State != "receiving" || observed.TargetVersion != row.TargetVersion || observed.StagedEventID != nil {
 			return AdmissionStatus{}, ErrAdmissionUnavailable
 		}
 		err = nil
@@ -260,25 +309,22 @@ func (s *AdmissionService) Prepare(ctx context.Context, principal *auth.Principa
 	if err != nil {
 		return AdmissionStatus{}, admissionServiceError(err)
 	}
-	// 同一进程内中断也要及时释放占位，不能等重启或七天后才恢复配额。
-	receiving := true
-	defer func() {
-		if receiving {
-			s.rejectInterrupted(ctx, row)
-		}
-	}()
 	if registered != nil {
 		registered(row.OperationID)
 	}
-	// 已登记的文件即使接收失败也不作为成功；不尝试删除已封存或结果未知的文件。
+	// 只收尾已确认登记、且确定没有封存成功的接收。保留原始错误供调用方判断。
+	failReceiving := func(cause error) (AdmissionStatus, error) {
+		_ = s.rejectFailedCandidate(ctx, row)
+		return AdmissionStatus{OperationID: row.OperationID}, cause
+	}
 	object, err := s.blobs.StageRegisteredPrivateCandidate(ctx, row.ObjectKey, body, admissionMaxBytes)
 	if err != nil {
-		return AdmissionStatus{OperationID: row.OperationID}, err
+		return failReceiving(err)
 	}
 	digest, size := object.SHA256(), object.Size()
 	repo, repoErr := s.repoByID(ctx, row.RepositoryID)
 	if repoErr != nil {
-		return AdmissionStatus{OperationID: row.OperationID}, ErrAdmissionUnavailable
+		return failReceiving(ErrAdmissionUnavailable)
 	}
 	manifest := admissionManifestDigest(row, repo.Format, digest, size)
 	eventID := repository.NewSecurityEventID()
@@ -291,11 +337,11 @@ func (s *AdmissionService) Prepare(ctx context.Context, principal *auth.Principa
 		if time.Now().Unix() >= row.ExpiresUnix {
 			return ErrAdmissionUnavailable
 		}
+		// 接收行还没有大小，封存时按实际字节与其他候选的既有占用复核。
 		repoBytes, totalBytes, _, _, sumErr := s.rows.SumPendingTx(ctx, tx, row.RepositoryID)
 		if sumErr != nil {
 			return sumErr
 		}
-		// 接收中记录的大小为空，封存时才按实际字节数核算占用。
 		if repoBytes+size > admissionMaxRepoPendingBytes {
 			return &AdmissionLimitError{Dimension: "bytes", Scope: "repo", Current: repoBytes, Limit: admissionMaxRepoPendingBytes}
 		}
@@ -318,32 +364,18 @@ func (s *AdmissionService) Prepare(ctx context.Context, principal *auth.Principa
 	}, s.commitWhenWritable)
 	if errors.Is(err, repository.ErrAdmissionCommitUnknown) {
 		observed, readErr := s.observeCommit(ctx, row)
-		receiving = readErr == nil && observed.State == "receiving"
 		if readErr == nil && observed.State == "staged" && observed.StagedEventID != nil && *observed.StagedEventID == eventID && observed.ManifestDigest != nil && *observed.ManifestDigest == manifest {
 			return admissionStatus(observed), nil
 		}
+		// 提交回报不明且回读未能确认封存，保留原操作供后续核对。
+		return AdmissionStatus{OperationID: row.OperationID}, ErrAdmissionUnavailable
 	}
 	if err != nil {
-		return AdmissionStatus{OperationID: row.OperationID}, admissionServiceError(err)
+		return failReceiving(admissionServiceError(err))
 	}
-	receiving = false
 	version := int64(1)
 	row.State, row.TargetVersion, row.ManifestVersion = "staged", 2, &version
 	return admissionStatus(row), nil
-}
-
-// rejectInterrupted 只拒绝仍处于原接收版本的候选；保留操作号，提交成功后才能释放字节。
-func (s *AdmissionService) rejectInterrupted(ctx context.Context, row repository.AdmissionCandidateRow) {
-	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	err := s.rows.Write(cleanup, func(tx *sqlx.Tx) error {
-		return s.rows.TransitionTx(cleanup, tx, row, "rejected", "")
-	}, s.commitWhenWritable)
-	if err == nil {
-		if err := s.blobs.RemoveRegisteredPrivateCandidate(cleanup, row.ObjectKey); err != nil {
-			s.pendingRemovals.Store(row.ObjectKey, struct{}{})
-		}
-	}
 }
 
 // Status 先复核归属和当前发布权限，再做有界单对象对账；不在启动扫描所有文件。
@@ -942,14 +974,11 @@ var ErrAdmissionIntegrityRejected = errors.New("候选完整性裁定失败")
 // admissionReapInterval 是僵尸候选回收的最小间隔：挂在写入热路径上时最多每分钟清理一次。
 const admissionReapInterval = time.Minute
 
-// ReapStale 回收不可能再完成的私有候选，并删除它们各自的私有暂存字节，返回清理条数。
-//
-// 两类记录必须回收，否则条数配额会被永久吃满、后续发布一律 413 admission_limit：
-//   - 跨重启遗留的 receiving——产生它的进程已退出，不会有人再把它封存；
-//   - 已过 expires_unix 的三态候选——登记寿命到期，等不到完成。
-//
-// 本次启动仍在接收的 receiving、以及未过期的 staged/awaiting_review 一律保留。
-// 60 秒内重复调用直接跳过；清理失败不阻断调用方主流程。
+// 仅同进程中已不活跃的接收使用该超时。已封存和待审候选按登记期限处理。
+const admissionDefaultStuckTimeoutSeconds = 3600
+
+// ReapStale 收尾旧进程和超时的非活跃接收，推进已到期候选，保留原操作号和历史。
+// 返回本轮归还的名额数。已发布私有副本的分批清扫不影响配额。
 func (s *AdmissionService) ReapStale(ctx context.Context) (int, error) {
 	now := time.Now()
 	last := s.lastReapUnix.Load()
@@ -960,41 +989,120 @@ func (s *AdmissionService) ReapStale(ctx context.Context) (int, error) {
 	if !s.lastReapUnix.CompareAndSwap(last, now.Unix()) {
 		return 0, nil
 	}
-	var keys []string
+	stuckBefore := now.Unix() - s.stuckTimeoutSeconds
+	doomedReceiving := make(map[string]struct{})
+	var expired []string
+	var terminal []repository.AdmissionCandidateRow
+	reaped := 0
 	err := s.rows.Write(ctx, func(tx *sqlx.Tx) error {
-		var reapErr error
-		keys, reapErr = s.rows.ReapStalePendingTx(ctx, tx, s.bootID, now.Unix())
-		return reapErr
+		// 活跃接收是进程内存态，仓储层看不到，只能在领域层剔除。
+		activeReceiving := func(row repository.AdmissionCandidateRow) bool {
+			if row.BootID != s.bootID {
+				return false
+			}
+			_, active := s.receiving.Load(row.OperationID)
+			return active
+		}
+		staleReceiving, reapErr := s.rows.SelectStaleReceivingTx(ctx, tx, s.bootID, stuckBefore)
+		if reapErr != nil {
+			return reapErr
+		}
+		for _, row := range staleReceiving {
+			if activeReceiving(row) {
+				continue
+			}
+			doomedReceiving[row.OperationID] = struct{}{}
+		}
+		expiredRows, reapErr := s.rows.SelectExpiredPendingTx(ctx, tx, now.Unix())
+		if reapErr != nil {
+			return reapErr
+		}
+		for _, row := range expiredRows {
+			if row.State == "receiving" {
+				// 接收未完成就过期：归入拒绝而非到期，语义上仍是「从未封存成功」。
+				if activeReceiving(row) {
+					continue
+				}
+				doomedReceiving[row.OperationID] = struct{}{}
+				continue
+			}
+			expired = append(expired, row.OperationID)
+		}
+		// 接收中断没有可解释的失败码：内容从未封存过，既不是完整性失败也不是
+		// 人工驳回，error_code 留空才符合「仅意图不算封存」的语义。
+		if len(doomedReceiving) > 0 {
+			ids := make([]string, 0, len(doomedReceiving))
+			for id := range doomedReceiving {
+				ids = append(ids, id)
+			}
+			n, transErr := s.rows.TransitionCandidatesTx(ctx, tx, ids, "rejected", "")
+			if transErr != nil {
+				return transErr
+			}
+			reaped += n
+		}
+		if len(expired) > 0 {
+			n, transErr := s.rows.TransitionCandidatesTx(ctx, tx, expired, "expired", "")
+			if transErr != nil {
+				return transErr
+			}
+			reaped += n
+		}
+		var termErr error
+		terminal, termErr = s.rows.SelectUnsweptTerminalKeysTx(ctx, tx)
+		return termErr
 	}, s.commitWhenWritable)
 	if err != nil {
+		// 本轮未完成状态推进，允许下一次请求或调度立即重试。
+		s.lastReapUnix.CompareAndSwap(now.Unix(), last)
 		return 0, err
 	}
-	// 提交后即使请求被取消也应清理。上轮未删除的对象已属终态，不会再由上面的查询返回。
-	for _, key := range keys {
-		s.pendingRemovals.Store(key, struct{}{})
-	}
-	cleanup := context.WithoutCancel(ctx)
-	var firstErr error
-	s.pendingRemovals.Range(func(key, _ any) bool {
-		if err := s.blobs.RemoveRegisteredPrivateCandidate(cleanup, key.(string)); err == nil {
-			s.pendingRemovals.Delete(key)
-		} else if firstErr == nil {
-			firstErr = err
+	// 清扫只处理已发布且未保全的私有副本。
+	// 删除成功（含文件本就不存在，RemoveRegisteredPrivateCandidate 幂等）
+	// 才置标记；删除失败不标记，下轮回收自然重试。
+	var swept []string
+	var sweepErr error
+	for _, row := range terminal {
+		if err := s.blobs.RemoveRegisteredPrivateCandidate(ctx, row.ObjectKey); err != nil {
+			sweepErr = err
+			continue
 		}
-		return true
-	})
-	return len(keys), firstErr
+		swept = append(swept, row.OperationID)
+	}
+	if len(swept) > 0 {
+		// 标记必须与字节删除分两事务：文件删在库事务外（短事务约束），
+		// 若同事务先置标记而进程崩在删文件前，字节将永久泄漏且再无人发现。
+		// 反过来「先删后标」的最坏结局只是下轮幂等重删一次已不存在的文件。
+		if markErr := s.rows.Write(ctx, func(tx *sqlx.Tx) error {
+			return s.rows.MarkBytesSweptTx(ctx, tx, swept)
+		}, s.commitWhenWritable); markErr != nil {
+			return reaped, markErr
+		}
+	}
+	return reaped, sweepErr
 }
 
 // IntakeCandidate 是 Raw hosted 写入的准入入口：私有接收→隔离完整性裁定。
 // 返回处于 awaiting_review 的候选行；受损内容落 rejected 且不返回字节。
 func (s *AdmissionService) IntakeCandidate(ctx context.Context, principal *auth.Principal, repositoryID int64, canonicalPath, contentType string, body io.Reader) (repository.AdmissionCandidateRow, error) {
-	status, err := s.Prepare(ctx, principal, repositoryID, canonicalPath, contentType, body, nil)
+	prepared, err := s.Prepare(ctx, principal, repositoryID, canonicalPath, contentType, body, nil)
 	if err != nil {
 		return repository.AdmissionCandidateRow{}, err
 	}
-	status, err = s.Status(ctx, principal, status.OperationID)
+	// 同步入口还没有把候选交给发布方。失败时仅尝试关闭本次已确认的版本，
+	// 不能按回读出的最新状态追赶重试，否则可能覆盖并发裁决或未决提交。
+	abort := func(confirmed AdmissionStatus) {
+		source, _ := auditctx.SourceFrom(ctx)
+		snapshot, _ := source.Snapshot()
+		_ = s.rejectFailedCandidate(ctx, repository.AdmissionCandidateRow{
+			OperationID: prepared.OperationID, BootID: s.bootID, ActorUserID: principal.UserID, RepositoryID: repositoryID,
+			OriginRequestID: snapshot.OriginRequestID, CanonicalPath: canonicalPath, ManifestDigest: prepared.ManifestDigest,
+			State: confirmed.State, TargetVersion: confirmed.TargetVersion,
+		})
+	}
+	status, err := s.Status(ctx, principal, prepared.OperationID)
 	if err != nil {
+		abort(prepared)
 		return repository.AdmissionCandidateRow{}, err
 	}
 	switch status.State {
@@ -1004,9 +1112,13 @@ func (s *AdmissionService) IntakeCandidate(ctx context.Context, principal *auth.
 	default:
 		return repository.AdmissionCandidateRow{}, ErrAdmissionUnavailable
 	}
-	row, err := s.authorizedRow(ctx, principal, status.OperationID)
+	row, err := s.authorizedRow(ctx, principal, prepared.OperationID)
 	if err != nil {
+		abort(status)
 		return repository.AdmissionCandidateRow{}, admissionServiceError(err)
+	}
+	if row.State != status.State || row.TargetVersion != status.TargetVersion || row.BootID != s.bootID {
+		return repository.AdmissionCandidateRow{}, ErrAdmissionUnavailable
 	}
 	return row, nil
 }

@@ -9,6 +9,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -19,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
+	"github.com/wcpe/jianartifact/apps/server/internal/domain"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
@@ -139,8 +141,10 @@ func (h *MavenHandler) UploadForm(c *gin.Context) {
 	var files []string
 	planned := make([]*repository.Asset, 0, 9)
 	committed := false
+	// 提交结果未知时保留候选及暂存内容，交由恢复流程处理。
+	preserve := false
 	defer func() {
-		if !committed {
+		if !committed && !preserve {
 			_ = h.assets.DiscardStagedAssets(planned)
 		}
 	}()
@@ -184,6 +188,15 @@ func (h *MavenHandler) UploadForm(c *gin.Context) {
 	var candidateRow repository.AdmissionCandidateRow
 	var candidatePrincipal *auth.Principal
 	mainSrc := io.Reader(f)
+	// 已接收但明确未发布的失败路径须释放候选；提交结果未知时保留。
+	abortCandidate := func() {
+		if candidateRow.OperationID == "" {
+			return
+		}
+		if err := h.admission.AbortIntake(c.Request.Context(), candidateRow); err != nil {
+			log.Printf("未提交网页发布的准入候选释放失败（operation=%s）：%v", candidateRow.OperationID, err)
+		}
+	}
 	if h.admission != nil {
 		if p, hasP := auth.PrincipalFrom(c); hasP {
 			row, aerr := h.admission.IntakeCandidate(c.Request.Context(), p, repo.ID, mainPath, mainContentType(packaging), f)
@@ -192,17 +205,20 @@ func (h *MavenHandler) UploadForm(c *gin.Context) {
 				writeAdmissionPutErr(c, aerr)
 				return
 			}
+			candidateRow, candidatePrincipal = row, p
 			prc, _, aerr := h.admission.PromoteBytes(c.Request.Context(), row)
 			if aerr != nil {
+				abortCandidate()
 				h.auditRejected(c, "asset.put", repoName, mainPath, publishRejectionDetail(aerr))
 				writeAdmissionPutErr(c, aerr)
 				return
 			}
 			defer func() { _ = prc.Close() }()
-			mainSrc, candidateRow, candidatePrincipal = prc, row, p
+			mainSrc = prc
 		}
 	}
 	if err := stageWithChecksums(mainPath, mainContentType(packaging), mainSrc); err != nil {
+		abortCandidate()
 		writeAssetErr(c, err)
 		return
 	}
@@ -212,6 +228,7 @@ func (h *MavenHandler) UploadForm(c *gin.Context) {
 		pom := buildMinimalPom(groupID, artifactID, version, packaging)
 		pomPath := versionDir + "/" + artifactID + "-" + version + ".pom"
 		if err := stageWithChecksums(pomPath, "application/xml", strings.NewReader(pom)); err != nil {
+			abortCandidate()
 			writeAssetErr(c, err)
 			return
 		}
@@ -245,32 +262,40 @@ func (h *MavenHandler) UploadForm(c *gin.Context) {
 	}
 	out, err := meta.encode()
 	if err != nil {
+		abortCandidate()
 		auth.WriteError(c, http.StatusInternalServerError, "internal", "生成 maven-metadata.xml 失败")
 		return
 	}
 	if err := stageWithChecksums(metaPath, "application/xml", bytes.NewReader(out)); err != nil {
+		abortCandidate()
 		writeAssetErr(c, err)
 		return
 	}
-	if _, err := h.assets.PublishAssets(repoName, planned); err != nil {
-		h.auditRejected(c, "asset.put", repoName, mainPath, publishRejectionDetail(err))
-		writeAssetErr(c, err)
+	// 主文件候选与整批资产在同一个完成事务中提交：复核或标记失败即整批回滚，
+	// 不再于提交后二次标记；提交结果未知时保留候选与恢复材料。
+	var publishErr error
+	if candidateRow.OperationID != "" {
+		hook := h.admission.BindBatchPublishCompletion(c.Request.Context(), candidatePrincipal, candidateRow, mainPath, planned)
+		_, publishErr = h.assets.PublishAssetsWithCommitHook(repoName, planned, hook)
+	} else {
+		_, publishErr = h.assets.PublishAssets(repoName, planned)
+	}
+	if publishErr != nil {
+		if domain.IsAssetCommitUnknown(publishErr) {
+			preserve = true
+			auth.WriteError(c, http.StatusServiceUnavailable, "commit_unconfirmed", "提交结果暂无法确认，请勿据此重试写入")
+			return
+		}
+		abortCandidate()
+		h.auditRejected(c, "asset.put", repoName, mainPath, publishRejectionDetail(publishErr))
+		if errors.Is(publishErr, domain.ErrAdmissionUnavailable) {
+			writeAdmissionPutErr(c, publishErr)
+			return
+		}
+		writeAssetErr(c, publishErr)
 		return
 	}
 	committed = true
-	if candidateRow.OperationID != "" {
-		// 整批已提交：把候选标为 published（主文件资产号）。
-		var mainAssetID int64
-		for _, a := range planned {
-			if a.Path == mainPath {
-				mainAssetID = a.ID
-				break
-			}
-		}
-		if _, markErr := h.admission.MarkPublished(c.Request.Context(), candidatePrincipal, candidateRow, mainAssetID); markErr != nil {
-			log.Printf("准入候选提升后标记失败（operation=%s）：%v", candidateRow.OperationID, markErr)
-		}
-	}
 	// 逐个文件写审计：Maven 表单上传是一批文件（主文件 / 校验和 / POM / metadata），
 	// 与 raw 上传保持同一口径（action=asset.put、EntityKey=repo/path、Detail=size=N），
 	// 每个实际落库的文件一行，审计里才能看出「传了什么」。

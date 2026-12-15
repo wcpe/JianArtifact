@@ -1,4 +1,4 @@
-// 设置接口的归一化守卫：13 项运行期策略里 10 项的 0 是**合法且有意义的取值**
+// 设置接口的归一化守卫：运行期策略里有 10 项的 0 是**合法且有意义的取值**
 // （禁用作业 / 不自动清理 / 不限制 / 禁用缓存）。
 //
 // 为什么单开一个文件：设置页用例把 ../src/api/endpoints 整体 mock 掉了，
@@ -9,9 +9,10 @@ import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 
 import { server } from "@jianartifact/devmock/node";
+import { setToken } from "../src/api/client";
 import { getSettings, putSettings } from "../src/api/endpoints";
 
-/** 只回运行期策略 13 项的最小响应体（其余字段缺失，正好顺带验证兜底）。 */
+/** 只返回运行期策略字段，其余设置缺省。 */
 function runtimePolicyResponse(overrides: Record<string, number> = {}) {
   return {
     blobGcInterval: 0,
@@ -24,6 +25,8 @@ function runtimePolicyResponse(overrides: Record<string, number> = {}) {
     storageTempMaxAgeHours: 0,
     trashRetentionDays: 0,
     trashMaxBytes: 0,
+    admissionRepoPendingCount: 0,
+    admissionTotalPendingCount: 0,
     autoBlockBaseSeconds: 0,
     searchTimeoutSeconds: 0,
     capacityCacheTtlSeconds: 0,
@@ -42,6 +45,9 @@ describe("设置接口的运行期策略归一化", () => {
     expect(settings.trashRetentionDays).toBe(0);
     expect(settings.trashMaxBytes).toBe(0);
     expect(settings.capacityCacheTtlSeconds).toBe(0);
+    // 准入配额不能设为 0，但读取时应保留异常值，交给表单提示。
+    expect(settings.admissionRepoPendingCount).toBe(0);
+    expect(settings.admissionTotalPendingCount).toBe(0);
   });
 
   it("字段缺失时回落到与后端一致的默认值", async () => {
@@ -59,29 +65,41 @@ describe("设置接口的运行期策略归一化", () => {
     expect(settings.autoBlockBaseSeconds).toBe(40);
     expect(settings.searchTimeoutSeconds).toBe(10);
     expect(settings.capacityCacheTtlSeconds).toBe(30);
+    expect(settings.admissionRepoPendingCount).toBe(4096);
+    expect(settings.admissionTotalPendingCount).toBe(32768);
   });
 
-  it("PUT 的 13 项原样上行（0 不会被请求体丢掉）", async () => {
-    let received: Record<string, number> = {};
-    server.use(
-      http.put("*/api/v1/settings", async ({ request }) => {
-        received = (await request.json()) as Record<string, number>;
-        return HttpResponse.json(runtimePolicyResponse());
-      }),
-    );
+  it("开发态逐项保存发布准入配额后重新读取，两个值都保留", async () => {
+    setToken("mock.jwt.token");
+    await putSettings({ admissionRepoPendingCount: 8192 });
+    await putSettings({ admissionTotalPendingCount: 65536 });
 
-    await putSettings({
+    expect(await getSettings()).toMatchObject({
+      admissionRepoPendingCount: 8192,
+      admissionTotalPendingCount: 65536,
+    });
+  });
+
+  it("PUT 原样传递运行期策略的零值与发布准入配额，回填服务端返回的条数", async () => {
+    const patch = {
       blobGcInterval: 0,
       trashRetentionDays: 0,
       trashMaxBytes: 0,
       capacityCacheTtlSeconds: 0,
-    });
+      admissionRepoPendingCount: 8192,
+      admissionTotalPendingCount: 65536,
+    };
+    let received: Record<string, number> = {};
+    server.use(
+      http.put("*/api/v1/settings", async ({ request }) => {
+        received = (await request.json()) as Record<string, number>;
+        return HttpResponse.json(runtimePolicyResponse(received));
+      }),
+    );
 
-    // 后端是「传哪个改哪个」：0 若被前端过滤掉，就等于「保持原值」，
-    // 用户以为关掉了作业，实际仍在跑。
-    expect(received.blobGcInterval).toBe(0);
-    expect(received.trashRetentionDays).toBe(0);
-    expect(received.trashMaxBytes).toBe(0);
-    expect(received.capacityCacheTtlSeconds).toBe(0);
+    const settings = await putSettings(patch);
+
+    expect(received).toEqual(patch);
+    expect(settings).toMatchObject(patch);
   });
 });
