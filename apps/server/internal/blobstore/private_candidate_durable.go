@@ -184,6 +184,36 @@ func (s *Store) OpenRegisteredPrivateCandidate(ctx context.Context, key string) 
 	return &rootBoundFile{File: f, root: root}, info.Size(), nil
 }
 
+// RemoveRegisteredPrivateCandidate 删除指定键的私有候选字节。
+// 键不合法、候选目录尚未建立或文件已不存在都视为已释放（幂等）：
+// 回收只负责归还空间，调用方须先确认库中已无对该键的活动引用。
+func (s *Store) RemoveRegisteredPrivateCandidate(ctx context.Context, key string) error {
+	if ctx == nil {
+		return ErrInvalidPrivateCandidateInput
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !validPrivateCandidateKey(key) {
+		return nil
+	}
+	root, err := s.registeredCandidateRoot(false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if root == nil {
+		return nil
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Remove(key); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return privateCandidateFileError("删除私有候选文件", err)
+	}
+	return nil
+}
+
 // rootBoundFile 关闭时同时释放 os.Root 边界。
 type rootBoundFile struct {
 	*os.File

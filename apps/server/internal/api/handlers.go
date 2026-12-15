@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -65,26 +66,29 @@ type Deps struct {
 	OnNegativeCacheTTLChange   func(time.Duration)                     // 负缓存 TTL 变更回调（wiring 注入 AssetService.SetNegativeCacheTTL；nil 不触发）
 	OnRuntimePolicyChange      func(key string, d time.Duration)       // 时长类运行期策略变更回调（wiring 按 key 分发到调度器或对应服务；nil 不触发）
 	OnTrashCapacityChange      func(maxBytes int64)                    // 回收站容量上限变更回调（wiring 注入 CleanupService.SetTrashCapacity；nil 不触发）
-	Backups                    *domain.BackupService                   // 节点备份包生成与登记
-	BackupLinkKey              []byte                                  // 备份下载令牌签名密钥（由启动密钥派生）
-	BackupDrill                *domain.BackupDrillService              // 恢复演练与可查报告
-	Freeze                     *domain.FreezeController                // 运行时写入冻结窗口
-	BackupImports              *domain.BackupImportService             // 导入记录与 URL 拉取
-	BackupUploads              *domain.BackupUploadService             // 分片上传（Web 第三通道）
-	BackupAdopt                *domain.BackupAdoptService              // 未管理备份包的扫描与导入
-	Metrics                    *metrics.Exposition                     // Prometheus 指标导出（/metrics；nil 时该端点返回 503）
-	OIDC                       *OIDCDeps                               // OIDC 登录端点依赖（nil = 未启用，端点返回 404）
-	LDAPAuth                   LDAPAuthenticator                       // LDAP 目录侧校验（nil = 未启用，登录不回退目录）
-	MaintenanceJobs            MaintenanceJobController                // 维护作业清单与手动触发（nil 时端点返回 503）
-	Restart                    RestartController                       // 一键重启（nil 时端点返回 503）
-	SearchIndex                SearchIndexController                   // 搜索索引回填状态与全量重建（nil 时端点返回 503）
-	StorageHealth              StorageHealthController                 // 存储体检快照（只读，nil 时端点返回 503）
-	Cleanup                    CleanupController                       // 定向清理（预览 / 执行，nil 时端点返回 503）
-	CleanTasks                 CleanTaskController                     // 清理任务队列只读查询
-	Trash                      TrashController                         // 回收站（恢复 / 彻底删除 / 清空）
-	UpstreamHealth             *repository.UpstreamHealthRepo          // 上游健康历史读写（nil 时端点返回 503）
-	OutboundProxies            *domain.OutboundProxyService            // 全局出站代理池（nil 时端点返回 503）
-	UpstreamClient             *upstream.Client                        // 回源客户端（供出站代理连通性测试复用）
+	// 发布准入配额保存后传递本次已夹取的更新值；未提交的项为 0，由接收方保持当前值。
+	OnAdmissionPendingCountChange func(repoLimit, totalLimit int64)
+
+	Backups         *domain.BackupService          // 节点备份包生成与登记
+	BackupLinkKey   []byte                         // 备份下载令牌签名密钥（由启动密钥派生）
+	BackupDrill     *domain.BackupDrillService     // 恢复演练与可查报告
+	Freeze          *domain.FreezeController       // 运行时写入冻结窗口
+	BackupImports   *domain.BackupImportService    // 导入记录与 URL 拉取
+	BackupUploads   *domain.BackupUploadService    // 分片上传（Web 第三通道）
+	BackupAdopt     *domain.BackupAdoptService     // 未管理备份包的扫描与导入
+	Metrics         *metrics.Exposition            // Prometheus 指标导出（/metrics；nil 时该端点返回 503）
+	OIDC            *OIDCDeps                      // OIDC 登录端点依赖（nil = 未启用，端点返回 404）
+	LDAPAuth        LDAPAuthenticator              // LDAP 目录侧校验（nil = 未启用，登录不回退目录）
+	MaintenanceJobs MaintenanceJobController       // 维护作业清单与手动触发（nil 时端点返回 503）
+	Restart         RestartController              // 一键重启（nil 时端点返回 503）
+	SearchIndex     SearchIndexController          // 搜索索引回填状态与全量重建（nil 时端点返回 503）
+	StorageHealth   StorageHealthController        // 存储体检快照（只读，nil 时端点返回 503）
+	Cleanup         CleanupController              // 定向清理（预览 / 执行，nil 时端点返回 503）
+	CleanTasks      CleanTaskController            // 清理任务队列只读查询
+	Trash           TrashController                // 回收站（恢复 / 彻底删除 / 清空）
+	UpstreamHealth  *repository.UpstreamHealthRepo // 上游健康历史读写（nil 时端点返回 503）
+	OutboundProxies *domain.OutboundProxyService   // 全局出站代理池（nil 时端点返回 503）
+	UpstreamClient  *upstream.Client               // 回源客户端（供出站代理连通性测试复用）
 	// OutboundStats 提供受管 mihomo 的实时指标（流量 / 连接数）。
 	// 单独一个面向接口，而不是直接依赖 OutboundProxies：接口层只需要「读统计」这一个能力，
 	// 依赖具体 service 会把它的全部方法（含写操作）暴露给 handler 包。
@@ -193,29 +197,33 @@ type Handlers struct {
 	// 单独一个回调而不是塞进上面那个：本项量纲是字节而非时长，混用会把
 	// "2147483648 纳秒"这种单位错配变成静默的行为错误。
 	onTrashCapacityChange func(maxBytes int64)
-	backups               *domain.BackupService          // 节点备份包
-	backupLinks           *domain.BackupLinkSigner       // 下载令牌签名
-	backupDrill           *domain.BackupDrillService     // 恢复演练与校验报告
-	freeze                *domain.FreezeController       // 运行时写入冻结
-	backupImports         *domain.BackupImportService    // 导入记录与 URL 拉取
-	backupUploads         *domain.BackupUploadService    // 分片上传（Web 第三通道）
-	backupAdopt           *domain.BackupAdoptService     // 未管理备份包的扫描与导入
-	metrics               *metrics.Exposition            // Prometheus 指标导出
-	oidc                  *OIDCDeps                      // OIDC 登录端点依赖（nil = 未启用）
-	ldapAuth              LDAPAuthenticator              // LDAP 目录侧校验（nil = 未启用）
-	maintenanceJobs       MaintenanceJobController       // 维护作业清单与手动触发
-	restart               RestartController              // 一键重启（nil = 未装配）
-	searchIndex           SearchIndexController          // 搜索索引回填状态与全量重建
-	storageHealth         StorageHealthController        // 存储体检（只读，nil = 未装配）
-	cleanup               CleanupController              // 定向清理
-	cleanTasks            CleanTaskController            // 清理任务队列
-	trash                 TrashController                // 回收站
-	upstreamHealth        *repository.UpstreamHealthRepo // 上游健康历史
-	outboundProxies       *domain.OutboundProxyService   // 全局出站代理池
-	upstreamClient        *upstream.Client               // 回源客户端
-	outboundStats         OutboundStatsController        // 受管 mihomo 实时指标
-	mihomoTraffic         *repository.MihomoTrafficRepo  // mihomo 流量分钟采样
-	mihomoBinAPIEnabled   bool                           // 部署期授权：API 写入 mihomo 路径是否开放
+	// 配额保存与回调必须按同一顺序执行，避免旧回调覆盖后一次保存的结果。
+	admissionPendingCountMu       sync.Mutex
+	onAdmissionPendingCountChange func(repoLimit, totalLimit int64)
+
+	backups             *domain.BackupService          // 节点备份包
+	backupLinks         *domain.BackupLinkSigner       // 下载令牌签名
+	backupDrill         *domain.BackupDrillService     // 恢复演练与校验报告
+	freeze              *domain.FreezeController       // 运行时写入冻结
+	backupImports       *domain.BackupImportService    // 导入记录与 URL 拉取
+	backupUploads       *domain.BackupUploadService    // 分片上传（Web 第三通道）
+	backupAdopt         *domain.BackupAdoptService     // 未管理备份包的扫描与导入
+	metrics             *metrics.Exposition            // Prometheus 指标导出
+	oidc                *OIDCDeps                      // OIDC 登录端点依赖（nil = 未启用）
+	ldapAuth            LDAPAuthenticator              // LDAP 目录侧校验（nil = 未启用）
+	maintenanceJobs     MaintenanceJobController       // 维护作业清单与手动触发
+	restart             RestartController              // 一键重启（nil = 未装配）
+	searchIndex         SearchIndexController          // 搜索索引回填状态与全量重建
+	storageHealth       StorageHealthController        // 存储体检（只读，nil = 未装配）
+	cleanup             CleanupController              // 定向清理
+	cleanTasks          CleanTaskController            // 清理任务队列
+	trash               TrashController                // 回收站
+	upstreamHealth      *repository.UpstreamHealthRepo // 上游健康历史
+	outboundProxies     *domain.OutboundProxyService   // 全局出站代理池
+	upstreamClient      *upstream.Client               // 回源客户端
+	outboundStats       OutboundStatsController        // 受管 mihomo 实时指标
+	mihomoTraffic       *repository.MihomoTrafficRepo  // mihomo 流量分钟采样
+	mihomoBinAPIEnabled bool                           // 部署期授权：API 写入 mihomo 路径是否开放
 }
 
 // StorageHealthController 提供存储体检快照（只读，不做任何清理）。
@@ -264,28 +272,31 @@ func NewHandlers(d Deps) *Handlers {
 		onNegativeCacheTTLChange:   d.OnNegativeCacheTTLChange,
 		onRuntimePolicyChange:      d.OnRuntimePolicyChange,
 		onTrashCapacityChange:      d.OnTrashCapacityChange,
-		backups:                    d.Backups,
-		backupLinks:                domain.NewBackupLinkSigner(d.BackupLinkKey),
-		backupDrill:                d.BackupDrill, // 恢复演练
-		freeze:                     d.Freeze,
-		backupImports:              d.BackupImports,
-		backupUploads:              d.BackupUploads,
-		backupAdopt:                d.BackupAdopt,
-		metrics:                    d.Metrics,
-		oidc:                       d.OIDC,
-		ldapAuth:                   d.LDAPAuth,
-		maintenanceJobs:            d.MaintenanceJobs,
-		restart:                    d.Restart,
-		searchIndex:                d.SearchIndex,
-		storageHealth:              d.StorageHealth,
-		cleanup:                    d.Cleanup,
-		cleanTasks:                 d.CleanTasks,
-		trash:                      d.Trash,
-		upstreamHealth:             d.UpstreamHealth,
-		outboundProxies:            d.OutboundProxies,
-		upstreamClient:             d.UpstreamClient,
-		outboundStats:              d.OutboundStats,
-		mihomoTraffic:              d.MihomoTraffic,
+
+		onAdmissionPendingCountChange: d.OnAdmissionPendingCountChange,
+
+		backups:         d.Backups,
+		backupLinks:     domain.NewBackupLinkSigner(d.BackupLinkKey),
+		backupDrill:     d.BackupDrill, // 恢复演练
+		freeze:          d.Freeze,
+		backupImports:   d.BackupImports,
+		backupUploads:   d.BackupUploads,
+		backupAdopt:     d.BackupAdopt,
+		metrics:         d.Metrics,
+		oidc:            d.OIDC,
+		ldapAuth:        d.LDAPAuth,
+		maintenanceJobs: d.MaintenanceJobs,
+		restart:         d.Restart,
+		searchIndex:     d.SearchIndex,
+		storageHealth:   d.StorageHealth,
+		cleanup:         d.Cleanup,
+		cleanTasks:      d.CleanTasks,
+		trash:           d.Trash,
+		upstreamHealth:  d.UpstreamHealth,
+		outboundProxies: d.OutboundProxies,
+		upstreamClient:  d.UpstreamClient,
+		outboundStats:   d.OutboundStats,
+		mihomoTraffic:   d.MihomoTraffic,
 	}
 }
 

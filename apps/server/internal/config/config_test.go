@@ -66,6 +66,30 @@ func TestEnabledFormatsRejectsUnknown(t *testing.T) {
 	}
 }
 
+// 验证环境变量只负责提供初始值，并遵守与设置页相同的允许范围。
+func TestAdmissionPendingCount环境变量边界(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw   string
+		repo, total int64
+	}{
+		{"缺省", "", 4096, 32768},
+		{"非法", "abc", 4096, 32768},
+		{"负数", "-1", 4096, 32768},
+		{"零值", "0", 4096, 32768},
+		{"最小值", "1", 1, 1},
+		{"上界", "1000000", 1_000_000, 1_000_000},
+		{"超上限", "1000001", 1_000_000, 1_000_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvAdmissionRepoPendingCount, tc.raw)
+			t.Setenv(EnvAdmissionTotalPendingCount, tc.raw)
+			if repo, total := admissionRepoPendingCount(), admissionTotalPendingCount(); repo != tc.repo || total != tc.total {
+				t.Fatalf("候选条数上限为 %d/%d，期望 %d/%d", repo, total, tc.repo, tc.total)
+			}
+		})
+	}
+}
+
 func TestLoadTLSConfig(t *testing.T) {
 	t.Setenv(EnvDataDir, t.TempDir())
 	t.Setenv(EnvJWTSecret, "jwt-secret-must-not-be-reused")

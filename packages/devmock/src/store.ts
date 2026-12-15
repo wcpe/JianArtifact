@@ -90,8 +90,8 @@ export interface ServiceSettings {
   backupKeepLast: number;
   /** 保留最近 N 天的自动备份，0 = 不限天数。 */
   backupRetentionDays: number;
-  // 运行期策略 13 项。与真实后端同口径：单位是秒 / 小时 / 天 / 字节，
-  // 且 0 在多数项上是**合法取值**（禁用作业 / 不清理 / 不限制 / 禁用缓存）。
+  // 运行期策略与发布准入配额。与真实后端同口径：单位是秒 / 小时 / 天 / 字节 / 条，
+  // 且 0 在多数策略项上是**合法取值**（禁用作业 / 不清理 / 不限制 / 禁用缓存）。
   // 缺了这些字段，开发态的逐项保存会被 mock 丢弃 → 前端兜底成默认值 →
   // 弹出「已按后端上限调整」的错误提示，等于开发态根本验不了这个功能。
   blobGcInterval: number;
@@ -107,6 +107,10 @@ export interface ServiceSettings {
   autoBlockBaseSeconds: number;
   searchTimeoutSeconds: number;
   capacityCacheTtlSeconds: number;
+  /** 单仓库未完成上传条数上限；正整数，0 无关闭语义。 */
+  admissionRepoPendingCount: number;
+  /** 全实例未完成上传条数上限；正整数，0 无关闭语义。 */
+  admissionTotalPendingCount: number;
 }
 
 /** 开发/测试态签发的固定会话令牌明文；鉴权守卫据此放行。 */
@@ -799,8 +803,7 @@ function seed(): State {
       backupAutoInterval: 0,
       backupKeepLast: 7,
       backupRetentionDays: 30,
-      // 运行期策略 13 项：与后端 default* 常量同值，保证开发态看到的
-      // 「生效值」与真实部署一致。
+      // 运行期策略与发布准入配额使用后端默认值。
       blobGcInterval: 86400,
       storageCleanupInterval: 86400,
       backupOrphanCleanupInterval: 86400,
@@ -814,6 +817,8 @@ function seed(): State {
       autoBlockBaseSeconds: 40,
       searchTimeoutSeconds: 10,
       capacityCacheTtlSeconds: 30,
+      admissionRepoPendingCount: 4096,
+      admissionTotalPendingCount: 32768,
     },
     // 与后端已注册的作业一一对应（blob-gc / storage-cleanup，默认间隔均为每日一次）。
     // 覆盖两种展示分支：blob-gc 执行过且最近一次失败（lastError 有值），
@@ -1654,7 +1659,7 @@ export const store = {
 
   /** 保存管理端服务设置；同步间隔保持只读，不由设置页写入。
    *
-   * 整体展开而不是逐字段赋值：ServiceSettings 新增字段（如运行期策略 13 项）
+   * 整体展开而不是逐字段赋值：ServiceSettings 新增字段（如运行期策略与发布准入配额）
    * 时逐字段写法会被静默落下——保存返回 200 却回显旧值，前端只能报
    * 「已按后端上限调整」这种误导提示。展开后新增字段自动持久化。 */
   updateSettings(patch: Omit<ServiceSettings, never>): ServiceSettings {

@@ -130,10 +130,9 @@ export const zh = {
     effectsLocalScope: "域名白名单与回源 Token 属节点本地配置，不随一致性备份包搬迁到其它节点。",
     effectsLockout:
       "改白名单前先确认新域名解析已生效：名单外的请求会直接返回 404，包括你自己的访问。",
-    // 运行期策略分区（13 项）。生效时机必须如实标注——写「立即生效」会让运维
-    // 改完立刻去验证，然后得出「配置没生效」的错误结论。
+    // 运行期策略分区逐项标明生效时机，区分作业调度、清理与请求。
     runtimePolicyTitle: "运行期策略",
-    runtimePolicyHint: "作业间隔、保留策略与各项阈值（节点本地）",
+    runtimePolicyHint: "作业间隔、保留策略、各项阈值与发布准入配额（节点本地）",
     runtimePolicySaveOne: "保存「{{label}}」",
     runtimePolicySaveOneShort: "保存",
     runtimePolicyNoChange: "该项与当前生效值一致，无需保存",
@@ -151,6 +150,7 @@ export const zh = {
     unitMinutes: "分钟",
     unitHours: "小时",
     unitDays: "天",
+    unitCount: "条",
     unitBytes: "字节",
     unitMegabytes: "MB",
     unitGigabytes: "GB",
@@ -183,11 +183,13 @@ export const zh = {
     runtimePolicyGroupJobIntervals: "作业间隔",
     runtimePolicyGroupRetention: "保留策略",
     runtimePolicyGroupThresholds: "容量与阈值",
+    runtimePolicyGroupAdmissionQuota: "发布准入配额",
     runtimePolicyGroupUpstream: "回源与搜索",
     runtimePolicyTimingJobIntervals: "从下一次调度起生效（运行中的一轮不打断）",
     runtimePolicyTimingNextJobRun: "下一次作业运行时生效",
     runtimePolicyTimingNextCleanup: "下一次清理时生效",
     runtimePolicyTimingNextRequest: "下一次请求生效",
+    runtimePolicyTimingNextPublish: "下一次发布上传起生效",
     runtimePolicyPositiveRequired: "{{label}}必须大于 0（本项没有关闭语义）",
     runtimePolicyNonNegative: "{{label}}不能为负数（0 表示禁用或取消限制）",
     runtimePolicyTooLarge: "{{label}}超出上限 {{max}}",
@@ -230,6 +232,12 @@ export const zh = {
     runtimePolicyCapacityCacheTtlSecondsLabel: "容量缓存有效期（秒）",
     runtimePolicyCapacityCacheTtlSecondsHelp:
       "仪表盘容量聚合结果的缓存有效期；0 = 禁用缓存（每次请求实时聚合，代价是多跑一次全表扫描）。",
+    runtimePolicyAdmissionRepoPendingCountLabel: "单仓库未完成上传上限",
+    runtimePolicyAdmissionRepoPendingCountHelp:
+      "每个仓库默认 4096 条。正在上传、已暂存或待审核的文件都会占用名额，已发布的文件不占用。达到上限后，该仓库的新发布上传会被拒绝（413 发布准入限额）。保存后从下一次上传起按新值检查，临时空间的字节上限仍然适用。",
+    runtimePolicyAdmissionTotalPendingCountLabel: "全实例未完成上传上限",
+    runtimePolicyAdmissionTotalPendingCountHelp:
+      "所有仓库合计默认 32768 条。正在上传、已暂存或待审核的文件都会占用名额，已发布的文件不占用。达到上限后，所有仓库的新发布上传都会被拒绝（413 发布准入限额）。保存后从下一次上传起按新值检查，临时空间的字节上限仍然适用。",
   },
   // 维护与清理。文案刻意把「可恢复」与「不可恢复」分开写：
   // 用户分不清这两者，是这个页面最容易出事的地方。

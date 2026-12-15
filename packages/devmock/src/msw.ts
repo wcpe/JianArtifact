@@ -2034,7 +2034,7 @@ export const handlers = [
       backupAutoIntervalExpr?: string;
       // 受管 mihomo 可执行文件路径（实例级，与代理池无关；空串 = 回到自动探测）。
       mihomoBin?: string;
-      // 运行期策略 13 项（逐项保存时每次只带一个键）。
+      // 运行期策略与发布准入配额（逐项保存时每次只带一个键）。
       blobGcInterval?: number;
       storageCleanupInterval?: number;
       backupOrphanCleanupInterval?: number;
@@ -2048,6 +2048,8 @@ export const handlers = [
       autoBlockBaseSeconds?: number;
       searchTimeoutSeconds?: number;
       capacityCacheTtlSeconds?: number;
+      admissionRepoPendingCount?: number;
+      admissionTotalPendingCount?: number;
     };
     const current = store.settings();
     // mihomo 路径由本文件独立保存（mock 的 store.settings() 没有该字段）。
@@ -2096,7 +2098,7 @@ export const handlers = [
         typeof body.backupRetentionDays === "number"
           ? body.backupRetentionDays
           : current.backupRetentionDays,
-      // 运行期策略 13 项同口径：用 `typeof === "number"` 而非真值判断，
+      // 运行期策略与发布准入配额同口径：用 `typeof === "number"` 而非真值判断，
       // 否则 0（禁用作业 / 不限制）会被当成"没传"而悄悄保留旧值。
       blobGcInterval: num(body.blobGcInterval, current.blobGcInterval),
       storageCleanupInterval: num(body.storageCleanupInterval, current.storageCleanupInterval),
@@ -2117,6 +2119,14 @@ export const handlers = [
       autoBlockBaseSeconds: num(body.autoBlockBaseSeconds, current.autoBlockBaseSeconds),
       searchTimeoutSeconds: num(body.searchTimeoutSeconds, current.searchTimeoutSeconds),
       capacityCacheTtlSeconds: num(body.capacityCacheTtlSeconds, current.capacityCacheTtlSeconds),
+      admissionRepoPendingCount: num(
+        body.admissionRepoPendingCount,
+        current.admissionRepoPendingCount,
+      ),
+      admissionTotalPendingCount: num(
+        body.admissionTotalPendingCount,
+        current.admissionTotalPendingCount,
+      ),
     });
     // 响应里带上 mihomoBin，与 GET /settings 同口径：前端保存后会重拉并据此回填。
     return HttpResponse.json({ ...updated, mihomoBin: mockMihomoBin });

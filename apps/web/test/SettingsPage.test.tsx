@@ -134,10 +134,8 @@ describe("设置页", () => {
     expect(await screen.findByText("已保存")).toBeTruthy();
   });
 
-  // 13 项运行期策略的生效时机**不统一**：作业间隔要等下一轮、请求预算下一次请求就生效。
-  // 一律写「立即生效」会让运维改完立刻验证，然后得出「配置没生效」的结论，
-  // 故按类计数断言——任何一项被错标成别的时机都会让计数对不上。
-  it("运行期策略进入即铺开，13 项按四组呈现且逐项标注生效时机", async () => {
+  // 运行期策略的生效时机各不相同，按类计数以防某项标错时机。
+  it("运行期策略进入即铺开，15 项按五组呈现且逐项标注生效时机", async () => {
     renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
 
     expect(await screen.findByTestId("settings-runtime-policy")).toBeTruthy();
@@ -145,18 +143,26 @@ describe("设置页", () => {
     expect(screen.queryByRole("button", { name: "展开编辑" })).toBeNull();
     expect(screen.getByLabelText("孤儿 blob 回收间隔（秒）")).toBeTruthy();
     expect(screen.getByLabelText("回收站容量上限（字节）")).toBeTruthy();
-    // 5 个作业间隔 / 3 个「下一次作业运行」的保留策略 / 2 个清理类 / 3 个请求预算。
+    expect(screen.getByText("发布准入配额")).toBeTruthy();
+    // 旧接口未返回配额，表单仍要显示默认条数，且不提供单位切换。
+    const repo = screen.getByLabelText<HTMLInputElement>("单仓库未完成上传上限");
+    const total = screen.getByLabelText<HTMLInputElement>("全实例未完成上传上限");
+    expect(repo.value).toBe("4096条");
+    expect(total.value).toBe("32768条");
+    expect(screen.queryByLabelText(/未完成上传上限」的单位/)).toBeNull();
+    // 5 个作业间隔 / 3 个「下一次作业运行」的保留策略 / 2 个清理类 / 2 个准入配额 / 3 个请求预算。
     // 注意「保留策略」组内本是 4 项，其中回收站保留天数在下一次清理时才生效，
     // 因此这里 3 + 2 而不是 4 + 1。
     expect(screen.getAllByText("从下一次调度起生效（运行中的一轮不打断）")).toHaveLength(5);
     expect(screen.getAllByText("下一次作业运行时生效")).toHaveLength(3);
     expect(screen.getAllByText("下一次清理时生效")).toHaveLength(2);
+    expect(screen.getAllByText("下一次发布上传起生效")).toHaveLength(2);
     expect(screen.getAllByText("下一次请求生效")).toHaveLength(3);
   });
 
   // 展开后卡片被外层 flex 压缩会把内容裁掉：卡片自身 overflow: hidden，
-  // 被压到一行多高时其下 12 个输入框既不可见也点不到，
-  // 仅靠「13 项都渲染出来了」的断言发现不了（jsdom 不算布局，只能用样式断言兜住）。
+  // 被压到一行多高时其余输入框既不可见也点不到，
+  // 仅靠渲染数量断言发现不了（jsdom 不算布局，只能用样式断言兜住）。
   it("运行期策略卡片不参与外层 flex 收缩，内容不被裁掉", async () => {
     renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
 
@@ -183,6 +189,82 @@ describe("设置页", () => {
 
     await waitFor(() => expect(api.putSettings).toHaveBeenCalledTimes(1));
     expect(api.putSettings).toHaveBeenCalledWith({ blobGcInterval: 2 * 86400 });
+  });
+
+  it("两项发布准入配额分别按条保存，保留另一项尚未提交的修改", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
+
+    const repo = await screen.findByLabelText<HTMLInputElement>("单仓库未完成上传上限");
+    const total = screen.getByLabelText<HTMLInputElement>("全实例未完成上传上限");
+    await user.clear(repo);
+    await user.type(repo, "8192");
+    expect(screen.getByText("有未保存的改动")).toBeTruthy();
+    await user.clear(total);
+    await user.type(total, "65536");
+
+    await user.click(screen.getByRole("button", { name: "保存「单仓库未完成上传上限」" }));
+    await waitFor(() => expect(api.putSettings).toHaveBeenCalledTimes(1));
+    expect(api.putSettings).toHaveBeenCalledWith({ admissionRepoPendingCount: 8192 });
+    expect(repo.value).toBe("8192条");
+    expect(total.value).toBe("65536条");
+    expect(screen.getByText("有未保存的改动")).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "保存「全实例未完成上传上限」" }));
+    await waitFor(() => expect(api.putSettings).toHaveBeenCalledTimes(2));
+    expect(api.putSettings).toHaveBeenCalledWith({ admissionTotalPendingCount: 65536 });
+    expect(await screen.findByText("已保存")).toBeTruthy();
+    expect(total.value).toBe("65536条");
+  });
+
+  it("发布准入配额只允许 1 到 1000000 条，0 不能解除限制", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
+
+    const label = "单仓库未完成上传上限";
+    const input = await screen.findByLabelText(label);
+    const save = screen.getByRole<HTMLButtonElement>("button", { name: `保存「${label}」` });
+    for (const [value, valid] of [
+      [0, false],
+      [1, true],
+      [1000000, true],
+      [1000001, false],
+    ] as const) {
+      await user.clear(input);
+      await user.type(input, String(value));
+      expect(save.disabled).toBe(!valid);
+    }
+    expect(api.putSettings).not.toHaveBeenCalled();
+  });
+
+  it("清空全实例配额后按回车不会提交上一次输入的条数", async () => {
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
+
+    const input = await screen.findByLabelText("全实例未完成上传上限");
+    await user.clear(input);
+    await user.type(input, "8");
+    await user.clear(input);
+    await user.keyboard("{Enter}");
+    expect(api.putSettings).not.toHaveBeenCalled();
+    expect(screen.getByText("全实例未完成上传上限不能为空")).toBeTruthy();
+  });
+
+  it("发布准入配额用设置表键查询历史并显示条数", async () => {
+    api.getSettingHistory.mockResolvedValueOnce({
+      key: "admission_total_pending_count",
+      entries: [
+        { ts: "2026-10-31T07:43:42Z", actor: "admin", oldValue: "32768", newValue: "65536" },
+      ],
+    });
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
+
+    await user.click(
+      await screen.findByRole("button", { name: "查看「全实例未完成上传上限」的历史" }),
+    );
+    expect(api.getSettingHistory).toHaveBeenCalledWith("admission_total_pending_count");
+    expect(await screen.findByText("32768 条 → 65536 条")).toBeTruthy();
   });
 
   // 输入完成即校验：越界要当场给出可填区间，而不是等点保存才弹全局错误。

@@ -281,10 +281,20 @@ func TestAdmissionCandidateApplicationRestart(t *testing.T) {
 			t.Fatalf("仅意图不应视为封存或硬完整性失败：%+v", bad)
 		}
 	}
-	for _, p := range []string{orphan, interruptedFile, corruptFile} {
-		if _, err := os.Stat(p); err != nil {
-			t.Fatalf("对账不能删证据：%v", err)
-		}
+	// 孤儿文件没有登记行：清扫只按行裁决，绝不能越权触碰无主字节。
+	if _, err := os.Stat(orphan); err != nil {
+		t.Fatalf("对账不能越权删除无主文件：%v", err)
+	}
+	// 中断接收残留的是未封存的残缺字节，没有任何推进方与保全依附，
+	// 行在首轮回收转 rejected 后同轮归还磁盘；登记行与事件留库作历史。
+	if _, err := os.Stat(interruptedFile); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("中断接收的残缺字节必须归还磁盘：%v", err)
+	}
+	// corrupt.txt 的拒绝是状态查询时惰性验证落锤的，晚于本进程唯一一轮
+	// 清扫（60 秒节流下不会再有第二轮），字节归还需等下一轮回收；
+	// 终态字节必归还的语义由领域层清扫测试钉住，此处不依赖时序侥幸。
+	if _, err := os.Stat(corruptFile); err != nil {
+		t.Fatalf("惰性拒绝的字节在本轮清扫后仍应留存：%v", err)
 	}
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
 		req, err := http.NewRequest(method, http2.URL+"/repository/"+repo.Name+"/private.txt", nil)

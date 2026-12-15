@@ -69,7 +69,12 @@ const (
 	// 回收站（维护与清理控制台，单独成组）。
 	EnvTrashRetentionDays = "JIAN_TRASH_RETENTION_DAYS" // 回收站保留天数；0 = 不自动清理
 	EnvTrashMaxBytes      = "JIAN_TRASH_MAX_BYTES"      // 回收站字节上限；0 = 不限制（超限拒绝新清理）
-	EnvTrashGCInterval    = "JIAN_TRASH_GC_INTERVAL"    // 回收站保留期回收作业间隔，单位秒；0 禁用
+	// 接收中、已封存、待审共同计入未完成条数，条数与字节上限独立生效。
+	EnvAdmissionRepoPendingCount  = "JIAN_ADMISSION_REPO_PENDING_COUNT"  // 单仓库未完成候选条数上限
+	EnvAdmissionTotalPendingCount = "JIAN_ADMISSION_TOTAL_PENDING_COUNT" // 全实例未完成候选条数上限
+	// 超时仅作用于同一进程内已不活跃的接收。活跃上传不受影响，已封存和待审按各自期限处理。
+	EnvAdmissionStuckTimeoutSeconds = "JIAN_ADMISSION_STUCK_TIMEOUT_SECONDS" // 卡死候选回收超时，单位秒
+	EnvTrashGCInterval              = "JIAN_TRASH_GC_INTERVAL"               // 回收站保留期回收作业间隔，单位秒；0 禁用
 
 	// 上游断路器补强：auto-block 退避起始时长，单位秒。
 	EnvAutoBlockBaseSeconds = "JIAN_AUTO_BLOCK_BASE_SECONDS" // proxy 上游首次失败的阻止窗口时长；非正数回落默认
@@ -118,7 +123,14 @@ const (
 	// 上限给具体值而不是「不限制」：回收站本身占盘，反复清理会把磁盘占满而不自知。
 	defaultTrashRetentionDays = 7
 	defaultTrashMaxBytes      = 2 << 30 // 2 GiB
-	defaultTrashGCInterval    = 24 * time.Hour
+	// 私有候选条数上限默认值：单仓 4096、全局 32768。
+	// 环境变量仅作为首次播种的初值，此后以设置表为准并支持运行期热改。
+	DefaultAdmissionRepoPendingCount  int64 = 4096
+	DefaultAdmissionTotalPendingCount int64 = 32768
+	// MaxAdmissionPendingCount 是两项条数配额的共同上限，配置、接口与领域读取统一复用。
+	MaxAdmissionPendingCount            int64 = 1_000_000
+	defaultAdmissionStuckTimeoutSeconds       = 3600
+	defaultTrashGCInterval                    = 24 * time.Hour
 	// 自动备份与保留策略的默认值。
 	//
 	// 间隔默认 0 = **关闭**。这一条是**有意**的，不是遗漏：
@@ -264,6 +276,13 @@ type Config struct {
 	TrashMaxBytes int64
 	// TrashGCInterval 是回收站保留期回收作业间隔；0 禁用。
 	TrashGCInterval time.Duration
+	// AdmissionRepoPendingCount 是单仓库未完成私有候选条数上限的初值。
+	// 条数与字节是两套独立配额：条数占满时即使磁盘余量充足也会拒绝新发布。
+	AdmissionRepoPendingCount int64
+	// AdmissionTotalPendingCount 是全实例未完成私有候选条数上限的初值。
+	AdmissionTotalPendingCount int64
+	// AdmissionStuckTimeoutSeconds 是当前进程内非活跃接收的回收超时秒数。
+	AdmissionStuckTimeoutSeconds int64
 	// BackupAutoInterval 是周期化自动备份作业的间隔；0 禁用（作业不注册）。
 	// 调度间隔在启动时固定、不支持运行时热改——改它需要重启进程（见 docs/OPERATIONS.md）。
 	BackupAutoInterval time.Duration
@@ -445,48 +464,51 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		DataDir:                     absData,
-		HTTPAddr:                    envOr(EnvHTTPAddr, defaultHTTPAddr),
-		SourcePolicy:                sourcePolicy,
-		DBPath:                      filepath.Join(absData, dbFileName),
-		BlobDir:                     blobDir,
-		JWTSecret:                   secret,
-		MigrationCredentialKey:      migrationCredentialKey,
-		MfaFactorKey:                mfaFactorKey,
-		OutboundProxyKey:            outboundProxyKey,
-		MihomoBin:                   strings.TrimSpace(os.Getenv(EnvMihomoBin)),
-		MihomoBinAPIEnabled:         envBool(EnvMihomoBinAPI),
-		UpstreamTimeout:             upstreamTimeout(),
-		AutoBlockBaseSeconds:        autoBlockBase(),
-		PublicURL:                   os.Getenv(EnvPublicURL),
-		EnabledFormats:              enabledFormats,
-		BlobGCInterval:              blobGCInterval(),
-		UpstreamProbeInterval:       upstreamProbeInterval(),
-		StorageCleanupInterval:      storageCleanupInterval(),
-		StorageMetadataRetention:    storageMetadataRetention(),
-		StorageTempMaxAge:           storageTempMaxAge(),
-		TrashRetentionDays:          trashRetentionDays(),
-		TrashMaxBytes:               trashMaxBytes(),
-		TrashGCInterval:             trashGCInterval(),
-		BackupAutoInterval:          backupAutoInterval(),
-		BackupKeepLast:              backupKeepLast(),
-		BackupRetentionDays:         backupRetentionDays(),
-		BackupOrphanCleanupInterval: backupOrphanCleanupInterval(),
-		BackupOrphanGrace:           backupOrphanGrace(),
-		SearchTimeout:               searchTimeout(),
-		CapacityCacheTTL:            capacityCacheTTL(),
-		GroupMemberTimeout:          groupMemberTimeout(),
-		NegativeCacheTTL:            negativeCacheTTL(),
-		SQLiteMaxConns:              sqliteMaxConns(),
-		TLSAddr:                     envOr(EnvTLSAddr, ""),
-		TLSCert:                     os.Getenv(EnvTLSCert),
-		TLSKey:                      os.Getenv(EnvTLSKey),
-		OIDC:                        oidc,
-		LDAP:                        ldap,
-		SMTP:                        smtpConfig(),
-		QQ:                          qqConfig(),
-		RestartUnit:                 envOr(EnvRestartUnit, defaultRestartUnit),
-		RestartScope:                restartScope(),
+		DataDir:                      absData,
+		HTTPAddr:                     envOr(EnvHTTPAddr, defaultHTTPAddr),
+		SourcePolicy:                 sourcePolicy,
+		DBPath:                       filepath.Join(absData, dbFileName),
+		BlobDir:                      blobDir,
+		JWTSecret:                    secret,
+		MigrationCredentialKey:       migrationCredentialKey,
+		MfaFactorKey:                 mfaFactorKey,
+		OutboundProxyKey:             outboundProxyKey,
+		MihomoBin:                    strings.TrimSpace(os.Getenv(EnvMihomoBin)),
+		MihomoBinAPIEnabled:          envBool(EnvMihomoBinAPI),
+		UpstreamTimeout:              upstreamTimeout(),
+		AutoBlockBaseSeconds:         autoBlockBase(),
+		PublicURL:                    os.Getenv(EnvPublicURL),
+		EnabledFormats:               enabledFormats,
+		BlobGCInterval:               blobGCInterval(),
+		UpstreamProbeInterval:        upstreamProbeInterval(),
+		StorageCleanupInterval:       storageCleanupInterval(),
+		StorageMetadataRetention:     storageMetadataRetention(),
+		StorageTempMaxAge:            storageTempMaxAge(),
+		TrashRetentionDays:           trashRetentionDays(),
+		TrashMaxBytes:                trashMaxBytes(),
+		TrashGCInterval:              trashGCInterval(),
+		AdmissionRepoPendingCount:    admissionRepoPendingCount(),
+		AdmissionTotalPendingCount:   admissionTotalPendingCount(),
+		AdmissionStuckTimeoutSeconds: admissionStuckTimeoutSeconds(),
+		BackupAutoInterval:           backupAutoInterval(),
+		BackupKeepLast:               backupKeepLast(),
+		BackupRetentionDays:          backupRetentionDays(),
+		BackupOrphanCleanupInterval:  backupOrphanCleanupInterval(),
+		BackupOrphanGrace:            backupOrphanGrace(),
+		SearchTimeout:                searchTimeout(),
+		CapacityCacheTTL:             capacityCacheTTL(),
+		GroupMemberTimeout:           groupMemberTimeout(),
+		NegativeCacheTTL:             negativeCacheTTL(),
+		SQLiteMaxConns:               sqliteMaxConns(),
+		TLSAddr:                      envOr(EnvTLSAddr, ""),
+		TLSCert:                      os.Getenv(EnvTLSCert),
+		TLSKey:                       os.Getenv(EnvTLSKey),
+		OIDC:                         oidc,
+		LDAP:                         ldap,
+		SMTP:                         smtpConfig(),
+		QQ:                           qqConfig(),
+		RestartUnit:                  envOr(EnvRestartUnit, defaultRestartUnit),
+		RestartScope:                 restartScope(),
 	}, nil
 }
 
@@ -978,6 +1000,52 @@ func trashMaxBytes() int64 {
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil || n < 0 {
 		return defaultTrashMaxBytes
+	}
+	return n
+}
+
+// admissionRepoPendingCount 解析单仓库未完成候选的条数上限初值。
+func admissionRepoPendingCount() int64 {
+	return admissionPendingCount(EnvAdmissionRepoPendingCount, DefaultAdmissionRepoPendingCount)
+}
+
+// admissionTotalPendingCount 解析全实例未完成候选的条数上限初值。
+func admissionTotalPendingCount() int64 {
+	return admissionPendingCount(EnvAdmissionTotalPendingCount, DefaultAdmissionTotalPendingCount)
+}
+
+// admissionPendingCount 与设置页使用相同的边界，避免将无效配额播种到设置表。
+func admissionPendingCount(key string, fallback int64) int64 {
+	raw := os.Getenv(key)
+	if raw == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		fmt.Fprintf(os.Stderr, "警告：%s 必须为正整数，已回退默认 %d 条。\n", key, fallback)
+		return fallback
+	}
+	if n > MaxAdmissionPendingCount {
+		fmt.Fprintf(os.Stderr, "警告：%s=%d 超过上限 %d 条，已按上限使用。\n", key, n, MaxAdmissionPendingCount)
+		return MaxAdmissionPendingCount
+	}
+	return n
+}
+
+// admissionStuckTimeoutSeconds 在配置缺失、非法或非正时取默认值。
+func admissionStuckTimeoutSeconds() int64 {
+	return positiveInt64Or(EnvAdmissionStuckTimeoutSeconds, defaultAdmissionStuckTimeoutSeconds)
+}
+
+// positiveInt64Or 读取正整数环境变量，缺省、非法或非正数一律回落缺省值。
+func positiveInt64Or(key string, fallback int64) int64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return fallback
 	}
 	return n
 }

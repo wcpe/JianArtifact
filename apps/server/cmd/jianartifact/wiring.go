@@ -327,6 +327,10 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 		_ = db.Close()
 		return nil, fmt.Errorf("初始化运行期策略设置：%w", err)
 	}
+	if err := seedAdmissionPendingCountSettings(settingRepo, cfg); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("初始化发布准入配额：%w", err)
+	}
 	// 播种之后按**生效值**再注入一次：上面两处 setter 用的是环境变量解析结果，
 	// 而 setting 表可能已被界面改过且跨重启保留（环境变量此时已不是真源）。
 	applyProxyTuningSettings(settingSvc, assetSvc)
@@ -676,42 +680,49 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 		ldapAuth = ldapVerifier.Authenticate
 	}
 
+	// 协议、迁移和定时作业共用同一服务，以便识别当前进程的活跃上传。
+	admissionSvc := domain.NewAdmissionService(db, blobs, userRepo, repoRepo, freeze)
+	admissionSvc.SetAssetService(assetSvc)
+	admissionSvc.SetPendingCountLimits(
+		effectiveAdmissionPendingCount(settingSvc.AdmissionRepoPendingCount, cfg.AdmissionRepoPendingCount),
+		effectiveAdmissionPendingCount(settingSvc.AdmissionTotalPendingCount, cfg.AdmissionTotalPendingCount),
+	)
+	admissionSvc.SetStuckTimeout(cfg.AdmissionStuckTimeoutSeconds)
+	cargoSvc.SetAdmission(admissionSvc)
+	// 安全治理 §3.6：迁移写回逐项经私有候选，身份绑定原发起人并实时复核。
+	migRunner.SetAdmission(admissionSvc, cfg.SourcePolicy.Version(), func(task *repository.MigrationTask) (*auth.Principal, error) {
+		if task == nil || !task.InitiatorUserID.Valid || task.InitiatorUserID.Int64 <= 0 {
+			return nil, domain.ErrAdmissionForbidden
+		}
+		u, err := userSvc.Get(task.InitiatorUserID.Int64)
+		if err != nil || u.Status != "active" {
+			return nil, domain.ErrAdmissionForbidden
+		}
+		// 凭据复核需账号代次：内部主体按当前代次绑定，账号代次变更即在途任务失效。
+		ca, err := userRepo.CredentialAccountByID(context.Background(), u.ID)
+		if err != nil {
+			return nil, domain.ErrAdmissionForbidden
+		}
+		return &auth.Principal{
+			UserID: u.ID, Username: u.Username, Role: u.Role,
+			Kind: auth.KindInternal, AuthSource: task.InitiatorAuthSource,
+			AccountEpoch: ca.Epoch,
+		}, nil
+	})
+	// 无上传时仍按分钟回收，与上传入口共用节流窗口。
+	registerAdmissionReapJob(schedulerSvc, time.Minute, admissionSvc.ReapStale)
+
 	return &appServices{
-		db:                  db,
-		mihomoBinAPIEnabled: cfg.MihomoBinAPIEnabled,
-		users:               userRepo,
-		authSvc:             authSvc,
-		mfaSvc:              mfaSvc,
-		incidentSvc:         incidentSvc,
-		findingSvc:          findingSvc,
-		securityAudit:       securityAudit,
-		securityAuditQuery:  securityAuditQuery,
-		admission: func() *domain.AdmissionService {
-			s := domain.NewAdmissionService(db, blobs, userRepo, repoRepo, freeze)
-			s.SetAssetService(assetSvc)
-			cargoSvc.SetAdmission(s)
-			// 安全治理 §3.6：迁移写回逐项经私有候选，身份绑定原发起人并实时复核。
-			migRunner.SetAdmission(s, cfg.SourcePolicy.Version(), func(task *repository.MigrationTask) (*auth.Principal, error) {
-				if task == nil || !task.InitiatorUserID.Valid || task.InitiatorUserID.Int64 <= 0 {
-					return nil, domain.ErrAdmissionForbidden
-				}
-				u, err := userSvc.Get(task.InitiatorUserID.Int64)
-				if err != nil || u.Status != "active" {
-					return nil, domain.ErrAdmissionForbidden
-				}
-				// 凭据复核需账号代次：内部主体按当前代次绑定，账号代次变更即在途任务失效。
-				ca, err := userRepo.CredentialAccountByID(context.Background(), u.ID)
-				if err != nil {
-					return nil, domain.ErrAdmissionForbidden
-				}
-				return &auth.Principal{
-					UserID: u.ID, Username: u.Username, Role: u.Role,
-					Kind: auth.KindInternal, AuthSource: task.InitiatorAuthSource,
-					AccountEpoch: ca.Epoch,
-				}, nil
-			})
-			return s
-		}(),
+		db:                   db,
+		mihomoBinAPIEnabled:  cfg.MihomoBinAPIEnabled,
+		users:                userRepo,
+		authSvc:              authSvc,
+		mfaSvc:               mfaSvc,
+		incidentSvc:          incidentSvc,
+		findingSvc:           findingSvc,
+		securityAudit:        securityAudit,
+		securityAuditQuery:   securityAuditQuery,
+		admission:            admissionSvc,
 		userSvc:              userSvc,
 		tokenSvc:             tokenSvc,
 		repoSvc:              repoSvc,
@@ -890,6 +901,22 @@ func seedRuntimePolicySettings(settings *repository.SettingRepo, cfg *config.Con
 		}
 	}
 	return nil
+}
+
+// seedAdmissionPendingCountSettings 逐键播种发布准入配额，保留设置页已经保存的值。
+func seedAdmissionPendingCountSettings(settings *repository.SettingRepo, cfg *config.Config) error {
+	if err := seedSettingDefault(settings, domain.SettingKeyAdmissionRepoPendingCount, strconv.FormatInt(cfg.AdmissionRepoPendingCount, 10)); err != nil {
+		return err
+	}
+	return seedSettingDefault(settings, domain.SettingKeyAdmissionTotalPendingCount, strconv.FormatInt(cfg.AdmissionTotalPendingCount, 10))
+}
+
+// effectiveAdmissionPendingCount 优先使用设置表，仅在缺键或值非法时回退启动配置。
+func effectiveAdmissionPendingCount(get func() (int64, bool), fallback int64) int64 {
+	if limit, ok := get(); ok {
+		return limit
+	}
+	return fallback
 }
 
 // effectivePolicyDuration 返回一项「0 有语义」的时长类策略的**当前生效值**。
@@ -1092,6 +1119,11 @@ func (s *appServices) handlers(version string, checks []func() error) *api.Handl
 		// 静默失配——SetInterval 对未知作业名只返回 false，不报错。
 		OnRuntimePolicyChange: func(key string, d time.Duration) {
 			s.applyRuntimePolicyChange(key, d)
+		},
+		OnAdmissionPendingCountChange: func(repoLimit, totalLimit int64) {
+			if s.admission != nil {
+				s.admission.SetPendingCountLimits(repoLimit, totalLimit)
+			}
 		},
 		// 回收站容量上限（字节，0 = 不限制）。量纲不是时长，故单独一条回调。
 		OnTrashCapacityChange: func(maxBytes int64) {

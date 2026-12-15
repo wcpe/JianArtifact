@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/wcpe/jianartifact/apps/server/internal/config"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
@@ -55,6 +56,9 @@ type SettingsUpdate struct {
 	// proxy/group 读路径调优两项（运行时可改，保存后经装配层回调热生效，无需重启）。
 	GroupMemberTimeout *int
 	NegativeCacheTTL   *int
+	// 发布准入配额由设置页按需修改，保存后从下一次候选登记起生效。
+	AdmissionRepoPendingCount  *int64
+	AdmissionTotalPendingCount *int64
 	// 运行期策略 13 项（作业间隔 / 保留策略 / 容量与阈值）。生效方式各不相同，
 	// 逐项说明见各键定义处的注释：作业间隔靠调度器 SetInterval 热改，
 	// 保留策略由作业每轮现读，容量与阈值经装配层回调注入对应服务。
@@ -276,6 +280,38 @@ func (s *SettingService) GroupMemberTimeoutSecs() int {
 // 只有 ok=true 且 secs==0 才是关闭；ok=false 时调用方必须回退环境变量/默认值。
 func (s *SettingService) NegativeCacheTTLSecs() (secs int, ok bool) {
 	return s.nonNegativeIntSettingOK(SettingKeyNegativeCacheTTL)
+}
+
+// 发布准入配额由环境变量首次播种，此后读取本节点的设置表。
+const (
+	SettingKeyAdmissionRepoPendingCount  = "admission_repo_pending_count"  // 单仓库未完成私有候选条数上限
+	SettingKeyAdmissionTotalPendingCount = "admission_total_pending_count" // 全实例未完成私有候选条数上限
+)
+
+// AdmissionRepoPendingCount 返回单仓库未完成候选条数上限及其是否有效。
+func (s *SettingService) AdmissionRepoPendingCount() (int64, bool) {
+	return s.admissionPendingCount(SettingKeyAdmissionRepoPendingCount)
+}
+
+// AdmissionTotalPendingCount 返回全实例未完成候选条数上限及其是否有效。
+func (s *SettingService) AdmissionTotalPendingCount() (int64, bool) {
+	return s.admissionPendingCount(SettingKeyAdmissionTotalPendingCount)
+}
+
+// 表中异常大值也受统一上限约束，缺键或非法时由调用方回退。
+func (s *SettingService) admissionPendingCount(key string) (int64, bool) {
+	v, err := s.getRaw(key)
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, false
+	}
+	if n > config.MaxAdmissionPendingCount {
+		return config.MaxAdmissionPendingCount, true
+	}
+	return n, true
 }
 
 // 运行期策略 13 项的设置键：作业多久跑一次、保留多久、容量与阈值多大。
@@ -583,6 +619,8 @@ func isNodeLocalSetting(key string) bool {
 		// proxy/group 调优两项同属节点本地：成员确认预算取决于本节点到上游的时延，
 		// 负缓存 TTL 约束的是本进程内存态的存活期（理由见键定义处的注释）。
 		SettingKeyGroupMemberTimeout, SettingKeyNegativeCacheTTL,
+		// 私有候选占用本节点的暂存空间，准入配额随本节点的磁盘和审核能力配置。
+		SettingKeyAdmissionRepoPendingCount, SettingKeyAdmissionTotalPendingCount,
 		// 运行期策略 13 项全部是节点本地，理由与 group_member_timeout 同源：
 		// 它们约束的是「本节点怎么用自己的磁盘、多久跑一次自己的作业、本进程缓存活多久」，
 		// 而磁盘容量、IO 余量、上游时延在节点之间本来就不同。
@@ -676,6 +714,12 @@ func settingValues(update SettingsUpdate) []repository.SettingValue {
 	// 与其余 12 项的 int 不同，无法塞进上面那张表。
 	if update.TrashMaxBytes != nil {
 		values = append(values, repository.SettingValue{Key: SettingKeyTrashMaxBytes, Value: strconv.FormatInt(*update.TrashMaxBytes, 10)})
+	}
+	if update.AdmissionRepoPendingCount != nil {
+		values = append(values, repository.SettingValue{Key: SettingKeyAdmissionRepoPendingCount, Value: strconv.FormatInt(*update.AdmissionRepoPendingCount, 10)})
+	}
+	if update.AdmissionTotalPendingCount != nil {
+		values = append(values, repository.SettingValue{Key: SettingKeyAdmissionTotalPendingCount, Value: strconv.FormatInt(*update.AdmissionTotalPendingCount, 10)})
 	}
 	// Mihomo 二进制路径：空串是合法取值（= 回到默认探测顺序），照写不跳过。
 	if update.MihomoBin != nil {
