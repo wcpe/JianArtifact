@@ -202,7 +202,7 @@
 
 ```bash
 cd apps/server
-task bench                                     # 全部基准（go test -run '^ -bench . -benchmem ./internal/...）
+task bench                                     # 全部基准（go test -run '^$' -bench . -benchmem ./internal/...）
 task bench -- -bench 'StoreOpen' -count=10     # 按名过滤 + 多轮采样（`--` 之后的参数原样透传）
 cd ../.. && make bench                         # 根目录等价入口（委托 task bench）
 ```
@@ -240,7 +240,7 @@ cd ../.. && make bench                         # 根目录等价入口（委托 
 ```bash
 cd apps/server
 mkdir -p ../../.tmp
-go test -run '^ ../../.tmp/bench-before.txt -bench . -benchmem -count=10 ./internal/... > ../../.tmp/bench-before.txt
+go test -run '^$' -bench . -benchmem -count=10 ./internal/... > ../../.tmp/bench-before.txt
 # 切到另一版本（或改完代码）后重跑同样一条，输出到 ../../.tmp/bench-after.txt
 go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261009192801-be2c69fb417e ../../.tmp/bench-before.txt ../../.tmp/bench-after.txt
 ```
