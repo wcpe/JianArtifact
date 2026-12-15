@@ -230,9 +230,10 @@ func TestTransitionCandidatesTxKeepsTerminal(t *testing.T) {
 	}
 }
 
-// TestTerminalSweepSelection 钉住已发布字节清扫的选取与标记闭环：
-// 只选 published 且 bytes_swept=0 的行——rejected/expired 是证据，
-// 不得由回收器清扫；标记后不再出现，避免每轮重扫全部历史行。
+// TestTerminalSweepSelection 钉住终态字节清扫的选取与标记闭环：
+// published/rejected/expired 三种终态都入选——终态内容已无任何推进方，
+// 只进不出会把磁盘喂给攻击者；未完成态（awaiting_review 等）绝不入选；
+// 活跃保全命中的终态行被豁免；标记后不再出现，避免每轮重扫全部历史行。
 func TestTerminalSweepSelection(t *testing.T) {
 	t.Parallel()
 	db := openAdmissionTestDB(t)
@@ -241,11 +242,11 @@ func TestTerminalSweepSelection(t *testing.T) {
 
 	pubKey := strings.Repeat("c", 32)
 	pubOp := insertCandidate(t, db, "published", "cur-boot", pubKey, now-100, now+3600)
-	// 证据类终态与未完成态都不参与清扫选取。
 	rejKey := strings.Repeat("d", 32)
-	insertCandidate(t, db, "rejected", "cur-boot", rejKey, now-100, now+3600)
+	rejOp := insertCandidate(t, db, "rejected", "cur-boot", rejKey, now-100, now+3600)
 	expKey := strings.Repeat("e", 32)
-	insertCandidate(t, db, "expired", "cur-boot", expKey, now-100, now+3600)
+	expOp := insertCandidate(t, db, "expired", "cur-boot", expKey, now-100, now+3600)
+	// 未完成态即使行龄很长也不参与清扫：它仍可能推进。
 	insertCandidate(t, db, "awaiting_review", "cur-boot", strings.Repeat("f", 32), now-100, now+3600)
 
 	var rows []repository.AdmissionCandidateRow
@@ -257,13 +258,22 @@ func TestTerminalSweepSelection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("选取终态：%v", err)
 	}
-	if len(rows) != 1 || rows[0].ObjectKey != pubKey {
-		t.Fatalf("未清扫行应只有已发布候选，实际 %v", rows)
+	got := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		got[row.ObjectKey] = true
+	}
+	for _, key := range []string{pubKey, rejKey, expKey} {
+		if !got[key] {
+			t.Fatalf("终态行 %s 应入选清扫，实际 %v", key, rows)
+		}
+	}
+	if len(rows) != 3 {
+		t.Fatalf("未完成态不得入选，期望 3 行，实际 %v", rows)
 	}
 
 	// 标记后必须从后续选取中消失。
 	err = candidates.Write(context.Background(), func(tx *sqlx.Tx) error {
-		return candidates.MarkBytesSweptTx(context.Background(), tx, []string{pubOp})
+		return candidates.MarkBytesSweptTx(context.Background(), tx, []string{pubOp, rejOp, expOp})
 	}, func(commit func() error) error { return commit() })
 	if err != nil {
 		t.Fatalf("标记：%v", err)

@@ -92,9 +92,11 @@ func candidateState(t *testing.T, db *persistence.DB, operationID string) (state
 
 // TestReapStaleCrossBootReceivingRejected 钉住跨重启残留接收行的回收语义：
 // 旧进程退出后无人能再封存它，必须推进到 rejected 归还条数配额；
-// 但行本身是登记历史，不得删除——原发起人重启后仍要能按原操作号查询，
+// 行本身是登记历史，不得删除——原发起人重启后仍要能按原操作号查询，
 // 「查不到」会让上传方无法解释自己的字节去了哪里。
 // 接收中断从未封存，error_code 必须留空：它既不是完整性失败也不是人工驳回。
+// 中断接收的残留是未封存的残缺字节，没有任何事实与保全可依附，
+// 同轮回收即归还磁盘——只进不出会把磁盘喂给反复投递垃圾的攻击者。
 func TestReapStaleCrossBootReceivingRejected(t *testing.T) {
 	t.Parallel()
 	svc, db, blobs := newAdmissionReapHarness(t)
@@ -115,9 +117,12 @@ func TestReapStaleCrossBootReceivingRejected(t *testing.T) {
 	if state != "rejected" || code != "" || version != 2 {
 		t.Fatalf("跨重启残留接收行应转为 rejected（空失败码、版本递增）：state=%q code=%q version=%d", state, code, version)
 	}
-	// 证据保全：行与私有字节都留着，删除不由回收器单方决定。
-	if !privateCandidateReadable(blobs, key) {
-		t.Fatal("转为 rejected 不等于删除证据，私有字节必须保留")
+	// 行保留作登记历史，但残缺字节当轮归还。
+	if n := countReapTable(t, db, "private_admission_candidate"); n != 1 {
+		t.Fatalf("候选行应保留作登记历史，实际剩余 %d", n)
+	}
+	if privateCandidateReadable(blobs, key) {
+		t.Fatal("中断接收的残缺字节必须归还，不得永久占用磁盘")
 	}
 }
 
@@ -162,10 +167,16 @@ func TestReapStaleActiveReceivingExempt(t *testing.T) {
 	if state, _, _ := candidateState(t, db, opID); state != "rejected" {
 		t.Fatalf("接收结束后应转为 rejected，实际 %q", state)
 	}
+	// 接收中断的残缺字节无任何推进方，同轮归还磁盘；行保留作登记历史。
+	if privateCandidateReadable(blobs, key) {
+		t.Fatal("接收结束后残缺字节必须归还，不得永久占用磁盘")
+	}
 }
 
 // TestReapStaleExpiredPendingExpired 钉住寿命到期的收敛方向：
-// 已过 expires_unix 的未完成候选转为 expired（而非删除），配额归还且状态可查。
+// 已过 expires_unix 的未完成候选转为 expired（而非删除），配额归还且状态可查；
+// 封存过的字节在同轮清扫归还——扫描事实与登记历史就是它们的全部证据，
+// 字节本身不再承载任何待决语义。
 func TestReapStaleExpiredPendingExpired(t *testing.T) {
 	t.Parallel()
 	svc, db, blobs := newAdmissionReapHarness(t)
@@ -190,16 +201,20 @@ func TestReapStaleExpiredPendingExpired(t *testing.T) {
 			t.Fatalf("到期候选应转为 expired（空失败码）：state=%q code=%q", state, code)
 		}
 	}
-	// 到期只推进状态，字节留待与保全共同裁决。
-	if !privateCandidateReadable(blobs, stagedKey) || !privateCandidateReadable(blobs, reviewKey) {
-		t.Fatal("到期不等于删除证据，私有字节必须保留")
+	// 到期后字节归还，行与事实保留作登记历史。
+	if n := countReapTable(t, db, "private_admission_candidate"); n != 2 {
+		t.Fatalf("到期行应保留作登记历史，实际剩余 %d", n)
+	}
+	if privateCandidateReadable(blobs, stagedKey) || privateCandidateReadable(blobs, reviewKey) {
+		t.Fatal("到期候选的字节必须归还，不得永久占用磁盘")
 	}
 }
 
-// TestReapStalePublishedByteSweep 钉住已发布候选的字节清扫闭环：
-// published 行保留作登记历史，但私有拷贝与活动存储重复，每发布一个制品
-// 就泄漏一份；清扫后 bytes_swept 置位，后续轮次不再重复扫描——没有这道标记，
-// 清扫成本随发布时间无界增长。
+// TestReapStalePublishedByteSweep 钉住终态字节清扫闭环：
+// published 行的私有副本与活动存储重复，rejected 行的内容已无推进方——
+// 两者的字节都应归还，否则每发布或每拒一个制品就泄漏一份磁盘；
+// 清扫后 bytes_swept 置位，后续轮次不再重复扫描——没有这道标记，
+// 清扫成本随运行时间无界增长。行本身保留作登记历史。
 func TestReapStalePublishedByteSweep(t *testing.T) {
 	t.Parallel()
 	svc, db, blobs := newAdmissionReapHarness(t)
@@ -208,7 +223,6 @@ func TestReapStalePublishedByteSweep(t *testing.T) {
 	pubKey := strings.Repeat("5", 32)
 	insertReapCandidate(t, db, "published", svc.bootID, pubKey, now-100, now+3600)
 	stageReapBytes(t, blobs, pubKey)
-	// rejected 是证据，字节不得被同期清扫。
 	rejKey := strings.Repeat("6", 32)
 	insertReapCandidate(t, db, "rejected", svc.bootID, rejKey, now-100, now+3600)
 	stageReapBytes(t, blobs, rejKey)
@@ -226,16 +240,16 @@ func TestReapStalePublishedByteSweep(t *testing.T) {
 	if privateCandidateReadable(blobs, pubKey) {
 		t.Fatal("已发布候选的私有字节应被归还")
 	}
-	if !privateCandidateReadable(blobs, rejKey) {
-		t.Fatal("rejected 证据字节不得由回收器删除")
+	if privateCandidateReadable(blobs, rejKey) {
+		t.Fatal("rejected 终态字节必须归还，不得只进不出")
 	}
 	var swept int
 	if err := db.GetContext(context.Background(), &swept,
 		`SELECT COUNT(*) FROM private_admission_candidate WHERE bytes_swept=1`); err != nil {
 		t.Fatalf("查询标记：%v", err)
 	}
-	if swept != 1 {
-		t.Fatalf("bytes_swept 标记 = %d，期望 1（只标已发布行）", swept)
+	if swept != 2 {
+		t.Fatalf("bytes_swept 标记 = %d，期望 2（两类终态行都已归还）", swept)
 	}
 
 	// 第二轮：已标记，不应再有任何动作也不报错——幂等收敛。
@@ -245,6 +259,59 @@ func TestReapStalePublishedByteSweep(t *testing.T) {
 	}
 	if n := countReapTable(t, db, "private_admission_candidate"); n != 2 {
 		t.Fatalf("二轮后终态行仍应保留，实际 %d", n)
+	}
+}
+
+// TestReapStaleEvidenceHoldProtected 钉住保全先赢的裁决边界：
+// 摘要被活跃保全命中的终态候选，字节必须原样保留——保全不随状态撤销；
+// 保全释放后，同一行在下一轮自然入选归还。
+func TestReapStaleEvidenceHoldProtected(t *testing.T) {
+	t.Parallel()
+	svc, db, blobs := newAdmissionReapHarness(t)
+	now := time.Now().Unix()
+
+	key := strings.Repeat("7", 32)
+	opID := insertReapCandidate(t, db, "rejected", svc.bootID, key, now-100, now+3600)
+	stageReapBytes(t, blobs, key)
+	digest := strings.Repeat("0", 64) // insertReapCandidate 的固定 blob_hash
+	uid, err := repository.NewUserRepo(db).Create("hold-owner", "hash", "user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO security_action(action_id,action_type,state,actor_user_id,reason,action_digest,idempotency_key,expires_at,created_at)
+		VALUES ('hold','hold_evidence','applied',?,'保全测试','digest','once',?,?)`, uid, now+60, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO evidence_hold(hold_id,object_id,digest,action_id,created_at) VALUES (?,?,?,'hold',?)`,
+		"eh-1", opID, "sha256:"+digest, now); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.ReapStale(context.Background()); err != nil {
+		t.Fatalf("回收：%v", err)
+	}
+	if !privateCandidateReadable(blobs, key) {
+		t.Fatal("活跃保全命中的字节不得被清扫")
+	}
+	var swept int
+	if err := db.GetContext(context.Background(), &swept,
+		`SELECT COUNT(*) FROM private_admission_candidate WHERE operation_id=? AND bytes_swept=1`, opID); err != nil {
+		t.Fatalf("查询标记：%v", err)
+	}
+	if swept != 0 {
+		t.Fatal("保全中的行不得标记 bytes_swept")
+	}
+
+	// 保全释放后，下一轮正常归还。
+	if _, err := db.Exec(`UPDATE evidence_hold SET state='released'`); err != nil {
+		t.Fatal(err)
+	}
+	svc.lastReapUnix.Store(0)
+	if _, err := svc.ReapStale(context.Background()); err != nil {
+		t.Fatalf("二轮回收：%v", err)
+	}
+	if privateCandidateReadable(blobs, key) {
+		t.Fatal("保全释放后字节应归还")
 	}
 }
 

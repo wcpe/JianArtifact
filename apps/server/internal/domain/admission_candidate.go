@@ -978,7 +978,8 @@ const admissionReapInterval = time.Minute
 const admissionDefaultStuckTimeoutSeconds = 3600
 
 // ReapStale 收尾旧进程和超时的非活跃接收，推进已到期候选，保留原操作号和历史。
-// 返回本轮归还的名额数。已发布私有副本的分批清扫不影响配额。
+// 返回本轮归还的名额数。终态私有字节的分批清扫不影响配额：行离开三态时
+// 条数与字节占用就已从 SumPendingTx 归还，清扫只决定磁盘何时真正释放。
 func (s *AdmissionService) ReapStale(ctx context.Context) (int, error) {
 	now := time.Now()
 	last := s.lastReapUnix.Load()
@@ -1057,7 +1058,9 @@ func (s *AdmissionService) ReapStale(ctx context.Context) (int, error) {
 		s.lastReapUnix.CompareAndSwap(now.Unix(), last)
 		return 0, err
 	}
-	// 清扫只处理已发布且未保全的私有副本。
+	// 清扫归还终态私有字节：published 副本与活动存储重复，rejected/expired
+	// 的内容已无任何推进方。登记历史、扫描事实与审批回执都在库内行上，
+	// 不随字节归还而消失；活跃保全先赢，命中保全的行本轮跳过。
 	// 删除成功（含文件本就不存在，RemoveRegisteredPrivateCandidate 幂等）
 	// 才置标记；删除失败不标记，下轮回收自然重试。
 	var swept []string

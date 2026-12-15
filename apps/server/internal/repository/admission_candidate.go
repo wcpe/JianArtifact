@@ -212,13 +212,18 @@ func (r *AdmissionCandidateRepo) TransitionCandidatesTx(ctx context.Context, tx 
 	return updated, nil
 }
 
-// SelectUnsweptTerminalKeysTx 每轮最多选择 256 份已有发布回执且无活跃保全的私有副本。
-// 历史回执、未完成的候选和拒绝或过期的证据均不参加清扫。
+// SelectUnsweptTerminalKeysTx 每轮最多选择 256 份待清扫且无活跃保全的终态私有字节。
+// published 行的私有副本与活动存储重复，确认回执后即归还；rejected/expired 行
+// 的内容不再有推进方，扫描事实与登记历史保留在行内，字节必须归还——攻击者可以
+// 反复投递被拒内容，若终态字节只进不出，磁盘会被无限填满而配额毫无察觉。
+// 活跃保全先赢：命中保全的行本轮跳过，释放后下轮自然入选。
+// 未封存的接收行 blob_hash 为空，不可能命中保全，一并归还其残留的部分字节。
 func (r *AdmissionCandidateRepo) SelectUnsweptTerminalKeysTx(ctx context.Context, tx *sqlx.Tx) ([]AdmissionCandidateRow, error) {
 	var rows []AdmissionCandidateRow
 	err := tx.SelectContext(ctx, &rows, `SELECT c.operation_id, c.object_key
  FROM private_admission_candidate c
- WHERE c.state='published' AND c.bytes_swept=0 AND c.published_asset_id>0
+ WHERE c.bytes_swept=0
+ AND ((c.state='published' AND c.published_asset_id>0) OR c.state IN ('rejected','expired'))
  AND NOT EXISTS (SELECT 1 FROM evidence_hold h WHERE h.state='active'
      AND h.digest IN (c.blob_hash, 'sha256:' || c.blob_hash))
  ORDER BY c.created_unix,c.operation_id LIMIT 256`)
@@ -227,9 +232,11 @@ func (r *AdmissionCandidateRepo) SelectUnsweptTerminalKeysTx(ctx context.Context
 
 // MarkBytesSweptTx 把已确认归还字节的终态候选置 bytes_swept=1。
 // 只在字节删除成功（含文件本就不存在）后调用；漏标的代价是下轮幂等重扫。
+// published 行额外要求资产号已确认：旧回执资产号为空时宁可保留副本供离线核对。
 func (r *AdmissionCandidateRepo) MarkBytesSweptTx(ctx context.Context, tx *sqlx.Tx, operationIDs []string) error {
 	for _, op := range operationIDs {
-		if _, err := tx.ExecContext(ctx, `UPDATE private_admission_candidate SET bytes_swept=1 WHERE operation_id=? AND state='published' AND bytes_swept=0 AND published_asset_id>0`, op); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE private_admission_candidate SET bytes_swept=1 WHERE operation_id=? AND bytes_swept=0
+ AND ((state='published' AND published_asset_id>0) OR state IN ('rejected','expired'))`, op); err != nil {
 			return err
 		}
 	}
