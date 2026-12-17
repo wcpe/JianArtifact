@@ -4,7 +4,7 @@
 
 ## 1. 背景与目标
 
-Raw proxy/group 回源与聚合读（见 `0.3.0-raw-proxy-group.md`）已把 `AssetService.Resolve` 抽象为格式无关的读路径（hosted 本地读 / proxy 回源缓存 / group 有序聚合）。本增量在其上补齐 Maven 格式：制品字节的发布/拉取完全复用既有内容寻址存储与 `Resolve`，仅补两点 Maven 专属语义——**校验和文件缺失时据底层制品现算**、**group 的 `maven-metadata.xml` 跨成员合并**。属 M2（P1）。
+Raw proxy/group 回源与聚合读（见 `raw-proxy-group.md`）已把 `AssetService.Resolve` 抽象为格式无关的读路径（hosted 本地读 / proxy 回源缓存 / group 有序聚合）。本增量在其上补齐 Maven 格式：制品字节的发布/拉取完全复用既有内容寻址存储与 `Resolve`，仅补两点 Maven 专属语义——**校验和文件缺失时据底层制品现算**、**group 的 `maven-metadata.xml` 跨成员合并**。属 M2（P1）。
 
 关键结构决策：`/repository/:repo/*artifactPath` 端点由**单一路由 + Dispatcher 按仓库 `format` 分派**承载，Maven 与 Raw 复用同一 URL 形态而各有独立 handler；`MavenHandler` 通过 Go 嵌入复用 `RawHandler` 的发布/删除/鉴权，仅覆盖 `Get`。不引入 Maven 格式专用表，元数据由 asset 组装/合并。
 

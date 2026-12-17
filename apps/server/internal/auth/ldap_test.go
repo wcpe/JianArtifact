@@ -11,7 +11,7 @@ import (
 )
 
 // 说明：目录协议往返（检索 → 绑定）的覆盖交由**真实目录实机验收**完成
-// （见 docs/specs/0.11.0-external-identity-providers.md §5）。
+// （见 docs/specs/external-identity-providers.md §5）。
 // 原因：可用的进程内 LDAP 服务端库在关停阶段会从自身 goroutine 触发空指针 panic，
 // 且多实例并存时相互干扰（实测：单测通过、同包并行运行时失败），不适合作为
 // 常驻回归测试的基座。此处只保留**确定性**用例：安全守卫与纯函数。

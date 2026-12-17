@@ -103,7 +103,7 @@
 
 ### 3.2 后台异步回填
 
-**触发点**：进程启动、迁移成功后启动一个**一次性后台 goroutine**。不用 FR-44 调度器——调度器语义是「启动不立即执行，首次在第一个间隔到期后」（见 [0.11.0-storage-governance.md](0.11.0-storage-governance.md) §3.2），而回填需要尽快开始、只跑一次、跑完即退出；塞进周期作业还会污染 `jianartifact_scheduler_job_*` 的运行中/失败计数语义。
+**触发点**：进程启动、迁移成功后启动一个**一次性后台 goroutine**。不用 FR-44 调度器——调度器语义是「启动不立即执行，首次在第一个间隔到期后」（见 [storage-governance.md](storage-governance.md) §3.2），而回填需要尽快开始、只跑一次、跑完即退出；塞进周期作业还会污染 `jianartifact_scheduler_job_*` 的运行中/失败计数语义。
 
 **算法（可任意时刻中断、重启续跑）**：
 

@@ -18,7 +18,7 @@ import (
 // 它默认**跳过**：所用服务端库在关停阶段会从其自身 goroutine 触发空指针 panic，
 // 且同包多实例并存时相互干扰（实测：单独运行通过、与其他用例同跑失败），
 // 因此不适合作为常驻回归测试；需要时用 JIAN_LDAP_PROTOCOL_TEST=1 显式开启，
-// 其输出作为实机验收证据（见 docs/specs/0.11.0-external-identity-providers.md §5）。
+// 其输出作为实机验收证据（见 docs/specs/external-identity-providers.md §5）。
 
 func TestLDAPProtocolRoundTrip(t *testing.T) {
 	if os.Getenv("JIAN_LDAP_PROTOCOL_TEST") != "1" {

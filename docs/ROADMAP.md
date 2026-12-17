@@ -61,7 +61,7 @@
 - blob 集合以快照库 `asset` 表为准而非扫描目录；blob 内容寻址可加，运行中即可直接合并。
 - 不做节点角色、配对仪式、水位 / 代次 / 拓扑控制，也不做自动选主或双主写入。
 
-备份包生成、下载、导入三通道与冻结窗口均已开发实现并有端到端演练证据；详细的包格式与通道契约见 [`specs/0.8.0-node-backup-and-relocation.md`](specs/0.8.0-node-backup-and-relocation.md) 与 [`adr/0027`](adr/0027-package-based-node-backup-and-relocation.md)。
+备份包生成、下载、导入三通道与冻结窗口均已开发实现并有端到端演练证据；详细的包格式与通道契约见 [`specs/node-backup-and-relocation.md`](specs/node-backup-and-relocation.md) 与 [`adr/0027`](adr/0027-package-based-node-backup-and-relocation.md)。
 
 ### 3.3 当前状态
 

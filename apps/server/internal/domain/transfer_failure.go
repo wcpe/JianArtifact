@@ -17,7 +17,7 @@ import (
 
 // 本文件实现「回源失败原因五分类」里「已拿到响应头之后」的那一半判定。
 //
-// 为什么必须与 classifyUpstreamFailure 分成两个函数（见 docs/specs/0.13.0-upstream-failure-classification.md）：
+// 为什么必须与 classifyUpstreamFailure 分成两个函数（见 docs/specs/upstream-failure-classification.md）：
 // 前者只能拿到 err，无法知道「是否已拿到响应头」，而这两件事的判据完全不同——
 //   - 拿头之前失败：上游侧问题（不可达 / 没响应），其中「不可达」要阻断；
 //   - 拿头之后失败：传输侧问题（慢 / 中途断 / 本地磁盘写不进去），一律不阻断。
@@ -28,7 +28,7 @@ import (
 //
 // 为什么不复用 blobstore 的返回值：blobstore.put 在 io.Copy 失败时按既有约定返回
 // size = 0（它同时服务 hosted 上传等调用方，签名与内部逻辑不得为了本 FR 改动），
-// 已传字节数在那里被丢弃。因此在 putStagedBlob 外层包一层计数 reader（见 docs/specs/0.13.0-upstream-failure-classification.md）。
+// 已传字节数在那里被丢弃。因此在 putStagedBlob 外层包一层计数 reader（见 docs/specs/upstream-failure-classification.md）。
 //
 // 语义是「已从上游读出并交给写入方的字节数」，比「真正落盘的字节数」略大（至多一个
 // io.Copy 缓冲区），对「是否有传输进展」的判定没有影响。
@@ -43,7 +43,7 @@ func (c *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// 回源失败的**可观测类别**（见 docs/specs/0.13.0-upstream-failure-classification.md）。
+// 回源失败的**可观测类别**（见 docs/specs/upstream-failure-classification.md）。
 //
 // 与 upstreamFailureKind 的分工：kind 面向断路器（阻断 / 不阻断），category 面向
 // 日志与运维排障——「该调超时、该重试、该查上游、还是该查本地磁盘」由它回答。
@@ -69,7 +69,7 @@ const (
 
 // declaredContentLength 取响应头声明的正文长度；缺失或不可解析时返回 -1。
 //
-// 缺失（chunked 响应）时判定退化为「只看是否超时与是否有进展」，不因此把类判错（见 docs/specs/0.13.0-upstream-failure-classification.md）。
+// 缺失（chunked 响应）时判定退化为「只看是否超时与是否有进展」，不因此把类判错（见 docs/specs/upstream-failure-classification.md）。
 func declaredContentLength(header http.Header) int64 {
 	if header == nil {
 		return -1
@@ -85,7 +85,7 @@ func declaredContentLength(header http.Header) int64 {
 	return size
 }
 
-// classifyTransferFailure 判定「已拿到响应头之后」的传输失败（见 docs/specs/0.13.0-upstream-failure-classification.md）。
+// classifyTransferFailure 判定「已拿到响应头之后」的传输失败（见 docs/specs/upstream-failure-classification.md）。
 //
 // 输入：传输错误、已传字节数、响应头声明的长度（缺失为 -1）。
 // 只有一处实现，由 fetchProxyAsset 与 ResolveOCIProxy 共用，防止两条回源链路给出不同结论。
@@ -94,7 +94,7 @@ func declaredContentLength(header http.Header) int64 {
 //  1. 请求取消 → 既非上游故障也非本地故障，不记事件、不记日志；
 //  2. 超时 → 有进展是 slow_rate（带宽不足），无进展是 no_response（按没响应算）。
 //     **超时优先于「中途断」**：限速到超时在字节层面也表现为「没传满」，若不先看
-//     IsTimeout 就会把它误判成 transfer_aborted（见 docs/specs/0.13.0-upstream-failure-classification.md）；
+//     IsTimeout 就会把它误判成 transfer_aborted（见 docs/specs/upstream-failure-classification.md）；
 //  3. 非超时的连接重置 / 提前 EOF → transfer_aborted；
 //  4. 其余（含本地磁盘写满、权限失败）→ local_write_failure。
 //
@@ -134,7 +134,7 @@ func classifyTransferFailure(err error, transferred, declared int64) upstreamFai
 
 // isTransferAborted 判断非超时的传输错误是否属「上游侧中途断」。
 //
-// 依据（见 docs/specs/0.13.0-upstream-failure-classification.md）：
+// 依据（见 docs/specs/upstream-failure-classification.md）：
 //   - io.ErrUnexpectedEOF：正文短于 Content-Length 时 Go 客户端给出的标准错误；
 //   - 连接重置 / 被中止 / 管道破裂：中间设备或上游直接掐连接；
 //   - 裸 io.EOF：只有在「声明长度还没传满」时才算上游断流；声明长度未知（chunked）时
@@ -162,7 +162,7 @@ func isConnectionReset(err error) bool {
 		errors.Is(err, net.ErrClosed)
 }
 
-// logTransferFailure 输出一条传输阶段失败的结构化中文日志（见 docs/specs/0.13.0-upstream-failure-classification.md）。
+// logTransferFailure 输出一条传输阶段失败的结构化中文日志（见 docs/specs/upstream-failure-classification.md）。
 //
 // 脱敏与解析失败的诊断行同口径：只输出仓库名、路径（控制字符转义 + 截断）、类别、
 // 已传 / 声明字节、耗时与上游 scheme://host；**绝不**输出凭据、完整上游 URL、
@@ -207,7 +207,7 @@ func (s *AssetService) transferUpstreamHost(repoName string) string {
 // transferFailureNote 返回各类别的一句话说明与处置建议。
 //
 // slow_rate 与 transfer_aborted 的文案必须能一眼区分，并给出**不同**的处置方向
-// （见 docs/specs/0.13.0-upstream-failure-classification.md）：前者去调超时或等带宽，后者去查上游主动断连 / 中间设备。
+// （见 docs/specs/upstream-failure-classification.md）：前者去调超时或等带宽，后者去查上游主动断连 / 中间设备。
 func transferFailureNote(category string) (note, advice string) {
 	switch category {
 	case upstreamCategoryNoResponse:

@@ -45,9 +45,9 @@ const autoBlockInitial = 40 * time.Second
 const probeTimeout = 5 * time.Second
 
 // UpstreamBlockReason 是上游断路器判定事件的**闭集枚举**取值。
-// 该集合与 docs/specs/0.12.0-upstream-circuit-breaker.md 的 reason 标签取值一一对应，
-// upstream_timeout 由 docs/specs/0.13.0-upstream-slow-not-unreachable.md 引入，
-// slow_transfer / transfer_aborted 由 docs/specs/0.13.0-upstream-failure-classification.md 引入：
+// 该集合与 docs/specs/upstream-circuit-breaker.md 的 reason 标签取值一一对应，
+// upstream_timeout 由 docs/specs/upstream-slow-not-unreachable.md 引入，
+// slow_transfer / transfer_aborted 由 docs/specs/upstream-failure-classification.md 引入：
 // **新增取值必须先改规格并同步测试与 OPERATIONS.md**，不得在实现期就地塞入自由字符串
 // （自由字符串会把无界值带进指标标签，违反 ARCHITECTURE.md 的标签基数受控约定）。
 type UpstreamBlockReason string
@@ -62,7 +62,7 @@ const (
 	// 不是「发生了仓库级阻断」——超时既不改状态，也不推进退避。
 	UpstreamBlockReasonTimeout UpstreamBlockReason = "upstream_timeout"
 	// UpstreamBlockReasonSlowTransfer 已拿到响应头、有传输进展但未在回源超时内传完
-	// （带宽不足）。由 docs/specs/0.13.0-upstream-failure-classification.md 引入：
+	// （带宽不足）。由 docs/specs/upstream-failure-classification.md 引入：
 	// 与 upstream_timeout 分开，是为了让「该调超时 / 等带宽」与「上游没响应」可区分。
 	// 同样**只记事件、不阻断**。
 	UpstreamBlockReasonSlowTransfer UpstreamBlockReason = "slow_transfer"

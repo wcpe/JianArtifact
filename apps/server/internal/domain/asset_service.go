@@ -1352,7 +1352,7 @@ func (s *AssetService) fetchProxyAsset(ctx context.Context, repo *repository.Rep
 		// 错误分类统一走 classifyUpstreamFailure（与 ResolveOCIProxy 共用同一实现），
 		// 404 / 410 的豁免语义逐字保留，超时在此单列——慢不构成不可达证据。
 		verdict := classifyUpstreamFailure(err)
-		// 采样**只消费**这个判定结果，不再判一次（见 docs/specs/0.13.0-upstream-failure-classification.md）。唯一的补充是把「请求被取消」
+		// 采样**只消费**这个判定结果，不再判一次（见 docs/specs/upstream-failure-classification.md）。唯一的补充是把「请求被取消」
 		// 在采样这一层摘出来（见 upstreamHealthCategoryFor 的说明），不改变上面的判定本身。
 		s.recordUpstreamHealthRequest(repo.ID, upstreamHealthCategoryFor(err, verdict.category), upstreamStarted)
 		switch verdict.kind {
@@ -1390,7 +1390,7 @@ func (s *AssetService) fetchProxyAsset(ctx context.Context, repo *repository.Rep
 	// 传输阶段（已拿到 2xx 响应头）的失败与「拿头之前」完全不同：只可能是上游慢、
 	// 上游中途断连，或本地磁盘写不进去——都不构成「上游不可达」的证据，因此一律不阻断。
 	// 进度不能依赖 blobstore 的返回值（它在 io.Copy 失败时把已传字节数丢弃），
-	// 因此在其外层包计数 reader；声明长度直接取已持有的响应头，不额外发请求（见 docs/specs/0.13.0-upstream-failure-classification.md）。
+	// 因此在其外层包计数 reader；声明长度直接取已持有的响应头，不额外发请求（见 docs/specs/upstream-failure-classification.md）。
 	declared := declaredContentLength(header)
 	progress := &countingReader{r: body}
 	transferStarted := time.Now()
@@ -1415,7 +1415,7 @@ func (s *AssetService) fetchProxyAsset(ctx context.Context, repo *repository.Rep
 			return nil, err
 		case upstreamFailureLocalWrite:
 			// **本地磁盘写满 / 权限失败不是上游故障**：对外 500、且不记任何上游判定事件，
-			// 否则会把运维引向「查上游」的错误方向（见 docs/specs/0.13.0-upstream-failure-classification.md）。
+			// 否则会把运维引向「查上游」的错误方向（见 docs/specs/upstream-failure-classification.md）。
 			return nil, fmt.Errorf("%w: %v", ErrLocalStorage, err)
 		default:
 			// no_response / slow_rate / transfer_aborted：三类都只记事件 + 释放半开名额，
@@ -1447,7 +1447,7 @@ func (s *AssetService) recordUpstreamHealthRequest(repoID int64, category string
 // 为什么需要它：classifyUpstreamFailure 面向断路器，把「客户端断开 / 优雅停机」这类
 // context.Canceled 一路落到 unreachable——对断路器这是可接受的口径（取消不该放行），
 // 但作为**上游健康信号**它必须被丢弃，否则每次用户中断大文件下载都会往「不可达」上记一笔，
-// 把连通率压低到与上游无关的水平（见 docs/specs/0.13.0-upstream-failure-classification.md）。
+// 把连通率压低到与上游无关的水平（见 docs/specs/upstream-failure-classification.md）。
 //
 // 只在采样这一层做，**不改** classifyUpstreamFailure 的判定与词表（断路器行为不受影响）。
 func upstreamHealthCategoryFor(err error, category string) string {
@@ -1541,7 +1541,7 @@ func (s *AssetService) ResolveOCIProxy(ctx context.Context, repoName, path, pull
 				s.health.releaseProbe(repo.ID)
 			case upstreamFailureGone:
 				// OCI 路径只豁免 404、不豁免 410：与 raw 路径的这一差异属既有行为，
-				// 不在本 FR 范围内统一（见 0.13.0-upstream-slow-not-unreachable §6.2）。
+				// 不在本 FR 范围内统一（见 upstream-slow-not-unreachable §6.2）。
 				// 这里只把**超时**从阻断分支摘出，410 仍按原口径计入不可达。
 				s.health.recordFailure(repo.ID, cfg.RemoteURL, cfg.CredentialRef, UpstreamBlockReasonUpstreamError)
 			default:
@@ -1554,7 +1554,7 @@ func (s *AssetService) ResolveOCIProxy(ctx context.Context, repoName, path, pull
 		// 传输阶段的判定与 fetchProxyAsset 完全同构，因此复用同一函数：
 		// ReadOCIPath 返回 nil 错误即代表**已拿到 2xx 响应头**（readResponse 只在 2xx 时
 		// 返回 body，非 2xx / 404 / 410 一律走错误分支），此刻之后的失败只可能发生在正文
-		// 传输阶段，与「是否已拿到响应头」这一判据的时点一一对齐（见 docs/specs/0.13.0-upstream-failure-classification.md）。
+		// 传输阶段，与「是否已拿到响应头」这一判据的时点一一对齐（见 docs/specs/upstream-failure-classification.md）。
 		// 注：OCI 的 manifest 与 blob 是**两次独立调用**，各自有各自的拿头时点，
 		// 因此不存在「两段混在一起、拿头时点不可判定」的问题。
 		declared := declaredContentLength(header)
@@ -2002,7 +2002,7 @@ type upstreamFailureVerdict struct {
 	kind   upstreamFailureKind // 失败的语义类别
 	reason UpstreamBlockReason // 需要记录的判定事件类别；空串表示上游可达、不记录（404 / 410）
 	block  bool                // true 表示应 recordFailure 进入（或延长）仓库级阻断
-	// category 是可观测类别（见 docs/specs/0.13.0-upstream-failure-classification.md），只用于结构化日志，
+	// category 是可观测类别（见 docs/specs/upstream-failure-classification.md），只用于结构化日志，
 	// 不参与阻断判定。与 kind 并存是因为两者面向不同读者：kind 回答「要不要阻断」，
 	// category 回答「该调超时、该重试、该查上游、还是该查本地磁盘」。
 	category string

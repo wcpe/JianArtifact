@@ -34,7 +34,7 @@
         └── 5. 校验规模与登录 → 切 DNS
 ```
 
-切换窗口可用**增量差包**压缩到分钟级（冻结 → 生成差包 → 传输 → 导入 → 起服 → 解冻）。包内**只含数据、不含任何密钥或节点本地配置**，因此新实例导入后必须自行配置密钥与对外地址。详细流程见 [`OPERATIONS.md`](OPERATIONS.md) §3 与 §5，包格式见 [`specs/0.8.0-node-backup-and-relocation.md`](specs/0.8.0-node-backup-and-relocation.md)。
+切换窗口可用**增量差包**压缩到分钟级（冻结 → 生成差包 → 传输 → 导入 → 起服 → 解冻）。包内**只含数据、不含任何密钥或节点本地配置**，因此新实例导入后必须自行配置密钥与对外地址。详细流程见 [`OPERATIONS.md`](OPERATIONS.md) §3 与 §5，包格式见 [`specs/node-backup-and-relocation.md`](specs/node-backup-and-relocation.md)。
 
 ## 4. 文档状态标记
 

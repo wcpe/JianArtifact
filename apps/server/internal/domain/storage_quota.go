@@ -18,7 +18,7 @@ import (
 var ErrRepoStorageQuotaExceeded = errors.New("仓库存储配额已超限")
 
 // RejectionReasonQuota 是发布拒绝原因的**闭集枚举**取值之一。
-// 该取值与 docs/specs/0.11.0-prometheus-metrics.md 的 reason 标签取值一一对应：
+// 该取值与 docs/specs/prometheus-metrics.md 的 reason 标签取值一一对应：
 // **新增取值必须先改规格并同步测试与 OPERATIONS.md**，不得在实现期就地塞入自由字符串
 // （否则会把无界值带进指标标签，违反该规格第 22 行）。
 const RejectionReasonQuota = "quota"

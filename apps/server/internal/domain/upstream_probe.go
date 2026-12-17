@@ -13,7 +13,7 @@ import (
 
 // 本文件实现上游健康的后台定时探测作业（调度器作业名 upstream-probe）。
 //
-// 两条不可动摇的约束（见 docs/specs/0.13.0-upstream-health-history.md）：
+// 两条不可动摇的约束（见 docs/specs/upstream-health-history.md）：
 //  1. **探测不得影响断路器状态机**：不调 recordFailure / recordSuccess，因此既不改
 //     Status / BlockedUntil / 退避档位，也不产生 upstream_block_events。它是观测，不是判定。
 //  2. **探测必须走既有探测链路**（ProbeWithCredential，与 recheck / 后台半开探测同源），

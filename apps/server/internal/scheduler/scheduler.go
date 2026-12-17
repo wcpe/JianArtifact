@@ -1,6 +1,6 @@
 // Package scheduler 提供进程内周期作业调度：统一触发语义、失败隔离与状态可见。
 //
-// 语义固化见 docs/specs/0.11.0-job-scheduler.md。
+// 语义固化见 docs/specs/job-scheduler.md。
 package scheduler
 
 import (

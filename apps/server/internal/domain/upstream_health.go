@@ -18,7 +18,7 @@ import (
 // 「过去一段时间通不通、失败分别是什么原因」（持久化时间序列）。两者不互相替代。
 //
 // 与「回源失败原因五分类」的分工：那里判定失败属于哪一类，这里**只消费**它的结论，绝不重新判一次——
-// 两处判定必然漂移（见 docs/specs/0.13.0-upstream-health-history.md）。
+// 两处判定必然漂移（见 docs/specs/upstream-health-history.md）。
 
 // UpstreamHealthRecorder 把一批采样增量累加进分钟桶，供持久化实现注入。
 // 由装配层注入 *repository.UpstreamHealthRepo；nil 表示不记录（测试与未接线部署）。
@@ -45,7 +45,7 @@ const upstreamHealthMaxPending = 4096
 //
 // 生命周期与其它采样服务一致（见 OperationsDashboardService.Start）：
 // Start(ctx) 起后台 goroutine，ctx 结束前做最后一次 flush——**关闭时必须 flush**，
-// 否则最后一段（最多 5 秒）采样会丢（见 docs/specs/0.13.0-upstream-health-history.md）。
+// 否则最后一段（最多 5 秒）采样会丢（见 docs/specs/upstream-health-history.md）。
 type UpstreamHealthService struct {
 	recorder UpstreamHealthRecorder
 
@@ -82,7 +82,7 @@ func (s *UpstreamHealthService) Enabled() bool { return s != nil && s.recorder !
 //   - canceled：客户端断连 / 同组其它成员已成功 / 优雅停机，是正常的请求生命周期终点。
 //
 // confirmed_missing（上游明确 404/410）计入 ok：上游**可达且健康地答复了**「没有这个制品」，
-// 它证明的正是连通性。见 docs/specs/0.13.0-upstream-health-history.md 的列清单里没有 confirmed_missing 专属列，
+// 它证明的正是连通性。见 docs/specs/upstream-health-history.md 的列清单里没有 confirmed_missing 专属列，
 // 而把它算作失败会让「连通率」把「上游好好的，只是没这个文件」误报成上游故障——
 // 因此这里归到 ok，并保持「ok + 四类失败 = samples」这条让连通率可算的不变式。
 func upstreamHealthCategoryToColumn(category string) (ok bool, failure string, collected bool) {
@@ -223,7 +223,7 @@ func (s *UpstreamHealthService) Flush() error {
 // Start 启动定期刷盘的后台循环，随 ctx 取消优雅停止。
 //
 // ctx 结束后**必须再 flush 一次**：否则进程关停时 pending 里最多 5 秒的采样会丢，
-// 而这正是「重启后历史仍在」这一验收点最容易漏掉的一段（见 docs/specs/0.13.0-upstream-health-history.md）。
+// 而这正是「重启后历史仍在」这一验收点最容易漏掉的一段（见 docs/specs/upstream-health-history.md）。
 func (s *UpstreamHealthService) Start(ctx context.Context) {
 	if !s.Enabled() {
 		return
