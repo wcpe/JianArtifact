@@ -9,9 +9,11 @@ import {
   clearAcks,
   clearUpgradePending,
   detectVersionChange,
+  isUpgradeDismissed,
   readAck,
   readUpgradePending,
   writeAck,
+  writeUpgradeDismissed,
 } from "./store";
 
 const ITEM_IDS = ["enable-admin-totp", "rotate-ci-tokens"] as const;
@@ -172,5 +174,42 @@ describe("手动确认键", () => {
     clearUpgradePending(storage);
 
     expect(readUpgradePending(storage)).toBeNull();
+  });
+});
+
+describe("「已阅关闭」标记", () => {
+  it("writeUpgradeDismissed / isUpgradeDismissed 往返，且只对同一轮 pending 生效", () => {
+    const storage = memoryStorage();
+    const pending = {
+      fromVersion: "0.11.0",
+      toVersion: "0.14.0",
+      detectedAt: "2026-06-01T00:00:00Z",
+    };
+
+    expect(isUpgradeDismissed(pending, storage)).toBe(false);
+    writeUpgradeDismissed(pending, storage);
+    expect(isUpgradeDismissed(pending, storage)).toBe(true);
+
+    // 新一轮升级（detectedAt 或目标版本变化）自动失配，重新允许自动弹出
+    expect(isUpgradeDismissed({ ...pending, detectedAt: "2026-07-01T00:00:00Z" }, storage)).toBe(
+      false,
+    );
+    expect(isUpgradeDismissed({ ...pending, toVersion: "0.15.0" }, storage)).toBe(false);
+  });
+
+  it("检测到新版本变化时清掉上一轮的「已阅关闭」标记", () => {
+    const storage = memoryStorage();
+    storage.setItem(LAST_SEEN_VERSION_KEY, "0.11.0");
+    detectVersionChange(storage, "0.14.0", ITEM_IDS);
+    const first = readUpgradePending(storage);
+    expect(first).not.toBeNull();
+    writeUpgradeDismissed(first!, storage);
+    expect(isUpgradeDismissed(first!, storage)).toBe(true);
+
+    detectVersionChange(storage, "0.15.0", ITEM_IDS);
+
+    const next = readUpgradePending(storage);
+    expect(next).not.toBeNull();
+    expect(isUpgradeDismissed(next!, storage)).toBe(false);
   });
 });

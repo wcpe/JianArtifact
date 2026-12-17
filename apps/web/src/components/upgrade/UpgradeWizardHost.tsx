@@ -4,6 +4,7 @@
 // - **受众仅管理员**：行动清单全是管理员运维职责
 //   （轮换 CI 令牌 / 备份 mfa-factor.key / 回滚预案），普通账号一律不渲染；
 // - 检测到 pending 且管理员登录：登录后的下一个渲染自动弹一次向导 Modal（可关闭）；
+//   **用户主动关闭后本轮升级不再自动弹**——关闭落盘（jianartifact.upgrade.dismissed），
 //   同时页面顶部常驻黄色 Banner，点击重新打开 Modal，直到全部行动项完成；
 // - 五项编号卡片独立可乱序完成；TOTP 项实时联动 getMfaStatus（每次打开 Modal 重查），
 //   其余手动确认（单向，不撤销——撤销路径是 localStorage 本身，接受）；
@@ -39,10 +40,13 @@ import { UPGRADE_CHECKLIST, UPGRADE_CHECKLIST_IDS, type UpgradeChecklistItem } f
 import {
   UPGRADE_PENDING_EVENT,
   clearAcks,
+  clearUpgradeDismissed,
   clearUpgradePending,
+  isUpgradeDismissed,
   readAck,
   readUpgradePending,
   writeAck,
+  writeUpgradeDismissed,
   type UpgradePending,
 } from "./store";
 
@@ -217,8 +221,10 @@ function AdminUpgradeWizard() {
   }, []);
 
   // 登录后检测到 pending：下一个渲染自动弹一次 Modal。
+  // 用户主动关闭（X / Esc / 点遮罩）后本轮升级不再自动弹——关闭已落盘，
+  // 后续登录/刷新都不打扰，由 Banner 承担召回（见 writeUpgradeDismissed）。
   useEffect(() => {
-    if (pending && !autoOpenedRef.current) {
+    if (pending && !autoOpenedRef.current && !isUpgradeDismissed(pending)) {
       autoOpenedRef.current = true;
       setModalOpen(true);
     }
@@ -278,6 +284,7 @@ function AdminUpgradeWizard() {
     if (pending && allDone && !wasDoneRef.current) {
       clearUpgradePending();
       clearAcks(UPGRADE_CHECKLIST_IDS);
+      clearUpgradeDismissed();
       setPending(null);
       setModalOpen(false);
       notifySuccess(t("upgrade.allDoneNotice"));
@@ -293,23 +300,37 @@ function AdminUpgradeWizard() {
     [navigate],
   );
 
+  // 主动关闭（X / Esc / 点遮罩）才算「已阅」：落盘后本轮升级不再自动弹。
+  // 深跳「前往处理」不走这条路——用户仍在向导流程中，下次登录值得再提醒一次。
+  const handleDismissModal = useCallback(() => {
+    setModalOpen(false);
+    if (pending) {
+      writeUpgradeDismissed(pending);
+    }
+  }, [pending]);
+
   if (!pending) {
     return null;
   }
 
   return (
     <>
-      {/* 持久 Banner：黄色警示色，点击重新打开向导。 */}
+      {/* 持久 Banner：黄色警示色，点击重新打开向导。
+          窄屏适配：Alert 内置 overflow hidden + body 无 min-width 约束时，
+          nowrap 文案的 min-content 宽度沿 message/body 逐层上传、flex 链不可压缩，
+          「查看清单」会被整体裁掉且不可滚动恢复（#130）。body 与 Text 都补 min-width: 0，
+          让 truncate 真正生效：文案省略号截断、入口按钮始终完整可见。 */}
       <Alert
         color="yellow"
         variant="light"
         radius={0}
         py={6}
         icon={<IconAlertTriangle size={16} />}
+        styles={{ body: { minWidth: 0 } }}
         data-testid="upgrade-banner"
       >
         <Group justify="space-between" wrap="nowrap" gap="sm">
-          <Text size="sm" truncate>
+          <Text size="sm" truncate style={{ flex: 1, minWidth: 0 }}>
             {t("upgrade.bannerText", {
               from: pending.fromVersion || t("upgrade.unknownPrevious"),
               to: pending.toVersion,
@@ -329,7 +350,7 @@ function AdminUpgradeWizard() {
 
       <Modal
         opened={modalOpen}
-        onClose={() => setModalOpen(false)}
+        onClose={handleDismissModal}
         title={
           <Group gap="xs">
             <IconShieldLock size={18} />
