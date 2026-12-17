@@ -45,7 +45,7 @@
 | ------------- | ------------------------------------------------------------------------------------------------------ | ------------------------------- | -------------------- |
 | FR-173        | [`0.14.0-web-configurable-runtime-settings.md`](0.14.0-web-configurable-runtime-settings.md)           | 运行期策略配置 Web 化（13 项）  | 开发中，待用户验收   |
 | FR-174        | [`0.14.0-web-configurable-runtime-settings.md`](0.14.0-web-configurable-runtime-settings.md)           | 退役配置清理（`sync_*`）        | 开发中，待用户验收   |
-| FR-180        | [`0.14.0-upgrade-wizard-mfa-selfservice.md`](0.14.0-upgrade-wizard-mfa-selfservice.md)                 | 平滑升级向导与 MFA Web 自助闭环 | 开发中               |
+| FR-180        | [`upgrade-wizard-mfa-selfservice.md`](upgrade-wizard-mfa-selfservice.md)                 | 平滑升级向导与 MFA Web 自助闭环 | 开发中               |
 | FR-182        | [`0.14.0-http-load-harness.md`](0.14.0-http-load-harness.md)                                           | 真实服务 HTTP 压测 harness      | 开发完成，待用户验收 |
 | FR-39（补强） | [`0.14.0-protocol-latency-and-in-flight-metrics.md`](0.14.0-protocol-latency-and-in-flight-metrics.md) | 协议请求延迟直方图与在途并发    | 开发完成，待用户验收 |
 | FR-181        | [`0.14.0-core-path-benchmarks.md`](0.14.0-core-path-benchmarks.md)                                     | 核心路径 Go Benchmark 套件      | 开发完成，待用户验收 |

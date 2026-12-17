@@ -11,7 +11,12 @@ import { server } from "@jianartifact/devmock/node";
 
 import { UpgradeWizardHost } from "../src/components/upgrade/UpgradeWizardHost";
 import { UPGRADE_CHECKLIST_IDS } from "../src/components/upgrade/checklist";
-import { UPGRADE_PENDING_KEY, readAck, writeAck } from "../src/components/upgrade/store";
+import {
+  UPGRADE_DISMISSED_KEY,
+  UPGRADE_PENDING_KEY,
+  readAck,
+  writeAck,
+} from "../src/components/upgrade/store";
 import type { User } from "../src/api/types";
 import { renderWithProviders } from "./harness";
 
@@ -211,6 +216,54 @@ describe("升级向导", () => {
       expect(within(cardAgain).queryByText("已确认")).toBeTruthy();
     });
     expect(localStorage.getItem("jianartifact.upgrade.ack.rotate-ci-tokens")).toBe("1");
+  });
+
+  it("主动关闭后本轮升级不再自动弹（重新挂载 = 下次登录），Banner 仍常驻可召回", async () => {
+    seedPending();
+    const first = renderWithProviders(<UpgradeWizardHost />, {
+      authenticated: true,
+      user: ADMIN_USER,
+    });
+
+    await screen.findByText(/升级向导：/);
+    const user = userEvent.setup();
+    await closeModal(user);
+    await screen.findByTestId("upgrade-banner");
+    // 关闭动作已落盘
+    expect(localStorage.getItem(UPGRADE_DISMISSED_KEY)).not.toBeNull();
+
+    // 重新挂载 = 下次登录/刷新：不再自动弹，但 Banner 常驻
+    first.unmount();
+    renderWithProviders(<UpgradeWizardHost />, { authenticated: true, user: ADMIN_USER });
+
+    expect(await screen.findByTestId("upgrade-banner")).toBeTruthy();
+    expect(screen.queryByText(/升级向导：/)).toBeNull();
+
+    // Banner 召回仍可手动打开
+    await user.click(screen.getByText("查看清单"));
+    expect(await screen.findByText(/升级向导：/)).toBeTruthy();
+  });
+
+  it("完成全部行动项后清除「已阅关闭」标记", async () => {
+    seedPending();
+    renderWithProviders(<UpgradeWizardHost />, { authenticated: true, user: ADMIN_USER });
+
+    await screen.findByText(/升级向导：/);
+    const user = userEvent.setup();
+    await closeModal(user);
+    await user.click(await screen.findByText("查看清单"));
+    await screen.findByText(/升级向导：/);
+    expect(localStorage.getItem(UPGRADE_DISMISSED_KEY)).not.toBeNull();
+
+    const confirmButtons = await screen.findAllByText("确认已完成");
+    for (const button of confirmButtons) {
+      await user.click(button);
+    }
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("upgrade-banner")).toBeNull();
+    });
+    expect(localStorage.getItem(UPGRADE_DISMISSED_KEY)).toBeNull();
   });
 
   it("无 pending 时什么都不渲染", () => {

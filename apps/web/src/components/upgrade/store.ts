@@ -1,7 +1,7 @@
 // 升级向导本地存储层：版本基线、升级 pending 标记与逐项手动确认的
 // 读写全部为纯函数，不依赖 React / window 事件，便于单元测试。
 //
-// 口径（见 docs/specs/0.14.0-upgrade-wizard-mfa-selfservice.md §3.5）：
+// 口径（见 docs/specs/upgrade-wizard-mfa-selfservice.md §3.5）：
 // - 版本对比只发生在登录成功后（AuthContext persistSession），未登录不探测；
 // - 首次运行只记录基线、绝不打扰——否则所有存量用户会被当成刚升级；
 // - 全部本地状态，重装浏览器 / 换设备会重新走一遍向导——刻意接受，
@@ -13,6 +13,8 @@ export const LAST_SEEN_VERSION_KEY = "jianartifact.lastSeenVersion";
 export const UPGRADE_PENDING_KEY = "jianartifact.upgrade.pending";
 /** 逐项手动确认键前缀：完整键为 `${ACK_PREFIX}${itemId}`。 */
 export const ACK_PREFIX = "jianartifact.upgrade.ack.";
+/** 「已阅关闭」标记：本轮升级用户主动关闭向导后记录 `${toVersion}|${detectedAt}`，后续登录不再自动弹。 */
+export const UPGRADE_DISMISSED_KEY = "jianartifact.upgrade.dismissed";
 /** pending 变更广播事件：检测异步完成后通知已挂载的向导宿主重读存储。 */
 export const UPGRADE_PENDING_EVENT = "jianartifact:upgrade-pending-changed";
 
@@ -127,6 +129,7 @@ export function detectVersionChange(
     };
     safeSet(storage, UPGRADE_PENDING_KEY, JSON.stringify(pending));
     clearAcks(ackItemIds, storage);
+    clearUpgradeDismissed(storage);
     return { kind: "changed", pending };
   }
   if (baseline === version) {
@@ -139,6 +142,7 @@ export function detectVersionChange(
   };
   safeSet(storage, UPGRADE_PENDING_KEY, JSON.stringify(pending));
   clearAcks(ackItemIds, storage);
+  clearUpgradeDismissed(storage);
   safeSet(storage, LAST_SEEN_VERSION_KEY, version);
   return { kind: "changed", pending };
 }
@@ -153,6 +157,36 @@ export function readUpgradePending(
 /** 清除升级 pending（全部行动项确认完成后调用）。 */
 export function clearUpgradePending(storage: VersionStorage = defaultStorage()): void {
   safeRemove(storage, UPGRADE_PENDING_KEY);
+}
+
+/** 「已阅关闭」判据键内容：与 pending 身份绑定，新一轮升级（detectedAt 变化）自动失配。 */
+function dismissalMarker(pending: UpgradePending): string {
+  return `${pending.toVersion}|${pending.detectedAt}`;
+}
+
+/**
+ * 本轮升级的向导是否已被用户主动关闭过。
+ * 关闭动作只认 X / Esc / 点遮罩——经 Banner「查看清单」打开、或点清单「前往处理」
+ * 深跳离开都不算关闭，用户仍在向导流程中。
+ */
+export function isUpgradeDismissed(
+  pending: UpgradePending,
+  storage: VersionStorage = defaultStorage(),
+): boolean {
+  return safeGet(storage, UPGRADE_DISMISSED_KEY) === dismissalMarker(pending);
+}
+
+/** 记录用户主动关闭了本轮升级向导：后续登录/刷新不再自动弹出，由 Banner 承担召回。 */
+export function writeUpgradeDismissed(
+  pending: UpgradePending,
+  storage: VersionStorage = defaultStorage(),
+): void {
+  safeSet(storage, UPGRADE_DISMISSED_KEY, dismissalMarker(pending));
+}
+
+/** 清除「已阅关闭」标记（新一轮升级检测到时 / 全部完成后调用）。 */
+export function clearUpgradeDismissed(storage: VersionStorage = defaultStorage()): void {
+  safeRemove(storage, UPGRADE_DISMISSED_KEY);
 }
 
 /** 读取某个清单项是否已被手动确认。 */
