@@ -16,6 +16,14 @@ updates:
     open-pull-requests-limit: 5
     # vite / vitest / eslint 的主版本升级常带配置迁移，单独小步走
     versioning-strategy: "increase-if-necessary"
+    groups:
+      # mantine 全家桶必须整组升级：@mantine/charts、dates、modals 的
+      # peerDependencies 精确锁定 @mantine/core 与 @mantine/hooks 到同版本号，
+      # 单包升级会产生 unmet peer 并让运行时装进两套 core（Provider/主题错乱），
+      # 打散成单个 PR 时任何一个都不可合。整组后一个 PR 覆盖全部 mantine 包。
+      mantine:
+        patterns:
+          - "@mantine/*"
     # typescript 的大版本升级被 lint 工具链挡住：packages/eslint-config 依赖的
     # typescript-eslint 声明 peer 范围 "typescript": ">=4.8.4 <6.1.0"，升到 TS 7 后
     # devmock 的 lint 直接崩溃（Cannot read properties of undefined (reading 'Cjs')），
