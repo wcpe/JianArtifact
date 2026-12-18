@@ -33,6 +33,7 @@ import {
 } from "@tabler/icons-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 
 import { getHostMonitoring } from "../../api/endpoints";
 import type { HostMetricGroup, HostMetricPoint, HostMonitoring } from "../../api/types";
@@ -91,8 +92,6 @@ function formatUptime(seconds: number | null | undefined, daySuffix: string): st
   const clock = `${pad(Math.floor(rest / 3_600))}:${pad(Math.floor((rest % 3_600) / 60))}:${pad(rest % 60)}`;
   return days > 0 ? `${days}${daySuffix} ${clock}` : clock;
 }
-
-type TFunction = (key: string, options?: Record<string, unknown>) => string;
 
 function groupStatus(group: HostMetricGroup, t: TFunction): { label: string; color: string } {
   switch (group.state) {
