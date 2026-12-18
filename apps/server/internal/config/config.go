@@ -74,7 +74,12 @@ const (
 	EnvAdmissionTotalPendingCount = "JIAN_ADMISSION_TOTAL_PENDING_COUNT" // 全实例未完成候选条数上限
 	// 超时仅作用于同一进程内已不活跃的接收。活跃上传不受影响，已封存和待审按各自期限处理。
 	EnvAdmissionStuckTimeoutSeconds = "JIAN_ADMISSION_STUCK_TIMEOUT_SECONDS" // 卡死候选回收超时，单位秒
-	EnvTrashGCInterval              = "JIAN_TRASH_GC_INTERVAL"               // 回收站保留期回收作业间隔，单位秒；0 禁用
+	// 准入两级闸门（接收 / 完整性核验）的并发容量与满闸后的有界等待：
+	// 并发容量是进程级资源闸，满闸先等、等不到才回 admission_unavailable（503）。
+	EnvAdmissionIntakeConcurrency       = "JIAN_ADMISSION_INTAKE_CONCURRENCY"       // 准入接收并发上限
+	EnvAdmissionVerificationConcurrency = "JIAN_ADMISSION_VERIFICATION_CONCURRENCY" // 准入完整性核验并发上限
+	EnvAdmissionWaitMaxMS               = "JIAN_ADMISSION_WAIT_MAX_MS"              // 闸门有界等待上限，单位毫秒；0 = 不等立即失败
+	EnvTrashGCInterval                  = "JIAN_TRASH_GC_INTERVAL"                  // 回收站保留期回收作业间隔，单位秒；0 禁用
 
 	// 上游断路器补强：auto-block 退避起始时长，单位秒。
 	EnvAutoBlockBaseSeconds = "JIAN_AUTO_BLOCK_BASE_SECONDS" // proxy 上游首次失败的阻止窗口时长；非正数回落默认
@@ -131,6 +136,14 @@ const (
 	MaxAdmissionPendingCount            int64 = 1_000_000
 	defaultAdmissionStuckTimeoutSeconds       = 3600
 	defaultTrashGCInterval                    = 24 * time.Hour
+	// 准入两级闸门的并发容量与有界等待的默认值。
+	// 按实测校准：一次多模块 SNAPSHOT 发布常有 20~30 个并发 PUT，旧值（接收 4 / 核验 2）
+	// 一满即 503、整条构建直接失败。容量承接正常洪峰，等待兜住极端突发。
+	DefaultAdmissionIntakeConcurrency             = 16
+	DefaultAdmissionVerificationConcurrency       = 8
+	DefaultAdmissionWaitMaxMS                     = 10000 // 与协议准入规约的同步等候上限 10 秒一致
+	maxAdmissionGateConcurrency             int64 = 256
+	maxAdmissionWaitMaxMS                   int64 = 60_000 // 等待上限 60 秒：再长客户端多半已先超时
 	// 自动备份与保留策略的默认值。
 	//
 	// 间隔默认 0 = **关闭**。这一条是**有意**的，不是遗漏：
@@ -283,6 +296,12 @@ type Config struct {
 	AdmissionTotalPendingCount int64
 	// AdmissionStuckTimeoutSeconds 是当前进程内非活跃接收的回收超时秒数。
 	AdmissionStuckTimeoutSeconds int64
+	// AdmissionIntakeConcurrency 是准入接收闸门的并发容量（进程级资源闸）。
+	AdmissionIntakeConcurrency int
+	// AdmissionVerificationConcurrency 是准入完整性核验闸门的并发容量。
+	AdmissionVerificationConcurrency int
+	// AdmissionWaitMaxMS 是闸门满时的有界等待上限（毫秒）；0 = 不等待、立即失败。
+	AdmissionWaitMaxMS int64
 	// BackupAutoInterval 是周期化自动备份作业的间隔；0 禁用（作业不注册）。
 	// 调度间隔在启动时固定、不支持运行时热改——改它需要重启进程（见 docs/OPERATIONS.md）。
 	BackupAutoInterval time.Duration
@@ -464,51 +483,54 @@ func Load() (*Config, error) {
 	}
 
 	return &Config{
-		DataDir:                      absData,
-		HTTPAddr:                     envOr(EnvHTTPAddr, defaultHTTPAddr),
-		SourcePolicy:                 sourcePolicy,
-		DBPath:                       filepath.Join(absData, dbFileName),
-		BlobDir:                      blobDir,
-		JWTSecret:                    secret,
-		MigrationCredentialKey:       migrationCredentialKey,
-		MfaFactorKey:                 mfaFactorKey,
-		OutboundProxyKey:             outboundProxyKey,
-		MihomoBin:                    strings.TrimSpace(os.Getenv(EnvMihomoBin)),
-		MihomoBinAPIEnabled:          envBool(EnvMihomoBinAPI),
-		UpstreamTimeout:              upstreamTimeout(),
-		AutoBlockBaseSeconds:         autoBlockBase(),
-		PublicURL:                    os.Getenv(EnvPublicURL),
-		EnabledFormats:               enabledFormats,
-		BlobGCInterval:               blobGCInterval(),
-		UpstreamProbeInterval:        upstreamProbeInterval(),
-		StorageCleanupInterval:       storageCleanupInterval(),
-		StorageMetadataRetention:     storageMetadataRetention(),
-		StorageTempMaxAge:            storageTempMaxAge(),
-		TrashRetentionDays:           trashRetentionDays(),
-		TrashMaxBytes:                trashMaxBytes(),
-		TrashGCInterval:              trashGCInterval(),
-		AdmissionRepoPendingCount:    admissionRepoPendingCount(),
-		AdmissionTotalPendingCount:   admissionTotalPendingCount(),
-		AdmissionStuckTimeoutSeconds: admissionStuckTimeoutSeconds(),
-		BackupAutoInterval:           backupAutoInterval(),
-		BackupKeepLast:               backupKeepLast(),
-		BackupRetentionDays:          backupRetentionDays(),
-		BackupOrphanCleanupInterval:  backupOrphanCleanupInterval(),
-		BackupOrphanGrace:            backupOrphanGrace(),
-		SearchTimeout:                searchTimeout(),
-		CapacityCacheTTL:             capacityCacheTTL(),
-		GroupMemberTimeout:           groupMemberTimeout(),
-		NegativeCacheTTL:             negativeCacheTTL(),
-		SQLiteMaxConns:               sqliteMaxConns(),
-		TLSAddr:                      envOr(EnvTLSAddr, ""),
-		TLSCert:                      os.Getenv(EnvTLSCert),
-		TLSKey:                       os.Getenv(EnvTLSKey),
-		OIDC:                         oidc,
-		LDAP:                         ldap,
-		SMTP:                         smtpConfig(),
-		QQ:                           qqConfig(),
-		RestartUnit:                  envOr(EnvRestartUnit, defaultRestartUnit),
-		RestartScope:                 restartScope(),
+		DataDir:                          absData,
+		HTTPAddr:                         envOr(EnvHTTPAddr, defaultHTTPAddr),
+		SourcePolicy:                     sourcePolicy,
+		DBPath:                           filepath.Join(absData, dbFileName),
+		BlobDir:                          blobDir,
+		JWTSecret:                        secret,
+		MigrationCredentialKey:           migrationCredentialKey,
+		MfaFactorKey:                     mfaFactorKey,
+		OutboundProxyKey:                 outboundProxyKey,
+		MihomoBin:                        strings.TrimSpace(os.Getenv(EnvMihomoBin)),
+		MihomoBinAPIEnabled:              envBool(EnvMihomoBinAPI),
+		UpstreamTimeout:                  upstreamTimeout(),
+		AutoBlockBaseSeconds:             autoBlockBase(),
+		PublicURL:                        os.Getenv(EnvPublicURL),
+		EnabledFormats:                   enabledFormats,
+		BlobGCInterval:                   blobGCInterval(),
+		UpstreamProbeInterval:            upstreamProbeInterval(),
+		StorageCleanupInterval:           storageCleanupInterval(),
+		StorageMetadataRetention:         storageMetadataRetention(),
+		StorageTempMaxAge:                storageTempMaxAge(),
+		TrashRetentionDays:               trashRetentionDays(),
+		TrashMaxBytes:                    trashMaxBytes(),
+		TrashGCInterval:                  trashGCInterval(),
+		AdmissionRepoPendingCount:        admissionRepoPendingCount(),
+		AdmissionTotalPendingCount:       admissionTotalPendingCount(),
+		AdmissionStuckTimeoutSeconds:     admissionStuckTimeoutSeconds(),
+		AdmissionIntakeConcurrency:       admissionIntakeConcurrency(),
+		AdmissionVerificationConcurrency: admissionVerificationConcurrency(),
+		AdmissionWaitMaxMS:               admissionWaitMaxMS(),
+		BackupAutoInterval:               backupAutoInterval(),
+		BackupKeepLast:                   backupKeepLast(),
+		BackupRetentionDays:              backupRetentionDays(),
+		BackupOrphanCleanupInterval:      backupOrphanCleanupInterval(),
+		BackupOrphanGrace:                backupOrphanGrace(),
+		SearchTimeout:                    searchTimeout(),
+		CapacityCacheTTL:                 capacityCacheTTL(),
+		GroupMemberTimeout:               groupMemberTimeout(),
+		NegativeCacheTTL:                 negativeCacheTTL(),
+		SQLiteMaxConns:                   sqliteMaxConns(),
+		TLSAddr:                          envOr(EnvTLSAddr, ""),
+		TLSCert:                          os.Getenv(EnvTLSCert),
+		TLSKey:                           os.Getenv(EnvTLSKey),
+		OIDC:                             oidc,
+		LDAP:                             ldap,
+		SMTP:                             smtpConfig(),
+		QQ:                               qqConfig(),
+		RestartUnit:                      envOr(EnvRestartUnit, defaultRestartUnit),
+		RestartScope:                     restartScope(),
 	}, nil
 }
 
@@ -1035,6 +1057,45 @@ func admissionPendingCount(key string, fallback int64) int64 {
 // admissionStuckTimeoutSeconds 在配置缺失、非法或非正时取默认值。
 func admissionStuckTimeoutSeconds() int64 {
 	return positiveInt64Or(EnvAdmissionStuckTimeoutSeconds, defaultAdmissionStuckTimeoutSeconds)
+}
+
+// admissionIntakeConcurrency 解析准入接收闸门的并发容量。
+func admissionIntakeConcurrency() int {
+	return admissionGateConcurrency(EnvAdmissionIntakeConcurrency, DefaultAdmissionIntakeConcurrency)
+}
+
+// admissionVerificationConcurrency 解析准入完整性核验闸门的并发容量。
+func admissionVerificationConcurrency() int {
+	return admissionGateConcurrency(EnvAdmissionVerificationConcurrency, DefaultAdmissionVerificationConcurrency)
+}
+
+// admissionGateConcurrency 与条数配额同一口径：非法或非正回落默认，超上限夹取并告警。
+func admissionGateConcurrency(key string, fallback int64) int {
+	n := positiveInt64Or(key, fallback)
+	if n > maxAdmissionGateConcurrency {
+		fmt.Fprintf(os.Stderr, "警告：%s=%d 超过上限 %d，已按上限使用。\n", key, n, maxAdmissionGateConcurrency)
+		return int(maxAdmissionGateConcurrency)
+	}
+	return int(n)
+}
+
+// admissionWaitMaxMS 解析闸门满时的有界等待上限（毫秒）：显式 0 = 不等、立即失败；
+// 缺省或非法回落默认，负值非法；超过上限按上限。
+func admissionWaitMaxMS() int64 {
+	raw := os.Getenv(EnvAdmissionWaitMaxMS)
+	if raw == "" {
+		return DefaultAdmissionWaitMaxMS
+	}
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n < 0 {
+		fmt.Fprintf(os.Stderr, "警告：%s 必须为非负整数（毫秒），已回退默认 %d。\n", EnvAdmissionWaitMaxMS, DefaultAdmissionWaitMaxMS)
+		return DefaultAdmissionWaitMaxMS
+	}
+	if n > maxAdmissionWaitMaxMS {
+		fmt.Fprintf(os.Stderr, "警告：%s=%d 超过上限 %d，已按上限使用。\n", EnvAdmissionWaitMaxMS, n, maxAdmissionWaitMaxMS)
+		return maxAdmissionWaitMaxMS
+	}
+	return n
 }
 
 // positiveInt64Or 读取正整数环境变量，缺省、非法或非正数一律回落缺省值。

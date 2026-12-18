@@ -111,6 +111,8 @@ npm 拟议硬限额独立计量：发布 JSON 线传总量 352 MiB，非附件�
 
 拟议预算：完成上传后的同步等候上限 10 秒、全实例同时等待上限 32、单主体 2；不能持 SQLite 写事务或资产锁等待。在候选入场或等待饱和时给 429/503；初始 `Retry-After` 5 秒，不保证那个时刻已有结果。现有协议更严体积限额优先，OCI 会话另受 E 私有配额、字节限额和有效期约束。公开提交限制候选清单 256 项；更大的内部操作只在不破坏协议原子单元时分批，否则明确拒绝。下载热路径不扫描或外联。
 
+实现现状：并发与等待由进程内两道闸门兑现——上传接收（`JIAN_ADMISSION_INTAKE_CONCURRENCY`，默认 16）与完整性核验（`JIAN_ADMISSION_VERIFICATION_CONCURRENCY`，默认 8）；满闸按 `JIAN_ADMISSION_WAIT_MAX_MS`（默认 10000 毫秒，即上表同步等候上限 10 秒；显式 0 = 不等、立即失败）有界等待，预算用尽或客户端中断回 503 `admission_unavailable`，不持 SQLite 写事务或资产锁等待。429 `admission_busy`、503 `admission_wait_timeout`、单主体与全实例等待配额及 `Retry-After` 尚未实现；条数配额仍只由 413 `admission_limit` 承担（见 docs/OPERATIONS.md）。
+
 ### 3.6 Nexus 迁移、升级与恢复
 
 - 已有任务记录 `InitiatorUserID/Username` 只是基础字段。由本地可信入口记录不变的原发起 `actorUserId,credentialId,sessionId,authMethod,authStrength,taskId`、仓库/路径范围、内部 `accountEpoch/securityEpoch` 及 A 的 `{originRequestId,clientIp,proxyTrust,sourceTrustVersion}`；格式 importer 与通用 Put 的候选继承同一快照。源 Nexus 凭据、源地址只用于读取源端，不表示本地授权；后台执行者、启动/续跑操作者及其来源另记。

@@ -120,7 +120,10 @@ func (p admissionPublish) completeTx(tx *sqlx.Tx, a *securityAuditedPublish, ass
 // recheckPublishPermission 在完成事务内按实时 ACL 与机器凭据作用域复核公开权限：
 // 入口鉴权后若管理员撤销仓库 ACL 或收窄凭据，在途上传不得继续公开。
 // 未装配仓库服务或缺少主体快照时保持既有兼容行为（不降级为拒绝，也不新增放行）。
-func (a *securityAuditedPublish) recheckPublishPermission(assets []repository.Asset) error {
+// 全部查询都必须走完成事务的 tx：本函数运行在持 SQLite 写锁的完成事务内，
+// 另开连接既读不到本次事务的同一快照，还会在并发下把连接池占满——等写锁的事务
+// 与等连接的持锁事务互相等待，形成自锁死。
+func (a *securityAuditedPublish) recheckPublishPermission(tx *sqlx.Tx, assets []repository.Asset) error {
 	p := a.principal
 	if p == nil || a.repoSvc == nil || a.repo == nil {
 		return nil
@@ -135,7 +138,7 @@ func (a *securityAuditedPublish) recheckPublishPermission(assets []repository.As
 	var subject repository.Subject
 	if !p.IsAdmin() {
 		var err error
-		subject, err = a.repoSvc.SubjectFor(p.UserID)
+		subject, err = a.repoSvc.SubjectForTx(tx, p.UserID)
 		if err != nil {
 			return err
 		}
@@ -143,14 +146,14 @@ func (a *securityAuditedPublish) recheckPublishPermission(assets []repository.As
 	for _, asset := range assets {
 		repo := a.repo
 		if asset.RepositoryID != repo.ID {
-			resolved, err := a.repoSvc.repos.GetByID(asset.RepositoryID)
+			resolved, err := a.repoSvc.repos.GetByIDTx(tx, asset.RepositoryID)
 			if err != nil || resolved == nil {
 				return repository.ErrCredentialRejected
 			}
 			repo = resolved
 		}
 		if !p.IsAdmin() {
-			allowed, err := a.repoSvc.CanAccessResolved(repo, subject, repository.ActionPublish)
+			allowed, err := a.repoSvc.CanAccessResolvedTx(tx, repo, subject, repository.ActionPublish)
 			if err != nil {
 				return err
 			}
@@ -179,7 +182,7 @@ func (a *securityAuditedPublish) bind(operationID string, items []repository.Ass
 				return err
 			}
 		}
-		if err := a.recheckPublishPermission(assets); err != nil {
+		if err := a.recheckPublishPermission(tx, assets); err != nil {
 			// 权限复核同样是确定性拒绝：撤销先行则本次公开确定失败。
 			return err
 		}

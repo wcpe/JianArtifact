@@ -16,6 +16,8 @@
 
 ### 修复
 
+- **大批量 Maven 发布不再被准入闸门整批打成 503**：PUT 上传的接收闸门与完整性核验闸门原本只有 4 / 2 个名额且满载**立即** `admission_unavailable`（503）——多模块 SNAPSHOT 构建单秒并发 20~30 个 PUT，远超容量，模块逐个失败后整条构建失败。两层一起修：① 默认容量提升为接收 16 / 核验 8，并可用 `JIAN_ADMISSION_INTAKE_CONCURRENCY` / `JIAN_ADMISSION_VERIFICATION_CONCURRENCY` 调整（范围 `1..256`，非正或非法回落默认）；② 满载不再立即失败，而是按 `JIAN_ADMISSION_WAIT_MAX_MS`（默认 `10000`，上限 `60000`，显式 `0` 恢复旧的立即失败）有界排队等待——瞬时洪峰由排队吸收、常态并发由容量吸收，两者都兜不住才回 503；等待期间客户端中断立即让位，不持 SQLite 写事务或资产锁等待。三项只在启动时读取，改动需重启。规格见 [`docs/specs/security-protocol-admission.md` §3.5](docs/specs/security-protocol-admission.md#35-契约错误与预算)，配置说明见 [docs/OPERATIONS.md](docs/OPERATIONS.md#11-当前支持的基础配置)。
+- **发布完成事务的权限复核不再自锁死连接池（同一 503 的另一成因）**：`securityAuditedPublish.recheckPublishPermission` 在资产完成事务内（持有 SQLite 写锁）用连接池另开连接查组归属与 ACL——并发发布下写锁持有者等连接池空位，池内其他连接的持有者在 SQLite busy handler 里等它释放写锁，环路死锁，30 秒 `busy_timeout` 耗尽后成批回 503 `admission_unavailable`。现完成事务内的复核全部改走事务连接（新增 `UserGroupRepo.ListGroupsOfUserTx`、`AclRepo.HasPermissionTx`、`RepositoryService.SubjectForTx` / `CanAccessResolvedTx`，与既有非事务实现共用同一份 SQL，判定口径不变），不再向连接池另借连接。回归：真实 HTTP 栈 + 真实 SQLite（连接池默认 `8`）下 32 个并发 PUT 全部 201。
 - **私有候选的最后一个名额**现在可以正常使用。授权通过后，服务在登记接收记录时一并预留名额。条数已满时重试不会新增记录，字节配额仍按实际封存大小核算。
 - **原生 Raw/Maven PUT 与 Maven 网页上传**的完成事务一并提交资产、发布成功审计、候选发布状态和发布额度结算，网页上传的主文件候选与整批资产同事务提交，失败整批回滚。提交结果不明时保留预留及恢复材料。
 - **候选回收**保留登记历史与扫描事实，同时归还终态字节。接收登记后上传失败，或同步原生 Raw/Maven PUT 确认未发布时，服务尽力立即释放本次占用。周期作业处理遗留的中断接收和到期候选：行转入 `rejected`/`expired` 终态后不再占用条数与字节配额，其私有字节在同轮清扫中归还磁盘（摘要命中活跃保全的行跳过，保全释放后下一轮归还），不归还则攻击者反复投递被拒内容即可把磁盘只进不出地填满。迁移 `0079` 保留此前已发布候选的私有副本，降级前请核对[回滚要求](docs/OPERATIONS.md#6-回滚)。

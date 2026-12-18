@@ -144,6 +144,9 @@ type AdmissionService struct {
 	receiving    sync.Map
 	intake       chan struct{}
 	verification chan struct{}
+	// gateWaitMaxNS 是两级闸门满时的有界等待上限（纳秒）：0 = 不等、立即失败。
+	// 原子值让请求路径读取与启动期 SetGateLimits 写入并发安全。
+	gateWaitMaxNS atomic.Int64
 	// lastReapUnix 记录上次僵尸候选回收的 Unix 秒，把回收节流到每分钟最多一次，
 	// 使回收挂在写入热路径上也不会每次都做全表清理。
 	lastReapUnix atomic.Int64
@@ -166,13 +169,15 @@ func NewAdmissionService(db *persistence.DB, blobs *blobstore.Store, users *repo
 		rows: repository.NewAdmissionCandidateRepo(db), jobs: repository.NewAdmissionScanJobRepo(),
 		confirmKey: ck, users: users, repos: repos, events: repository.NewSecurityEventRepo(db),
 		blobs: blobs, freeze: freeze, bootID: rand.Text(),
-		intake: make(chan struct{}, 4), verification: make(chan struct{}, 2),
+		intake:              make(chan struct{}, config.DefaultAdmissionIntakeConcurrency),
+		verification:        make(chan struct{}, config.DefaultAdmissionVerificationConcurrency),
 		stuckTimeoutSeconds: admissionDefaultStuckTimeoutSeconds,
 	}
 	svc.pendingCountLimits.Store(&admissionPendingCountLimits{
 		repoLimit:  config.DefaultAdmissionRepoPendingCount,
 		totalLimit: config.DefaultAdmissionTotalPendingCount,
 	})
+	svc.gateWaitMaxNS.Store(int64(time.Duration(config.DefaultAdmissionWaitMaxMS) * time.Millisecond))
 	return svc
 }
 
@@ -181,6 +186,46 @@ func NewAdmissionService(db *persistence.DB, blobs *blobstore.Store, users *repo
 func (s *AdmissionService) SetStuckTimeout(seconds int64) {
 	if seconds > 0 {
 		s.stuckTimeoutSeconds = seconds
+	}
+}
+
+// SetGateLimits 设置两级闸门的并发容量与满闸后的有界等待上限（在首个请求前调用）。
+// 并发容量非正保持当前值；等待上限为负保持当前值，0 表示不等、立即失败。
+func (s *AdmissionService) SetGateLimits(intakeConcurrency, verificationConcurrency int, waitMax time.Duration) {
+	if intakeConcurrency > 0 && intakeConcurrency != cap(s.intake) {
+		s.intake = make(chan struct{}, intakeConcurrency)
+	}
+	if verificationConcurrency > 0 && verificationConcurrency != cap(s.verification) {
+		s.verification = make(chan struct{}, verificationConcurrency)
+	}
+	if waitMax >= 0 {
+		s.gateWaitMaxNS.Store(int64(waitMax))
+	}
+}
+
+// acquireGate 取得闸门名额：有空位立即返回，满闸则按 gateWaitMaxNS 有界等待。
+// 返回 false 表示等待预算用尽或调用方已取消，由调用方决定回滚与错误。
+// 旧实现一满即失败，把一次多模块发布的并发洪峰直接变成 503；先等再拒，
+// 让瞬时排队被吸收掉，只有真正的过载才回 admission_unavailable。
+func (s *AdmissionService) acquireGate(ctx context.Context, slots chan struct{}) bool {
+	select {
+	case slots <- struct{}{}:
+		return true
+	default:
+	}
+	wait := time.Duration(s.gateWaitMaxNS.Load())
+	if wait <= 0 {
+		return false
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case slots <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -247,12 +292,10 @@ func (s *AdmissionService) Prepare(ctx context.Context, principal *auth.Principa
 	if err := s.freeze.RequireBusinessWrite(); err != nil {
 		return AdmissionStatus{}, err
 	}
-	select {
-	case s.intake <- struct{}{}:
-		defer func() { <-s.intake }()
-	default:
+	if !s.acquireGate(ctx, s.intake) {
 		return AdmissionStatus{}, ErrAdmissionUnavailable
 	}
+	defer func() { <-s.intake }()
 	op, err := uuid.NewRandom()
 	if err != nil {
 		return AdmissionStatus{}, ErrAdmissionUnavailable
@@ -429,9 +472,7 @@ func (s *AdmissionService) Status(ctx context.Context, principal *auth.Principal
 			// 他人持有有效租约或尝试预算耗尽：无公开结果。
 			return AdmissionStatus{}, ErrAdmissionUnavailable
 		}
-		select {
-		case s.verification <- struct{}{}:
-		default:
+		if !s.acquireGate(ctx, s.verification) {
 			_ = s.rows.Write(ctx, func(tx *sqlx.Tx) error {
 				_, e := s.jobs.RequeueTx(ctx, tx, job.JobID, job.LeaseGeneration, time.Now().UTC().Add(5*time.Second), "scan_busy", time.Now().UTC())
 				return e

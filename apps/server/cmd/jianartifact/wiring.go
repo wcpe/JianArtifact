@@ -688,6 +688,11 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 		effectiveAdmissionPendingCount(settingSvc.AdmissionTotalPendingCount, cfg.AdmissionTotalPendingCount),
 	)
 	admissionSvc.SetStuckTimeout(cfg.AdmissionStuckTimeoutSeconds)
+	admissionSvc.SetGateLimits(
+		cfg.AdmissionIntakeConcurrency,
+		cfg.AdmissionVerificationConcurrency,
+		time.Duration(cfg.AdmissionWaitMaxMS)*time.Millisecond,
+	)
 	cargoSvc.SetAdmission(admissionSvc)
 	// 安全治理 §3.6：迁移写回逐项经私有候选，身份绑定原发起人并实时复核。
 	migRunner.SetAdmission(admissionSvc, cfg.SourcePolicy.Version(), func(task *repository.MigrationTask) (*auth.Principal, error) {
