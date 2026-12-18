@@ -26,7 +26,7 @@
 - `PATCH /api/v1/users/{id}`：停用、管理员降为普通用户、禁止网页登录都会撤销该账号此前签发的会话和 API Token；一份请求同时收窄多项只升一次代次。恢复原角色或重新启用只允许重新登录、换发凭据，不复活旧凭据。仓库发布策略中对网页登录资格的变更遵循相同规则；账号变更与每仓策略写入不是一个整体事务。
 - `POST /api/v1/users/{id}/password`：本人或获准管理员修改既有账号口令，成功仍返回无响应体的 `204`。同值在事务中复核后也返回 `204`，不增加账号凭据代次，不追加 `auth.password_changed`。实际变更时，口令、代次、回执与成功事件一同提交。事件的操作者与被改账号分开，目标仅以 `user` 对象的 `objectId` 标识。账号版本冲突返回 `409 credential_version_conflict`，审计或提交结果不能确认返回 `503 security_audit_unavailable`；不要把新请求当作原操作的幂等重放。真正改密后，之前签发的会话和 API Token 不能再通过当前账号的代次校验。
 - `POST /api/v1/users/{id}/mfa/claim-ticket`（FR-180）：管理员在 Web 上为指定用户签发一次性 MFA 认领票，是本机 CLI `admin mfa-claim` 的 Web 等价物，用于已登记认证因子（含恢复码）全部不可用、无法通过登录挑战时的最终恢复场景——持票用户经 `/api/v1/auth/mfa/claim` 进入受控因子重绑登记（登录框 MFA 挑战步提供「使用认领票」手动入口）。门禁四层依序判定：仅管理员会话（凭据必须为会话而非 API Token）、会话须持窗口内（5 分钟）近期强认证水位（不足时先经 `/api/v1/auth/mfa/step-up` 升舱，前端由 step-up 拦截自动处理）、**禁止为本人签发**（防循环批准）、目标须存在且为 active（内置 anonymous 一并拒绝）。请求体 `reason` 必填（minLength 1），与票一同持久化进审计。`201` 返回 `{ticketId, ticket, username, expiresAt}`：票为既有 claim_admin 体系，**绑定目标账号当前代次**——期间任何账号级安全变更都使票作废；有效期 15 分钟、尝试预算 5 次；重新签发即作废同账号同用途旧票；**票明文（`tk-` 前缀）仅在本响应返回一次**，服务端只存校验值，丢失须重新签发；审计与安全事件（action `user.mfa_claim_ticket`）只记 `tki-` 前缀票标识，明文与 HMAC 永不落日志。错误：非管理员 / 非会话凭据 / 自签发为 `403 forbidden`，缺近期强认证为 `403 recent_mfa_required`，目标不存在 `404`，目标非 active 为 `409 conflict`，强认证能力未装配（因子密钥缺失）为 `503 security_state_unavailable`。字段与错误码真源见 [`../api/openapi.yaml`](../api/openapi.yaml)，票生命周期与安全语义见 [`specs/security-two-factor-authentication.md`](specs/security-two-factor-authentication.md) 与 [`specs/upgrade-wizard-mfa-selfservice.md`](specs/upgrade-wizard-mfa-selfservice.md)。
-- 仓库与 ACL：仓库 CRUD、成员授权、仓库格式/可见性/上游配置和使用统计。授权主体分 `user` / `group` 两态（`AclEntry.subjectType`，缺省 `user` 以兼容既有请求体），`subjectId` 与 `subjectGroupId` 按 `subjectType` 二选一必填、另一列被忽略；动作 `action` 为六档 `read` / `write` / `publish` / `delete` / `acl_manage` / `admin`。蕴含关系（判定动作 → 能使之通过的已授权动作集合）：`read` ← `read`/`write`/`admin`；`publish` ← `publish`/`write`/`admin`；`write` ← `write`/`admin`；`delete` ← `delete`/`admin`；`acl_manage` ← `acl_manage`/`admin`；`admin` ← `admin`。即 **`write` 蕴含 `read` 与 `publish` 但不蕴含 `delete`**（`delete` 需单独授予），`publish` / `delete` / `acl_manage` 各自只蕴含自身且彼此互不满足、均**不蕴含** `read`。判定取「用户自身条目」∪「其所属各组条目」的并集，组内成员变动即时生效。字段与枚举以 [`../api/openapi.yaml`](../api/openapi.yaml) 为准，语义取舍见 [`specs/0.12.0-user-groups-and-fine-grained-actions.md`](specs/0.12.0-user-groups-and-fine-grained-actions.md)。
+- 仓库与 ACL：仓库 CRUD、成员授权、仓库格式/可见性/上游配置和使用统计。授权主体分 `user` / `group` 两态（`AclEntry.subjectType`，缺省 `user` 以兼容既有请求体），`subjectId` 与 `subjectGroupId` 按 `subjectType` 二选一必填、另一列被忽略；动作 `action` 为六档 `read` / `write` / `publish` / `delete` / `acl_manage` / `admin`。蕴含关系（判定动作 → 能使之通过的已授权动作集合）：`read` ← `read`/`write`/`admin`；`publish` ← `publish`/`write`/`admin`；`write` ← `write`/`admin`；`delete` ← `delete`/`admin`；`acl_manage` ← `acl_manage`/`admin`；`admin` ← `admin`。即 **`write` 蕴含 `read` 与 `publish` 但不蕴含 `delete`**（`delete` 需单独授予），`publish` / `delete` / `acl_manage` 各自只蕴含自身且彼此互不满足、均**不蕴含** `read`。判定取「用户自身条目」∪「其所属各组条目」的并集，组内成员变动即时生效。字段与枚举以 [`../api/openapi.yaml`](../api/openapi.yaml) 为准，语义取舍见 [`specs/user-groups-and-fine-grained-actions.md`](specs/user-groups-and-fine-grained-actions.md)。
 - 公开仓库列表：`GET /api/v1/public/repositories`（无需认证）在 `items` / `total` 之外附带 `pinnedNames`——**全局置顶**仓库的当前主名（有序），公开页据此置顶前置并显示图钉。
 - 仓库使用说明：`GET /api/v1/repositories/{name}/usage` 返回 `UsageInfo.snippets`，每个 `UsageSnippet` 含 `group`（`auth` / `resolve` / `publish` / `other`）——它是**结构化分组标记，不参与本地化**（与随 `Accept-Language` 变化的 `title` / `description` 不同），供界面按「认证 / 解析依赖 / 发布制品 / 其他」折叠分区。
 - 仓库别名与重命名：`Repository.aliases` 与 `CreateRepositoryRequest` / `UpdateRepositoryRequest` 的 `aliases` 表达别名集合（别名与主名**共享命名空间、全局唯一**，不得等于主名或与他仓主名/别名冲突）；`POST /api/v1/repositories/{name}/rename`（仅管理员，`{newName}`）重命名后**旧名自动转别名**，旧链接仍可解析。字段、请求体与错误码以 [`../api/openapi.yaml`](../api/openapi.yaml) 为准。
@@ -36,7 +36,7 @@
 - 迁移：Nexus 来源发现、计划、显式启动/取消、进度、报告和恢复。
 - 备份与搬迁：节点备份包的生成、列表、详情、删除、完整性校验与下载导出。
 
-- 仓库上游连接状态（FR-114 起，FR-43 扩展）：`Repository.connectionStatus` 是 `ConnectionStatus{status, blockedUntil?, description?}`，**仅 `proxy` / `group` 返回**（`hosted` 无上游概念、字段缺省，向后兼容）。`status` 取值 `READY`（尚未探测）/ `AVAILABLE`（可用）/ `AUTO_BLOCKED`（自动阻止窗口内）/ `HALF_OPEN`（阻止窗口已到期、正在试探上游）/ `UNAVAILABLE`（不可用）/ `OFFLINE`（手动离线）。**`AUTO_BLOCKED` 与 `HALF_OPEN` 同属阻止态**：`HALF_OPEN` 表示后台已发起一轮探测，但业务流量仍**等效封锁**——每轮半开只放行一个探测请求，其余请求快速失败，故展示上不得把它当作「已恢复」；探测成功即回 `AVAILABLE` 并重置退避，失败则回 `AUTO_BLOCKED` 并推进一档窗口（退避为**每档翻倍**，起始 40s 可由 `JIAN_AUTO_BLOCK_BASE_SECONDS` 配置）。`blockedUntil` 只在 `AUTO_BLOCKED` 与 `HALF_OPEN` 两态有值。`online=false` 的仓库一律返回 `OFFLINE`（覆盖内存态）；`POST /api/v1/repositories/{name}/recheck-connection`（仅管理员、仅 online proxy）同步发起一次 HEAD 探测并返回最新状态，不等窗口。字段与枚举真源见 [`../api/openapi.yaml`](../api/openapi.yaml)，语义与闸门设计见 [`specs/0.12.0-upstream-circuit-breaker.md`](specs/0.12.0-upstream-circuit-breaker.md)。
+- 仓库上游连接状态（FR-114 起，FR-43 扩展）：`Repository.connectionStatus` 是 `ConnectionStatus{status, blockedUntil?, description?}`，**仅 `proxy` / `group` 返回**（`hosted` 无上游概念、字段缺省，向后兼容）。`status` 取值 `READY`（尚未探测）/ `AVAILABLE`（可用）/ `AUTO_BLOCKED`（自动阻止窗口内）/ `HALF_OPEN`（阻止窗口已到期、正在试探上游）/ `UNAVAILABLE`（不可用）/ `OFFLINE`（手动离线）。**`AUTO_BLOCKED` 与 `HALF_OPEN` 同属阻止态**：`HALF_OPEN` 表示后台已发起一轮探测，但业务流量仍**等效封锁**——每轮半开只放行一个探测请求，其余请求快速失败，故展示上不得把它当作「已恢复」；探测成功即回 `AVAILABLE` 并重置退避，失败则回 `AUTO_BLOCKED` 并推进一档窗口（退避为**每档翻倍**，起始 40s 可由 `JIAN_AUTO_BLOCK_BASE_SECONDS` 配置）。`blockedUntil` 只在 `AUTO_BLOCKED` 与 `HALF_OPEN` 两态有值。`online=false` 的仓库一律返回 `OFFLINE`（覆盖内存态）；`POST /api/v1/repositories/{name}/recheck-connection`（仅管理员、仅 online proxy）同步发起一次 HEAD 探测并返回最新状态，不等窗口。字段与枚举真源见 [`../api/openapi.yaml`](../api/openapi.yaml)，语义与闸门设计见 [`specs/upstream-circuit-breaker.md`](specs/upstream-circuit-breaker.md)。
 - 仓库存储治理字段（FR-41）：`Repository.quotaBytes` / `quotaAssets` 是仓库级存储配额上限（计量口径为**逻辑字节** `SUM(asset.size)` 与**制品计数** `COUNT(*)`，0 / 缺省 = 不限），`Repository.cacheRetentionDays` 是代理缓存资产的保留天数（**仅 `type=proxy` 可设**，0 / 缺省 = 关闭）。超出配额后该仓库的写入返回 **429 `quota_exceeded`**，消息含当前占用与上限、不含文件系统路径；配额只对 `hosted` 仓库强制，且计量口径**与去重后的物理占用不等价**。创建与更新请求的对应字段为指针语义（缺省 = 不修改；显式 0 = 改为不限 / 关闭代理缓存保留），负数为 400；**非 `hosted` 仓库（`group` 与 `proxy`）携带非 0 配额一律 400**——`group` 不承载写入，`proxy` 的缓存写入发生在读取回源路径上、没有准入预检与流式早拒，配额强制尚未覆盖该路径（管理端因此只在 `hosted` 仓库渲染这两个输入）。字段真源见 [`../api/openapi.yaml`](../api/openapi.yaml)。
 
 ### 搜索与搜索索引（FR-149 / FR-150 / FR-153）
@@ -264,7 +264,7 @@
 - `GET /api/v1/maintenance/jobs`：返回本进程**已注册**的周期作业清单与状态快照（`MaintenanceJobList`：名称、间隔秒数、是否运行中、累计执行 / 失败次数、最近开始 / 结束时间、最近错误；未执行过时时间与错误字段为 `null`，空清单为 `[]`）。只读，不触发任何作业。**间隔 ≤ 0 的作业不注册、不出现**，"某作业不在清单里"等价于"该作业在本实例被禁用"；计数自进程启动累计、重启归零。
 - `POST /api/v1/maintenance/jobs/{name}/run`：手动触发指定作业一次。返回 **202** 与 `MaintenanceJobRunResult{name, started:true}`——**只表示已受理**，不等待执行完成，是否跑完 / 失败回查清单接口的 `running` / `failures` / `lastError`。作业正在运行（含周期触发的那一轮）返回 **409 `job_running`**，不排队、不并发重入；作业名未注册或已禁用返回 **404 `not_found`**；触发成功写审计 `maintenance.job_run`，失败的响应不回显内部细节。调度器未接线时返回 503 `unavailable`（兼容分支，生产装配恒为已接线）。
 
-两个接口均要求管理员（未登录 401 / 非管理员 403）；`/api/v1/maintenance/` 在写入冻结窗口的放行清单内。清理作业自身的行为（隔离区空目录、终态元数据裁剪、过期上传临时文件、代理缓存保留）与本批的配额语义见 [`specs/0.11.0-storage-governance.md`](specs/0.11.0-storage-governance.md)。
+两个接口均要求管理员（未登录 401 / 非管理员 403）；`/api/v1/maintenance/` 在写入冻结窗口的放行清单内。清理作业自身的行为（隔离区空目录、终态元数据裁剪、过期上传临时文件、代理缓存保留）与本批的配额语义见 [`specs/storage-governance.md`](specs/storage-governance.md)。
 
 ### 存储体检（只读）
 
@@ -279,7 +279,7 @@
 
 ### 404 负缓存诊断与清理（FR-157）
 
-proxy/group 读路径对「确认不存在」的路径做短窗负缓存（默认 TTL 60s，见 `JIAN_NEGATIVE_CACHE_TTL`）。这两个接口用于回答「某个路径现在是不是被钉成 404 了」并在必要时提前放它回源。**仅管理员**；**本批只交付 API，没有配套管理页面**（日志已能回答「为什么 404」的日常问题，为此再建一个有界缓冲与一套 UI 不划算，见 [`specs/0.13.0-proxy-resolve-observability.md`](specs/0.13.0-proxy-resolve-observability.md) §3.3）。
+proxy/group 读路径对「确认不存在」的路径做短窗负缓存（默认 TTL 60s，见 `JIAN_NEGATIVE_CACHE_TTL`）。这两个接口用于回答「某个路径现在是不是被钉成 404 了」并在必要时提前放它回源。**仅管理员**；**本批只交付 API，没有配套管理页面**（日志已能回答「为什么 404」的日常问题，为此再建一个有界缓冲与一套 UI 不划算，见 [`specs/proxy-resolve-observability.md`](specs/proxy-resolve-observability.md) §3.3）。
 
 - `GET /api/v1/maintenance/negative-cache`：返回进程内负缓存的有效条目快照（`NegativeCacheSummary`：`total` 为**过滤前**的有效条目总数，`entries` 按写入时间升序、最多 `limit` 条，每项含仓库、路径、写入时间与剩余 TTL）。支持 `repo` / `path_prefix` / `limit`（默认 100、上限 500）过滤。路径按**原样**返回（控制字符已转义）——管理员本就能通过仓库制品列表看到全量路径，此处不构成新增暴露面，而脱敏后的路径对排障没有价值。**只读，不清理、不改状态、不写审计**。
 - `DELETE /api/v1/maintenance/negative-cache`：语义按参数递进——**无参数 = 全清；仅 `repo` = 按仓库清；`repo` + `path` = 精确清这一条**。只传 `path` 不传 `repo` 返回 **400**；未知仓库返回 **404**。**按仓库清理会级联清掉所有直接与嵌套父 group 的同路径条目**（负缓存键是 `(仓库, 路径)`，group 与成员是两套独立的键；不级联就会出现「成员已恢复，聚合仓仍返回 404」）。因此响应里的 `removed` 是**含级联条目**的合计，可能大于该仓库自身的条目数。清理写审计，登记清理的条数与范围。典型场景：上游已修好但同路径仍是 404（负缓存 TTL 内不再回源），清掉对应条目即可立即回源。
@@ -355,8 +355,8 @@ Web 把 GB 级备份包按服务端约定的 **8 MiB** 分片顺序上传，落�
 - 已移除的行为：`standby` 只读栅栏与 `503 standby_read_only`、节点角色与来源配置、逐跳复制凭据及其 CLI、水位 / 代次续拉。
 - 旧的 `standby` 写入拒绝语义现由**写入冻结窗口**的统一写栅栏表达（见下节）。
 
-决策与退役范围见 [`adr/0027`](adr/0027-package-based-node-backup-and-relocation.md)；历史接口形状见 [`specs/0.8.0-primary-standby-replication.md`](specs/0.8.0-primary-standby-replication.md) 与
-[`specs/0.8.0-cluster-observability.md`](specs/0.8.0-cluster-observability.md)。
+决策与退役范围见 [`adr/0027`](adr/0027-package-based-node-backup-and-relocation.md)；历史接口形状见 [`specs/primary-standby-replication.md`](specs/primary-standby-replication.md) 与
+[`specs/cluster-observability.md`](specs/cluster-observability.md)。
 
 ## 4. 节点搬迁相关接口
 

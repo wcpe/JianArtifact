@@ -16,8 +16,8 @@
 **期次归属**：FR-36 属 **M3（企业认证、存储与运维）**（见 [ROADMAP.md](../ROADMAP.md) §6）。此前它在三处被明确列为范围外，本期即兑现这些声明：
 
 - [ADR-0029](../adr/0029-external-identity-providers.md) §"范围外"：目录组 → 角色 / ACL 映射属 FR-36；
-- [0.11.0-external-identity-providers.md](0.11.0-external-identity-providers.md) §2：用户组与更细粒度权限动作（FR-36）不做；
-- [0.6.0-anonymous-access.md](0.6.0-anonymous-access.md) §2：细粒度权限动作扩展（FR-36）不做。
+- [external-identity-providers.md](external-identity-providers.md) §2：用户组与更细粒度权限动作（FR-36）不做；
+- [anonymous-access.md](anonymous-access.md) §2：细粒度权限动作扩展（FR-36）不做。
 
 ## 2. 需求（要什么）
 

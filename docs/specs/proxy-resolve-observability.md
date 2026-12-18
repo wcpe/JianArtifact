@@ -27,7 +27,7 @@
 
 - 新增 counter，按解析失败结论分区：`confirmed` / `uncertain`，闭集枚举。
 - 新增 gauge，报告当前负缓存条目数（无标签）。
-- 与既有 `jianartifact_upstream_block_events_total{reason}` / `jianartifact_upstream_blocked_repositories` **互不重命名、互不合并**：前者是「阻断状态机事件」维度，本条是「请求解析结果」维度，口径见 `docs/specs/0.12.0-upstream-circuit-breaker.md` §3.3。
+- 与既有 `jianartifact_upstream_block_events_total{reason}` / `jianartifact_upstream_blocked_repositories` **互不重命名、互不合并**：前者是「阻断状态机事件」维度，本条是「请求解析结果」维度，口径见 `docs/specs/upstream-circuit-breaker.md` §3.3。
 - 沿用既有指标族约定：即使无样本也输出 `# HELP` / `# TYPE`。
 - **范围外**：按仓库 / 路径打标签（违反标签基数约束，见 [ARCHITECTURE.md 指标导出](../ARCHITECTURE.md#L100)）；解析**成功**计数（已由 `jianartifact_protocol_requests_total` 覆盖）；负缓存命中率指标。
 
@@ -153,7 +153,7 @@ DELETE /api/v1/maintenance/negative-cache
 1. **过期条目会长期残留**：一个 404 路径若之后再也没有被请求，其条目过期后**永远不会被删除**，直到进程重启。高基数缺失路径的站点（爬虫、错配客户端）上这是持续增长的内存，且增长量与时间成正比。
 2. **查询接口要遍历全表**：可视化的 `total` 与过滤必须在 `negativeCache.mu` 下走一遍映射；无上限时，一次管理查询最坏会与所有读请求抢锁。有上限后才能保证遍历代价有界。
 
-**结论：必须先补上限保护，再暴露查看/清理**。最小方案（不引入 LRU 这类被 [0.7.1-404-negative-cache.md](0.7.1-404-negative-cache.md) §2 列为范围外的复杂策略）：
+**结论：必须先补上限保护，再暴露查看/清理**。最小方案（不引入 LRU 这类被 [404-negative-cache.md](404-negative-cache.md) §2 列为范围外的复杂策略）：
 
 - 引入 `maxEntries`（常量 + `SetNegativeCacheMaxEntries` 测试钩子，对齐既有 `SetNegativeCacheTTL`，[asset_service.go L243-L244](../../apps/server/internal/domain/asset_service.go#L243-L244)）；
 - `add` 时若已达上限：**先做一次全量过期清理**；仍满则**淘汰写入时间最早的一条**；

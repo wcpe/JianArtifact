@@ -248,7 +248,7 @@ if err != nil {
 - **`ErrCredentialUnavailable` / `ErrUnsafeURL` 仍走 `default` → 阻断**：这两类属于配置问题而非上游不可达，按现状仍会触发阻断。本 FR **刻意不扩大分类范围**（保持最小改动面），是否需要一并豁免列入待定。
 - **OCI 路径的 410 与 raw 路径不一致**：raw 路径豁免 `ErrGone`，OCI 路径只豁免 `ErrNotFound`。本 FR 只把超时从 OCI 的阻断分支摘出，`ErrGone` 的差异不统一，登记备查。
 - **FIX-1 在 PRD 中没有独立条目**：表头的 `FIX-1` 指 group 不可判定返回码分离（即 group 把失败折叠成 404 的缺陷修正），在 PRD 里以 [FR-154](../PRD.md) 的括注形式登记（「该项属 FR-110 已交付实现的缺陷修正，记入 CHANGELOG 不单列 FR」）。若该缺陷最终单独立号，需回改本表头。
-- **与 FR-157 规格的跨规格口径对齐**：[`0.13.0-proxy-resolve-observability.md`](0.13.0-proxy-resolve-observability.md) 的「与阻断事件的边界」目前写的是「一次上游超时可能同时让 `reason="upstream_error"` 加一」——那是本 FR 落地**之前**的口径。本 FR 合并后，超时应计到 `reason="upstream_timeout"`，该处文字需同步改一句（一句话文档改动，随实现提交，不在本规格内执行）。
+- **与 FR-157 规格的跨规格口径对齐**：[`proxy-resolve-observability.md`](proxy-resolve-observability.md) 的「与阻断事件的边界」目前写的是「一次上游超时可能同时让 `reason="upstream_error"` 加一」——那是本 FR 落地**之前**的口径。本 FR 合并后，超时应计到 `reason="upstream_timeout"`，该处文字需同步改一句（一句话文档改动，随实现提交，不在本规格内执行）。
 
 ### 6.3 范围外
 

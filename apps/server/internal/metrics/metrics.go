@@ -1,11 +1,11 @@
 // Package metrics 提供进程内指标累计与 Prometheus 文本暴露格式渲染。
 //
-// 设计要点见 docs/specs/0.11.0-prometheus-metrics.md：
+// 设计要点见 docs/specs/prometheus-metrics.md：
 //   - 零第三方依赖，文本暴露格式手写渲染；
 //   - 标签基数受控：未知方法与异常状态码归 other，缓存结果只取三个已知值；
 //   - 抓取路径不查询数据库、不访问网络，全部为进程内数据。
 //
-// 延迟与在途并发补强见 docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md：
+// 延迟与在途并发补强见 docs/specs/protocol-latency-and-in-flight-metrics.md：
 // 追加协议请求端到端延迟直方图与在途并发仪表，既有指标族名称 / 标签零变化。
 package metrics
 
@@ -66,7 +66,7 @@ type protocolDurationBucket struct {
 }
 
 // protocolDurationBuckets 是延迟直方图的固定桶，与
-// docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md §2 一一对应。
+// docs/specs/protocol-latency-and-in-flight-metrics.md §2 一一对应。
 // **桶边界即口径：调整桶必须先改规格**，并同步本表与测试。
 //
 // 上界与 le 文本同源同序放在一张表里：计数切片的长度、逐桶判定与 +Inf 桶下标全部由本表推导
@@ -98,7 +98,7 @@ const protocolDurationInfLE = "+Inf"
 func protocolDurationBucketCount() int { return len(protocolDurationBuckets) + 1 }
 
 // 发布拒绝原因是**闭集枚举**：v1 只有 quota 一个取值。
-// 该集合与 docs/specs/0.11.0-prometheus-metrics.md 的 reason 标签取值一一对应：
+// 该集合与 docs/specs/prometheus-metrics.md 的 reason 标签取值一一对应：
 // **新增取值必须先改规格并同步测试与 OPERATIONS.md**，不允许实现期就地塞入自由字符串
 // （自由字符串会把无界值带进指标标签，违反该规格的标签基数受控约定）。
 var knownRejectionReasons = []string{rejectionQuota}
@@ -113,10 +113,10 @@ const rejectionQuota = "quota"
 //   - slowTransfer：「已拿到响应头 + 有传输进展 + 未在超时内传完」= 带宽不足，不阻断；
 //   - transferAborted：「已拿到响应头 + 中途被断开」= 连接不稳定，不阻断。
 //
-// 该集合与 docs/specs/0.12.0-upstream-circuit-breaker.md §3.3 一一对应，
-// upstream_timeout 由 docs/specs/0.13.0-upstream-slow-not-unreachable.md §3.6 引入，
+// 该集合与 docs/specs/upstream-circuit-breaker.md §3.3 一一对应，
+// upstream_timeout 由 docs/specs/upstream-slow-not-unreachable.md §3.6 引入，
 // slow_transfer / transfer_aborted 由
-// docs/specs/0.13.0-upstream-failure-classification.md §2.3 引入。
+// docs/specs/upstream-failure-classification.md §2.3 引入。
 // **新增取值必须先改规格并同步测试与 OPERATIONS.md**；闭集外的取值直接忽略，
 // 以此保证标签基数受控（仓库名/路径一律不得作为标签，见 ARCHITECTURE.md 指标约定）。
 var knownBlockReasons = []string{
@@ -170,7 +170,7 @@ type protocolKey struct {
 
 // durationKey 是协议请求延迟直方图的标签组合（值均已归一化）。
 // 与 protocolKey 的区别是**不含 cache_result 维度**：缓存结果会把标签基数再乘三，
-// 待实测后再评估（见 docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md §2 范围外）。
+// 待实测后再评估（见 docs/specs/protocol-latency-and-in-flight-metrics.md §2 范围外）。
 type durationKey struct {
 	method string
 	status string
@@ -230,7 +230,7 @@ func (r *Registry) ProtocolRequest(method string, status int, cacheResult string
 
 // ObserveProtocolDuration 记录一次协议请求的端到端耗时观察值；标签值在内部归一化。
 // 口径由调用方保证：自请求进入全局中间件链起算，到响应写出完成，含大文件流式下载
-// （见 docs/specs/0.14.0-protocol-latency-and-in-flight-metrics.md §2）。
+// （见 docs/specs/protocol-latency-and-in-flight-metrics.md §2）。
 func (r *Registry) ObserveProtocolDuration(method string, status int, elapsed time.Duration) {
 	key := durationKey{method: normalizeMethod(method), status: normalizeStatus(status)}
 	seconds := elapsed.Seconds()

@@ -4,7 +4,7 @@
 
 ## 1. 背景与目标
 
-仓库配置基座（见 `0.3.0-repository-config.md`）已落地 proxy 的 `remoteUrl` 与 group 的 `members` 配置但尚未消费。本增量补齐 Raw 格式 proxy/group 的**读路径**：proxy 未命中回源上游并缓存、group 按成员有序聚合读，并以 single-flight 收敛并发首次回源。写路径（PUT/DELETE）仍仅限 hosted。属 M2（P1）。设计与权衡见 `docs/adr/0010-proxy-cache-singleflight-group-routing.md`。
+仓库配置基座（见 `repository-config.md`）已落地 proxy 的 `remoteUrl` 与 group 的 `members` 配置但尚未消费。本增量补齐 Raw 格式 proxy/group 的**读路径**：proxy 未命中回源上游并缓存、group 按成员有序聚合读，并以 single-flight 收敛并发首次回源。写路径（PUT/DELETE）仍仅限 hosted。属 M2（P1）。设计与权衡见 `docs/adr/0010-proxy-cache-singleflight-group-routing.md`。
 
 ## 2. 需求（要什么）
 

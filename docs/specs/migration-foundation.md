@@ -68,4 +68,4 @@ CREATE TABLE migration_task (
 ## 6. 风险 / 待定
 
 - `plan_json` / `report_json` 体积：大仓计划可能很大，后续可改为附件表或截断摘要 + 详情文件；0.4 MVP 先 JSON 列，设合理上限（如 16MB）并在验收注明。
-- discover 落库行为由 `0.4.0-migration-discover.md` 实现；本增量只保证任务模型与 start 契约形状。
+- discover 落库行为由 `migration-discover.md` 实现；本增量只保证任务模型与 start 契约形状。

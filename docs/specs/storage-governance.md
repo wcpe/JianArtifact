@@ -1,6 +1,6 @@
 # 功能规格：存储治理（配额 / 清理作业 / 代理缓存保留 / 运维作业面）
 
-> 状态：开发完成，待用户验收　·　关联 PRD：FR-41　·　分支：feat/fr41-storage-governance　·　依赖：FR-44（[定时任务调度器](0.11.0-job-scheduler.md)，本功能的清理作业落点）、FR-39（[Prometheus 指标导出](0.11.0-prometheus-metrics.md)，拒绝计数所在指标面）、[ADR-0024](../adr/0024-atomic-physical-blob-reclamation.md)（引用归零→同步物理回收语义，本功能不改变它）
+> 状态：开发完成，待用户验收　·　关联 PRD：FR-41　·　分支：feat/fr41-storage-governance　·　依赖：FR-44（[定时任务调度器](job-scheduler.md)，本功能的清理作业落点）、FR-39（[Prometheus 指标导出](prometheus-metrics.md)，拒绝计数所在指标面）、[ADR-0024](../adr/0024-atomic-physical-blob-reclamation.md)（引用归零→同步物理回收语义，本功能不改变它）
 
 ## 1. 背景与目标
 
@@ -165,7 +165,7 @@
 ### 3.5 指标
 
 - 新增 `jianartifact_publish_rejections_total{reason}`（counter）：发布被拒绝的累计次数，按原因分区。
-- **`reason` 是闭集枚举**：v1 只有 `quota` 一个取值，覆盖"发布额度拒绝"与"仓库存储配额拒绝"两类（二者共用既有的 429 `quota_exceeded` 口径）。**闭集之外的取值被直接忽略**（保证标签基数受控、暴露面与规格一致）；**新增取值必须先改本规格与 [0.11.0-prometheus-metrics.md](0.11.0-prometheus-metrics.md)、同步测试与 `docs/OPERATIONS.md`**，不允许实现期就地塞入自由字符串。
+- **`reason` 是闭集枚举**：v1 只有 `quota` 一个取值，覆盖"发布额度拒绝"与"仓库存储配额拒绝"两类（二者共用既有的 429 `quota_exceeded` 口径）。**闭集之外的取值被直接忽略**（保证标签基数受控、暴露面与规格一致）；**新增取值必须先改本规格与 [prometheus-metrics.md](prometheus-metrics.md)、同步测试与 `docs/OPERATIONS.md`**，不允许实现期就地塞入自由字符串。
 - 累加点：预检与提交点的拒绝由配额服务自行累加；**限额读取器在流中的早拒**发生在读取器内部、配额服务观察不到，由协议层显式补报，并以"是否已有具名的配额错误"排除重复计数。
 - 清理作业自动获得既有 `jianartifact_scheduler_job_*` 指标族（执行 / 失败次数、运行中、最近执行时间与最近是否失败），无需新契约。
 - 不新增任何按仓库 / 路径打标签的指标。

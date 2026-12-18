@@ -4,7 +4,7 @@
 
 ## 1. 背景与目标
 
-在 Raw/Maven（见 `0.3.0-raw-proxy-group.md`、`0.3.0-maven.md`）与 `AssetService.Resolve` 读路径分派之上补齐 npm registry 格式：支持 `npm publish` 发布、`npm install` 拉取（packument + tarball），并覆盖 hosted/proxy/group 三类型。属 M2（P1）。端点布局与 tarball 重写决策见 `docs/adr/0011-npm-registry-layout-and-tarball-rewrite.md`。
+在 Raw/Maven（见 `raw-proxy-group.md`、`maven.md`）与 `AssetService.Resolve` 读路径分派之上补齐 npm registry 格式：支持 `npm publish` 发布、`npm install` 拉取（packument + tarball），并覆盖 hosted/proxy/group 三类型。属 M2（P1）。端点布局与 tarball 重写决策见 `docs/adr/0011-npm-registry-layout-and-tarball-rewrite.md`。
 
 registry 基址为 `<server>/npm/<repo>/`，客户端经 `npm config set registry <server>/npm/<repo>/` 接入。
 
