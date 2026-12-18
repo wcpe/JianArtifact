@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T20:20:20.112Z",
+  "generatedAt": "2026-12-18T21:05:32.969Z",
   "go": [
     {
       "name": "github.com/apapsch/go-jsonmerge/v2",
@@ -485,13 +485,13 @@
     },
     {
       "name": "@tabler/icons",
-      "version": "3.48.0, 3.59.0",
+      "version": "3.59.0",
       "license": "MIT",
       "author": "codecalm"
     },
     {
       "name": "@tabler/icons-react",
-      "version": "3.48.0, 3.59.0",
+      "version": "3.59.0",
       "license": "MIT",
       "author": "codecalm"
     },
