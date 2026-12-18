@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T17:01:04.759Z",
+  "generatedAt": "2026-12-18T20:20:20.112Z",
   "go": [
     {
       "name": "github.com/apapsch/go-jsonmerge/v2",
@@ -195,7 +195,7 @@
     },
     {
       "name": "github.com/oapi-codegen/runtime",
-      "version": "v1.9.1",
+      "version": "v1.10.0",
       "license": "Apache-2.0",
       "author": "oapi-codegen"
     },
@@ -321,7 +321,7 @@
     },
     {
       "name": "modernc.org/sqlite",
-      "version": "v1.63.0",
+      "version": "v1.64.0",
       "license": "BSD-3-Clause",
       "author": "sqlite"
     }
@@ -485,13 +485,13 @@
     },
     {
       "name": "@tabler/icons",
-      "version": "3.48.0",
+      "version": "3.48.0, 3.59.0",
       "license": "MIT",
       "author": "codecalm"
     },
     {
       "name": "@tabler/icons-react",
-      "version": "3.48.0",
+      "version": "3.48.0, 3.59.0",
       "license": "MIT",
       "author": "codecalm"
     },
@@ -839,7 +839,7 @@
     },
     {
       "name": "i18next",
-      "version": "26.4.2",
+      "version": "27.2.15",
       "license": "MIT",
       "author": "Jan Mühlemann"
     },
@@ -989,7 +989,7 @@
     },
     {
       "name": "react-i18next",
-      "version": "17.1.9",
+      "version": "17.1.13",
       "license": "MIT",
       "author": "Jan Mühlemann"
     },
