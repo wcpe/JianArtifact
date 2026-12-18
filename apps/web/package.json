@@ -22,7 +22,7 @@
     "@mantine/modals": "^9.9.1",
     "@mantine/notifications": "^9.9.1",
     "@tabler/icons-react": "^3.30.0",
-    "i18next": "^26.4.2",
+    "i18next": "^27.2.13",
     "qrcode": "^1.5.4",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
