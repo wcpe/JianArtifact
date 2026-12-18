@@ -1,5 +1,6 @@
 // 审计工作台（方案 A）共享字典与格式化：类别/结果/严重度/认证来源的
 // i18n 键映射与语义色，供左右栏与抽屉共用，避免魔法字符串散落。
+import type { TFunction } from "i18next";
 import type { AuditCategory, AuditResult } from "../../api/types";
 import { localizedFormatter } from "../../i18n/current";
 import { parseUtc } from "../../lib/timeFormat";
@@ -105,10 +106,7 @@ export function asText(value: unknown): string {
 }
 
 /** 操作者展示文本：显示名（认证来源）。 */
-export function actorText(
-  actor: unknown,
-  t: (key: string, options?: Record<string, unknown>) => string,
-): string {
+export function actorText(actor: unknown, t: TFunction): string {
   if (!actor || typeof actor !== "object") return t("auditWorkbench.actorSystem");
   const a = actor as {
     displayName?: unknown;
