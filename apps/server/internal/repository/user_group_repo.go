@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/jmoiron/sqlx"
+
 	"github.com/wcpe/jianartifact/apps/server/internal/persistence"
 )
 
@@ -139,6 +141,16 @@ func (r *UserGroupRepo) MemberJoinedAt(groupID, userID int64) (string, error) {
 func (r *UserGroupRepo) ListGroupsOfUser(userID int64) ([]int64, error) {
 	var ids []int64
 	err := r.db.Select(&ids,
+		`SELECT group_id FROM user_group_member WHERE user_id = ? ORDER BY group_id`, userID)
+	return ids, err
+}
+
+// ListGroupsOfUserTx 与 ListGroupsOfUser 同口径，在调用方事务内展开组归属。
+// 完成事务内的授权复核必须读本次提交同一快照，且不得在持写锁期间另从连接池借连接——
+// 并发下会与等写锁的事务互相占满连接池而自锁死。
+func (r *UserGroupRepo) ListGroupsOfUserTx(tx *sqlx.Tx, userID int64) ([]int64, error) {
+	var ids []int64
+	err := tx.Select(&ids,
 		`SELECT group_id FROM user_group_member WHERE user_id = ? ORDER BY group_id`, userID)
 	return ids, err
 }

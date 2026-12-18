@@ -1084,6 +1084,22 @@ func (s *RepositoryService) CanAccessResolved(r *repository.Repository, subject 
 	return s.acls.HasPermission(r.ID, subject, action)
 }
 
+// CanAccessResolvedTx 与 CanAccessResolved 同口径，在调用方事务内判定。
+// 只支持已认证主体：完成事务内的复核面向已认证公开者，匿名走不到这里（入口鉴权已拒）；
+// 真出现按失败闭合返回错误而不是放行。
+func (s *RepositoryService) CanAccessResolvedTx(tx *sqlx.Tx, r *repository.Repository, subject repository.Subject, action string) (bool, error) {
+	if r == nil {
+		return false, ErrNotFound
+	}
+	if subject.IsAnonymous() {
+		return false, errors.New("事务内授权判定不支持匿名主体")
+	}
+	if action == repository.ActionRead && r.Visibility == "public" {
+		return true, nil
+	}
+	return s.acls.HasPermissionTx(tx, r.ID, subject, action)
+}
+
 // ReadableRepoIDs 一次性求出 repos 中主体**可读**（ActionRead）的仓库 ID 集合。
 //
 // 这是 CanAccessResolved(..., ActionRead) 的批量版本，用于「先取一批仓库行、再逐行过滤可见性」
@@ -1177,6 +1193,20 @@ func (s *RepositoryService) SubjectFor(userID int64) (repository.Subject, error)
 		return repository.UserSubject(userID), nil
 	}
 	groupIDs, err := s.groups.ListGroupsOfUser(userID)
+	if err != nil {
+		return repository.Subject{}, err
+	}
+	return repository.Subject{UserID: userID, GroupIDs: groupIDs}, nil
+}
+
+// SubjectForTx 与 SubjectFor 同口径，在调用方事务内展开组归属。
+// 完成事务内的授权复核必须读本次提交同一快照，且不得在持写锁期间另从连接池借连接——
+// 并发下会与等写锁的事务互相占满连接池而自锁死。
+func (s *RepositoryService) SubjectForTx(tx *sqlx.Tx, userID int64) (repository.Subject, error) {
+	if userID == 0 || s.groups == nil {
+		return repository.UserSubject(userID), nil
+	}
+	groupIDs, err := s.groups.ListGroupsOfUserTx(tx, userID)
 	if err != nil {
 		return repository.Subject{}, err
 	}

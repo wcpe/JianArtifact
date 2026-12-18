@@ -57,7 +57,7 @@ v0.12.0 引入 TOTP 双因子能力后（[FR-167](security-two-factor-authentica
   2. **轮换 CI/自动化 API Token**：说明迁移 0076 已把旧令牌统一回填 30 天过期；深跳 `/tokens`；列表有近 7 天过期项时黄色提醒；手动确认；
   3. **备份 MFA 因子密钥**：`mfa-factor.key` 丢失 = 已登记因子（含恢复码）全部不可用——未登记账号不受影响照常登录，但若所有管理员均已登记因子，只能由本机 CLI `admin mfa-claim` 逐人签发认领票恢复，成本高昂；必须纳入备份且**不随制品备份包导出**（与 FR-167/ADR-0027 的包内不含密钥口径一致）；纯说明 + 手动确认；
   4. **回滚预案确认**：32 个迁移无 down migration，无备份无法回滚；纯说明 + 手动确认；
-  5. **准入管线行为变化说明**：`admission_unavailable` 返回 503 需客户端重试、并发度仅 2；纯说明 + 手动确认。
+  5. **准入管线行为变化说明**：`admission_unavailable` 返回 503 需客户端重试、并发容量有限（默认值与调法见 docs/OPERATIONS.md）；纯说明 + 手动确认。
 - 清单内容**静态内嵌**前端结构化数组，不做后端 changelog / 多版本数据文件机制；后续版本手工增补。
 - 手动确认存 localStorage `jianartifact.upgrade.ack.<itemId>`，**不上后端**（多设备各确认各的，刻意接受）。
 - 全部确认后：Banner 消失、pending 清除、`lastSeenVersion` 基线更新。

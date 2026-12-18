@@ -124,27 +124,27 @@ func (r *AclRepo) HasPermission(repoID int64, subject Subject, action string) (b
 	return r.countGrants(repoID, 0, groups, grants)
 }
 
+// HasPermissionTx 与 HasPermission 同口径，在调用方事务内判定（完成事务内的权限复核
+// 必须读本次提交同一快照，且不得在持写锁期间另从连接池借连接——并发下会与等写锁的
+// 事务互相占满连接池而自锁死）。
+func (r *AclRepo) HasPermissionTx(tx *sqlx.Tx, repoID int64, subject Subject, action string) (bool, error) {
+	grants := satisfyingGrants(action)
+	groups := subject.groupIDs()
+	if len(groups) == 0 {
+		return r.countGrantsTx(tx, repoID, subject.UserID, nil, grants)
+	}
+	if ok, err := r.countGrantsTx(tx, repoID, subject.UserID, nil, grants); err != nil || ok {
+		return ok, err
+	}
+	return r.countGrantsTx(tx, repoID, 0, groups, grants)
+}
+
 // countGrants 统计匹配的 ACL 行数是否大于 0。
 //
 // 参数互斥：groupIDs 为空时按用户主体查（subject_id = userID）；
 // 非空时按组主体查（subject_id IS NULL AND subject_group_id IN (...)，userID 被忽略）。
 func (r *AclRepo) countGrants(repoID, userID int64, groupIDs []int64, grants []string) (bool, error) {
-	var (
-		query string
-		args  []any
-		err   error
-	)
-	if len(groupIDs) == 0 {
-		query, args, err = sqlx.In(
-			`SELECT COUNT(*) FROM acl WHERE repository_id = ? AND subject_type = 'user' AND subject_id = ? AND action IN (?)`,
-			repoID, userID, grants,
-		)
-	} else {
-		query, args, err = sqlx.In(
-			`SELECT COUNT(*) FROM acl WHERE repository_id = ? AND subject_type = 'group' AND subject_group_id IN (?) AND action IN (?)`,
-			repoID, groupIDs, grants,
-		)
-	}
+	query, args, err := grantsCountQuery(repoID, userID, groupIDs, grants)
 	if err != nil {
 		return false, err
 	}
@@ -153,6 +153,34 @@ func (r *AclRepo) countGrants(repoID, userID int64, groupIDs []int64, grants []s
 		return false, err
 	}
 	return n > 0, nil
+}
+
+// countGrantsTx 与 countGrants 同口径，在调用方事务内判定。
+func (r *AclRepo) countGrantsTx(tx *sqlx.Tx, repoID, userID int64, groupIDs []int64, grants []string) (bool, error) {
+	query, args, err := grantsCountQuery(repoID, userID, groupIDs, grants)
+	if err != nil {
+		return false, err
+	}
+	var n int
+	if err := tx.Get(&n, tx.Rebind(query), args...); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// grantsCountQuery 生成「主体是否具备某动作授权」的计数查询；参数互斥约定见 countGrants。
+// 两条路径共用，确保事务内外不存在第二套 ACL 判定 SQL。
+func grantsCountQuery(repoID, userID int64, groupIDs []int64, grants []string) (string, []any, error) {
+	if len(groupIDs) == 0 {
+		return sqlx.In(
+			`SELECT COUNT(*) FROM acl WHERE repository_id = ? AND subject_type = 'user' AND subject_id = ? AND action IN (?)`,
+			repoID, userID, grants,
+		)
+	}
+	return sqlx.In(
+		`SELECT COUNT(*) FROM acl WHERE repository_id = ? AND subject_type = 'group' AND subject_group_id IN (?) AND action IN (?)`,
+		repoID, groupIDs, grants,
+	)
 }
 
 // RepoIDsWithPermission 一次性求出 repoIDs 中主体拥有指定动作授权的仓库集合。
