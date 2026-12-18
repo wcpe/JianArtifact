@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-14T00:08:07.244Z",
+  "generatedAt": "2026-12-18T17:01:04.759Z",
   "go": [
     {
       "name": "github.com/apapsch/go-jsonmerge/v2",
@@ -45,7 +45,7 @@
     },
     {
       "name": "github.com/dustin/go-humanize",
-      "version": "v1.0.1",
+      "version": "v1.1.0",
       "license": "MIT",
       "author": "dustin"
     },
@@ -189,13 +189,13 @@
     },
     {
       "name": "github.com/ncruces/go-strftime",
-      "version": "v1.0.0",
+      "version": "v1.1.0",
       "license": "MIT",
       "author": "ncruces"
     },
     {
       "name": "github.com/oapi-codegen/runtime",
-      "version": "v1.7.0",
+      "version": "v1.9.1",
       "license": "Apache-2.0",
       "author": "oapi-codegen"
     },
@@ -267,7 +267,7 @@
     },
     {
       "name": "golang.org/x/oauth2",
-      "version": "v0.37.0",
+      "version": "v0.38.0",
       "license": "BSD-3-Clause",
       "author": "x"
     },
@@ -303,7 +303,7 @@
     },
     {
       "name": "modernc.org/libc",
-      "version": "v1.77.1",
+      "version": "v1.80.1",
       "license": "BSD-3-Clause",
       "author": "libc"
     },
@@ -321,7 +321,7 @@
     },
     {
       "name": "modernc.org/sqlite",
-      "version": "v1.60.1",
+      "version": "v1.63.0",
       "license": "BSD-3-Clause",
       "author": "sqlite"
     }
@@ -329,7 +329,7 @@
   "npm": [
     {
       "name": "@babel/runtime",
-      "version": "7.29.7, 7.29.10",
+      "version": "7.29.10",
       "license": "MIT",
       "author": "The Babel Team"
     },
@@ -395,49 +395,49 @@
     },
     {
       "name": "@mantine/charts",
-      "version": "9.7.2",
+      "version": "9.9.1",
       "license": "MIT",
       "author": "Vitaly Rtishchev"
     },
     {
       "name": "@mantine/core",
-      "version": "9.7.2",
+      "version": "9.9.1",
       "license": "MIT",
       "author": "Vitaly Rtishchev"
     },
     {
       "name": "@mantine/dates",
-      "version": "9.7.2",
+      "version": "9.9.1",
       "license": "MIT",
       "author": "Vitaly Rtishchev"
     },
     {
       "name": "@mantine/form",
-      "version": "9.7.2",
+      "version": "9.9.1",
       "license": "MIT",
       "author": "Vitaly Rtishchev"
     },
     {
       "name": "@mantine/hooks",
-      "version": "9.7.2",
+      "version": "9.9.1",
       "license": "MIT",
       "author": "Vitaly Rtishchev"
     },
     {
       "name": "@mantine/modals",
-      "version": "9.7.2",
+      "version": "9.9.1",
       "license": "MIT",
       "author": "Vitaly Rtishchev"
     },
     {
       "name": "@mantine/notifications",
-      "version": "9.7.2",
+      "version": "9.9.1",
       "license": "MIT",
       "author": "Vitaly Rtishchev"
     },
     {
       "name": "@mantine/store",
-      "version": "9.7.2",
+      "version": "9.9.1",
       "license": "MIT",
       "author": "Vitaly Rtishchev"
     },
@@ -755,7 +755,7 @@
     },
     {
       "name": "es-toolkit",
-      "version": "1.52.0",
+      "version": "1.52.0, 1.54.0",
       "license": "MIT",
       "author": "—"
     },
@@ -989,7 +989,7 @@
     },
     {
       "name": "react-i18next",
-      "version": "17.0.15",
+      "version": "17.1.9",
       "license": "MIT",
       "author": "Jan Mühlemann"
     },
