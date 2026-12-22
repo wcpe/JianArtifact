@@ -86,17 +86,21 @@ func TestStaticAndSPAFallback(t *testing.T) {
 	tests := []struct {
 		name      string
 		path      string
+		accept    string // 根路径按 Accept 协商，浏览器首页须显式声明 text/html
 		wantCode  int
 		wantBody  string
 		wantCache string
 	}{
-		{name: "根路径返回index", path: "/", wantCode: http.StatusOK, wantBody: "<!doctype html><title>jian</title>", wantCache: "no-cache"},
+		{name: "根路径返回index", path: "/", accept: "text/html", wantCode: http.StatusOK, wantBody: "<!doctype html><title>jian</title>", wantCache: "no-cache"},
 		{name: "静态资源命中", path: "/assets/app.js", wantCode: http.StatusOK, wantBody: "console.log(1)", wantCache: "public, max-age=31536000, immutable"},
 		{name: "未知前端路由回退index", path: "/repositories/maven", wantCode: http.StatusOK, wantBody: "<!doctype html><title>jian</title>", wantCache: "no-cache"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			if tt.accept != "" {
+				req.Header.Set("Accept", tt.accept)
+			}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != tt.wantCode {
@@ -187,13 +191,13 @@ func assertJSONNotFound(t *testing.T, rec *httptest.ResponseRecorder, path strin
 
 // 非前端路由一律 404 + JSON：历史上这些路径返回 200 + HTML，
 // 导致 AI agent 把 HTML 误当 XML / JSON 数据源。
+// 注：/llms.txt 已是真实端点（见 landing_test.go），不再属于 404 样例。
 func TestUnknownPathReturnsJSONNotFound(t *testing.T) {
 	t.Parallel()
 	h := New("v").Handler(spaTestAssets())
 	for _, path := range []string{
 		"/api/v1/nonexistent",
 		"/org/x/maven-metadata.xml",
-		"/llms.txt",
 		"/robots.txt",
 		"/.well-known/ai-plugin.json",
 	} {
@@ -207,6 +211,8 @@ func TestUnknownPathReturnsJSONNotFound(t *testing.T) {
 }
 
 // 白名单内的前端路由（含其子路径）继续回退 index.html，且缓存策略不变。
+// 根路径按 Accept 协商，这里统一带显式 Accept: text/html 表示浏览器首页；
+// 其它前端路由不看 Accept（仅 "/" 协商）。
 func TestWhitelistedFrontendRoutesFallbackToIndex(t *testing.T) {
 	t.Parallel()
 	h := New("v").Handler(spaTestAssets())
@@ -233,6 +239,7 @@ func TestWhitelistedFrontendRoutesFallbackToIndex(t *testing.T) {
 	} {
 		t.Run(path, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Accept", "text/html")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
