@@ -735,18 +735,29 @@ func (h *Handlers) ListPublicRepositories(c *gin.Context) {
 	if !h.anonymousAllowed(c) {
 		return
 	}
-	rows, statsMap, err := h.listAllRepositories("", "")
+	list, err := h.publicRepositoryList()
 	if err != nil {
 		writeDomainErr(c, err)
 		return
+	}
+	c.JSON(http.StatusOK, list)
+}
+
+// publicRepositoryList 计算公开仓库列表：public ∪ 匿名主体被授 read 的仓库，附带
+// 匿名可读的全局置顶名（顺序即置顶顺序）。
+// 匿名访问全局开关由调用方判定：ListPublicRepositories 关闭时写 401，
+// PublicRepositorySnapshot 则把开关状态一并交给调用方（根路径着陆页）。
+func (h *Handlers) publicRepositoryList() (PublicRepositoryList, error) {
+	rows, statsMap, err := h.listAllRepositories("", "")
+	if err != nil {
+		return PublicRepositoryList{}, err
 	}
 	// 一次批量判定匿名主体的可读集合，取代原先逐仓 CanAccessResolved（N 个仓库 N 次查询）。
 	// 匿名主体恒不属于任何组；判定顺序（匿名开关 → 公开放行 → ACL）由 ReadableRepoIDs
 	// 内部单点保证，与 canAccessAnonymous 等价。
 	readable, err := h.repos.ReadableRepoIDs(rows, repository.AnonymousSubject())
 	if err != nil {
-		writeDomainErr(c, err)
-		return
+		return PublicRepositoryList{}, err
 	}
 	items := make([]Repository, 0, len(rows))
 	for i := range rows {
@@ -758,10 +769,30 @@ func (h *Handlers) ListPublicRepositories(c *gin.Context) {
 	}
 	pinnedNames, err := h.globalPinnedNames()
 	if err != nil {
-		writeDomainErr(c, err)
-		return
+		return PublicRepositoryList{}, err
 	}
-	c.JSON(http.StatusOK, PublicRepositoryList{Items: items, Total: len(items), PinnedNames: pinnedNames})
+	return PublicRepositoryList{Items: items, Total: len(items), PinnedNames: pinnedNames}, nil
+}
+
+// PublicRepositorySnapshot 返回公开仓库快照与匿名访问全局开关状态，供根路径着陆页复用，
+// 口径与 GET /api/v1/public/repositories 完全一致。
+// 第二个返回值表示匿名访问全局开关是否开启：关闭时返回零值列表与 false，且不查询仓库
+// （既省掉无谓查询，也避免调用方误用未经开关约束的列表）。
+// 查询失败返回错误；此时第二个返回值是已读到的开关状态（开关本身读取失败时为 false，
+// 因为无法确认可以匿名列出仓库）。
+func (h *Handlers) PublicRepositorySnapshot() (PublicRepositoryList, bool, error) {
+	enabled, err := h.settings.AnonymousAccessEnabled()
+	if err != nil {
+		return PublicRepositoryList{}, false, err
+	}
+	if !enabled {
+		return PublicRepositoryList{}, false, nil
+	}
+	list, err := h.publicRepositoryList()
+	if err != nil {
+		return PublicRepositoryList{}, true, err
+	}
+	return list, true, nil
 }
 
 // anonymousAllowed 校验匿名访问全局开关；关闭则写 401 并返回 false。

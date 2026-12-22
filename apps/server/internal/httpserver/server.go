@@ -362,12 +362,23 @@ func (s *Server) mountStatic(r *gin.Engine, assets fs.FS) {
 				return
 			}
 		}
+		// /llms.txt 是动态生成的 Markdown 入口（见 landing.go），不登记进 spaRoutePrefixes。
+		// 它必须排在静态资源查找之前：将来即使构建产物里冒出同名文件，也不能盖掉动态版本；
+		// 同时仍在协议前缀拒绝之后（前缀被停用时按拒绝为准）。只认规范路径，其它写法
+		// （尾斜杠、带 .. 折叠等）沿用既有未命中流程，避免被意外当作端点或回退 HTML。
+		if c.Request.URL.Path == landingLLMsTxtPath {
+			s.serveLLMsTxt(c)
+			return
+		}
 		// 先归一化路径：静态查找与白名单判定共用同一份清理结果，
 		// 避免「/repositories/../api/v1/x」这类写法让两者得出不同结论。
 		cleanPath := path.Clean(c.Request.URL.Path)
 		name := strings.TrimPrefix(cleanPath, "/")
 		if name == "" {
-			serveIndex(c)
+			// 根路径按 Accept 内容协商：显式 text/html 或 application/xhtml+xml → 现有
+			// SPA 首页；显式 application/json → JSON 着陆页；其余（含 */* 与缺失头）
+			// → 纯文本着陆页。实现见 landing.go。
+			s.serveLanding(c, serveIndex)
 			return
 		}
 		// 真实静态资源查找排在白名单判定**之前**：/assets/*、favicon 等产物的首段

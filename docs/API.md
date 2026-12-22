@@ -375,3 +375,5 @@ Web 把 GB 级备份包按服务端约定的 **8 MiB** 分片顺序上传，落�
 - NuGet：V3 service index、flat container、registration 和 hosted push。
 
 未启用的格式不注册路由，访问返回 404。新增或变更管理接口必须先改 `api/openapi.yaml`，再同步生成物、devmock、本文和 CHANGELOG。
+
+**根路径内容协商与 `/llms.txt`（FR-183）**：`GET /` 按 `Accept` 内容协商——显式 `text/html` / `application/xhtml+xml` 返回 SPA `index.html`，显式 `application/json` 返回 JSON 着陆页（`service` / `anonymousAccess` / `repositories` / `endpoints` / `protocols`，`repositories.items` 与 `GET /api/v1/public/repositories` 同形），其余（`*/*`、`text/plain`、缺失）返回 `text/plain` 着陆页（匿名可读仓库、各格式协议入口模板、常用接口与认证方式，不含版本号）；`GET /llms.txt` 返回 llmstxt.org 约定的 Markdown（`text/plain; charset=utf-8`），与着陆页同源。三者均带 `Cache-Control: no-cache`，根响应另带 `Vary: Accept` 与 `Link`（`</llms.txt>; rel="describedby"`、`</api/v1/public/repositories>; rel="alternate"; type="application/json"`），`HEAD` 与 `GET` 同行为（无体）；全局匿名访问关闭时着陆页与 `/llms.txt` 都不列出任何仓库名。它们由 `internal/httpserver` 直接服务，**不属于 OpenAPI 管理契约**（与上列原生协议端点同理），只作发现入口。

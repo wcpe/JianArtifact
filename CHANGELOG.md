@@ -10,6 +10,8 @@
 
 ### 新增
 
+- **面向 AI agent 的根路径内容协商着陆页与 `/llms.txt`**：`curl https://<实例>/`（默认 `Accept: */*`）此前与浏览器一样只拿到 SPA `index.html` 骨架，脚本执行前零信息量。现 `GET /` 按 `Accept` 内容协商——显式 `text/html` / `application/xhtml+xml` 仍返回 SPA 页（浏览器无感），显式 `application/json` 返回 JSON 着陆页（`service` / `anonymousAccess` / `repositories` / `endpoints` / `protocols`），其余返回 `text/plain` 着陆页：匿名可读仓库（口径同 `GET /api/v1/public/repositories`，置顶优先）、各格式协议入口与常用接口、认证方式，**不含版本号**；根响应带 `Vary: Accept` 与 `Link` 头（`describedby` / `alternate`）。新增 `/llms.txt`（llmstxt.org 约定的 Markdown，与着陆页同源，`text/plain; charset=utf-8`）；全局匿名访问关闭时两者都不列出仓库名。`/llms.txt` 自此不再是「必须 404 JSON」的样例（FR-178 的该断言被取代）；规格见 [docs/specs/agent-friendly-landing.md](docs/specs/agent-friendly-landing.md)。
+
 - **私有候选条数上限**现在可在设置页「运行期策略 → 发布准入配额」按单仓库与全实例分别调整，并提高了默认值：单仓库默认 `4096` 条、全实例默认 `32768` 条（允许 `1..1000000`）。保存后下一次发布上传立即按新值判定，无需重启；环境变量 `JIAN_ADMISSION_REPO_PENDING_COUNT` / `JIAN_ADMISSION_TOTAL_PENDING_COUNT` 只作为首次播种的初值，之后以设置表为准（两项均为节点本地设置）。配额只限制未完成的临时上传（`receiving` / `staged` / `awaiting_review`），已发布制品不占用，且仍受单仓 `4 GiB` / 全实例 `32 GiB` 暂存字节上限约束；`413 admission_limit` 会标明超限范围、条数或字节、当前占用与上限。配置说明见 [docs/OPERATIONS.md](docs/OPERATIONS.md#11-当前支持的基础配置)。
 
 - **TOTP 登记二维码（推翻 FR-167/FR-180 纯文本刻意决定）**：因子登记步现为 otpauth URI 本地生成二维码（`qrcode` 库，纯前端 SVG 编码，无网络传输、不持久化），认证器扫码即可完成录入；纯文本 URI 保留为手动录入兜底路径，生成失败时静默降级为纯文本。原「不引入二维码依赖」的决定理由不成立——二维码与屏幕上已明文展示的 URI 内容完全等价，无新增暴露面；且登记向导文案从初版起即为扫码设计（「无法扫码时……手动输入」），纯文本实现实为残缺。共享组件 `components/mfa/EnrollStep` 一次实现，登录流、账号安全页自助登记及升级向导（FR-180 合并后）自动获得。测试覆盖：正常生成断言 SVG data URL 且文本兜底共存、生成失败静默降级不崩溃。FR-167 §6 与 FR-180 §2.1/§2.2 规格已同步。

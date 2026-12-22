@@ -43,14 +43,15 @@
 
 `0.14.0` 是**配置可用性**窗口：把「只能改环境变量 + 重启」的运行期策略搬上设置页。
 
-| FR            | 规格                                                                                     | 主题                            | 状态                 |
-| ------------- | ---------------------------------------------------------------------------------------- | ------------------------------- | -------------------- |
-| FR-173        | [`web-configurable-runtime-settings.md`](web-configurable-runtime-settings.md)           | 运行期策略配置 Web 化（13 项）  | 开发中，待用户验收   |
-| FR-174        | [`web-configurable-runtime-settings.md`](web-configurable-runtime-settings.md)           | 退役配置清理（`sync_*`）        | 开发中，待用户验收   |
-| FR-180        | [`upgrade-wizard-mfa-selfservice.md`](upgrade-wizard-mfa-selfservice.md)                 | 平滑升级向导与 MFA Web 自助闭环 | 开发中               |
-| FR-182        | [`http-load-harness.md`](http-load-harness.md)                                           | 真实服务 HTTP 压测 harness      | 开发完成，待用户验收 |
-| FR-39（补强） | [`protocol-latency-and-in-flight-metrics.md`](protocol-latency-and-in-flight-metrics.md) | 协议请求延迟直方图与在途并发    | 开发完成，待用户验收 |
-| FR-181        | [`core-path-benchmarks.md`](core-path-benchmarks.md)                                     | 核心路径 Go Benchmark 套件      | 开发完成，待用户验收 |
+| FR            | 规格                                                                                     | 主题                             | 状态                 |
+| ------------- | ---------------------------------------------------------------------------------------- | -------------------------------- | -------------------- |
+| FR-173        | [`web-configurable-runtime-settings.md`](web-configurable-runtime-settings.md)           | 运行期策略配置 Web 化（13 项）   | 开发中，待用户验收   |
+| FR-174        | [`web-configurable-runtime-settings.md`](web-configurable-runtime-settings.md)           | 退役配置清理（`sync_*`）         | 开发中，待用户验收   |
+| FR-180        | [`upgrade-wizard-mfa-selfservice.md`](upgrade-wizard-mfa-selfservice.md)                 | 平滑升级向导与 MFA Web 自助闭环  | 开发中               |
+| FR-182        | [`http-load-harness.md`](http-load-harness.md)                                           | 真实服务 HTTP 压测 harness       | 开发完成，待用户验收 |
+| FR-39（补强） | [`protocol-latency-and-in-flight-metrics.md`](protocol-latency-and-in-flight-metrics.md) | 协议请求延迟直方图与在途并发     | 开发完成，待用户验收 |
+| FR-181        | [`core-path-benchmarks.md`](core-path-benchmarks.md)                                     | 核心路径 Go Benchmark 套件       | 开发完成，待用户验收 |
+| FR-183        | [`agent-friendly-landing.md`](agent-friendly-landing.md)                                 | 根路径内容协商着陆页与 /llms.txt | 开发中               |
 
 > 本窗口只搬「运行期策略」。**启动期固定项**（监听地址 / 数据目录 / TLS / 启用格式 / 连接池）与**凭据密钥**刻意不进 UI——前者改完必须重启或会让实例起不来，后者进 UI 就多一个泄露面。
 
