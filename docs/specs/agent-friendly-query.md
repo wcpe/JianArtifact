@@ -39,5 +39,5 @@
 
 ## 5. 验收标准
 
-- `/api/v1/nonexistent`、`/org/x/maven-metadata.xml`、`/llms.txt` 返回 404 JSON；白名单路由返回 200 HTML；静态资源与协议前缀行为不变。
+- `/api/v1/nonexistent`、`/org/x/maven-metadata.xml`、`/llms.txt` 返回 404 JSON；白名单路由返回 200 HTML；静态资源与协议前缀行为不变。（注：`/llms.txt` 的 404 断言自 FR-183 起被真实端点取代，见 [`agent-friendly-landing.md`](agent-friendly-landing.md)。）
 - `query` 各子命令对假服务端验证：HTML 响应非零退出并提示基址形态；401/403/404 翻译成可操作提示；`--jq` / `--json` 字段筛选生效；切换 `--server` 不带出配置文件令牌；带令牌拒绝明文 HTTP（回环除外）；204 空体与文本响应不误报失败。
