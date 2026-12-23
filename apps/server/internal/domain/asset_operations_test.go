@@ -561,3 +561,112 @@ func TestAssetOperationMavenAssetPathDeletesOwnVersion(t *testing.T) {
 		t.Fatalf("不存在的文件路径应返回 ErrNotFound，实际：%v", err)
 	}
 }
+
+// TestAssetOperationNpmDirectoryNotPackageRootIsRejected 钉住「选中的 npm 目录不是完整包根」时的失败口径：
+// 用户选中 @scope 或 pkg/- 这类目录（它们下面确实有资产），此前按 npm_package 去查 packument
+// 查不到就回 ErrNotFound → 界面提示「资源不存在」——目录明明存在，用户会以为被并发删了或路径写错。
+// 现应返回 ErrLogicalDeleteRequired（与 Maven 同粒度口径一致）；真不存在的路径才仍是 ErrNotFound。
+func TestAssetOperationNpmDirectoryNotPackageRootIsRejected(t *testing.T) {
+	t.Parallel()
+	svc, repos := newAssetService(t)
+	if _, err := repos.Create("npm-dir-target", "npm", "hosted", "private", ""); err != nil {
+		t.Fatalf("建仓库：%v", err)
+	}
+	for _, p := range []string{"@scope/demo", "@scope/demo/-/demo-1.0.0.tgz"} {
+		if _, err := svc.Put("npm-dir-target", p, bytes.NewBufferString(p), "application/octet-stream"); err != nil {
+			t.Fatalf("发布 %s：%v", p, err)
+		}
+	}
+
+	for _, path := range []string{"@scope", "@scope/demo/-"} {
+		_, err := svc.ApplyOperation("npm-dir-target", domain.AssetOperation{
+			Action:  domain.AssetOperationDelete,
+			Targets: []domain.AssetOperationTarget{{Type: domain.AssetTargetNpmPackage, Path: path}},
+		})
+		if !errors.Is(err, domain.ErrLogicalDeleteRequired) {
+			t.Fatalf("选中 npm 目录 %s 删除应要求格式感知的逻辑删除目标，实际：%v", path, err)
+		}
+		if errors.Is(err, domain.ErrNotFound) {
+			t.Fatalf("选中 npm 目录 %s 删除不得回资源不存在，实际：%v", path, err)
+		}
+		if msg := err.Error(); !strings.Contains(msg, "npm") {
+			t.Fatalf("错误文案应指明是 npm 删除目标，实际：%s", msg)
+		}
+	}
+
+	// 真不存在的路径保持 ErrNotFound 语义（不能用 409 掩盖不存在的路径）。
+	if _, err := svc.ApplyOperation("npm-dir-target", domain.AssetOperation{
+		Action:  domain.AssetOperationDelete,
+		Targets: []domain.AssetOperationTarget{{Type: domain.AssetTargetNpmPackage, Path: "no-such-pkg"}},
+	}); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatalf("不存在的 npm 包路径应仍返回 ErrNotFound，实际：%v", err)
+	}
+
+	// 目录下的完整包删除仍正常。
+	if _, err := svc.ApplyOperation("npm-dir-target", domain.AssetOperation{
+		Action:  domain.AssetOperationDelete,
+		Targets: []domain.AssetOperationTarget{{Type: domain.AssetTargetNpmPackage, Path: "@scope/demo"}},
+	}); err != nil {
+		t.Fatalf("完整 npm 包删除应成功，实际：%v", err)
+	}
+}
+
+// TestAssetOperationMavenArtifactRootTypedAsVersionDeletesArtifact 钉住「多段 group 的 artifact 根被前端
+// 标成 maven_version」时仍能删除：前端按路径深度推断目标类型（parts>=3 即 version），
+// 而顶层 group 有多个段（如 top.wcpe）时 artifact 根是 3 段以上，会落到 maven_version。
+// 路径能唯一匹配 artifact 根时按 artifact 根处理；其它非法粒度仍拒绝，相邻 artifact 不受影响。
+func TestAssetOperationMavenArtifactRootTypedAsVersionDeletesArtifact(t *testing.T) {
+	t.Parallel()
+	svc, repos := newAssetService(t)
+	if _, err := repos.Create("maven-artifact-dir", "maven", "hosted", "private", ""); err != nil {
+		t.Fatalf("建仓库：%v", err)
+	}
+	for p, body := range map[string]string{
+		"top/wcpe/allincore/action-attack-api/0.23.0-SNAPSHOT/action-attack-api-0.23.0.jar": "jar",
+		"top/wcpe/allincore/action-attack-api/0.23.0-SNAPSHOT/action-attack-api-0.23.0.pom": "pom",
+		"top/wcpe/allincore/action-attack-api/maven-metadata.xml":                           `<metadata><versioning><versions><version>0.23.0-SNAPSHOT</version></versions></versioning></metadata>`,
+		"top/wcpe/allincore/camera-server-api/0.23.0-SNAPSHOT/camera-server-api-0.23.0.jar": "keep",
+	} {
+		if _, err := svc.Put("maven-artifact-dir", p, bytes.NewBufferString(body), "application/octet-stream"); err != nil {
+			t.Fatalf("发布 %s：%v", p, err)
+		}
+	}
+
+	// 先钉住非法粒度仍被拒绝：选到 group 级目录（任何层级）不得被当成 artifact 根。
+	if _, err := svc.ApplyOperation("maven-artifact-dir", domain.AssetOperation{
+		Action:  domain.AssetOperationDelete,
+		Targets: []domain.AssetOperationTarget{{Type: domain.AssetTargetMavenVersion, Path: "top/wcpe/allincore"}},
+	}); !errors.Is(err, domain.ErrLogicalDeleteRequired) {
+		t.Fatalf("group 级目录必须仍要求逻辑删除目标，实际：%v", err)
+	}
+
+	// 前端按深度发送的是 maven_version（top/wcpe/allincore/action-attack-api 有 4 段）。
+	result, err := svc.ApplyOperation("maven-artifact-dir", domain.AssetOperation{
+		Action:  domain.AssetOperationDelete,
+		Targets: []domain.AssetOperationTarget{{Type: domain.AssetTargetMavenVersion, Path: "top/wcpe/allincore/action-attack-api"}},
+	})
+	if err != nil {
+		t.Fatalf("artifact 根（maven_version 目标）应可删除，实际：%v", err)
+	}
+	if result.Affected != 3 {
+		t.Fatalf("应删掉 artifact 根下 3 个文件，实际 affected=%d", result.Affected)
+	}
+	for _, p := range []string{
+		"top/wcpe/allincore/action-attack-api/0.23.0-SNAPSHOT/action-attack-api-0.23.0.jar",
+		"top/wcpe/allincore/action-attack-api/0.23.0-SNAPSHOT/action-attack-api-0.23.0.pom",
+		"top/wcpe/allincore/action-attack-api/maven-metadata.xml",
+	} {
+		if _, rc, err := svc.Get("maven-artifact-dir", p); !errors.Is(err, domain.ErrNotFound) {
+			if rc != nil {
+				_ = rc.Close()
+			}
+			t.Fatalf("%s 应已删除，实际 err=%v", p, err)
+		}
+	}
+	// 相邻 artifact 不得受影响。
+	if _, rc, err := svc.Get("maven-artifact-dir", "top/wcpe/allincore/camera-server-api/0.23.0-SNAPSHOT/camera-server-api-0.23.0.jar"); err != nil {
+		t.Fatalf("相邻 artifact 不得被牵连删除：%v", err)
+	} else {
+		_ = rc.Close()
+	}
+}
