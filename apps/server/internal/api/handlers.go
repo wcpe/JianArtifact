@@ -538,7 +538,9 @@ func writeDomainErrWithOperationID(c *gin.Context, err error, operationID string
 	case errors.Is(err, domain.ErrFormatDisabled):
 		write(http.StatusConflict, "format_disabled", "请求的格式未启用")
 	case errors.Is(err, domain.ErrLogicalDeleteRequired):
-		write(http.StatusConflict, "logical_delete_required", "必须使用格式感知的逻辑删除目标")
+		// 与 ErrConflict 同理：具体原因在 wrapper 文案里（Maven 的完整根要求、npm 的完整包名要求），
+		// 写死泛化文案会让用户不知道该怎么选。
+		write(http.StatusConflict, "logical_delete_required", domainErrMessage(err, "必须使用格式感知的逻辑删除目标"))
 	case errors.Is(err, domain.ErrOperationUnsupported):
 		write(http.StatusConflict, "operation_unsupported", "该格式不支持此制品操作")
 	case errors.Is(err, domain.ErrOperationLimit):

@@ -14,6 +14,18 @@ export function notifyError(err: unknown): void {
   });
 }
 
+/**
+ * 全局通知容器（<Notifications>）的统一配置。
+ *
+ * 关闭拖拽消失手势（allowDragDismiss）：它会在指针拖动超过阈值后把 document.body 设为
+ * user-select: none，通知里的文字因而无法拖选复制（用户反馈的「toast 提示无法拖拽复制」）。
+ * 悬停暂停自动关闭仍然生效（pauseResetOnHover 默认 all），可从容拖选复制文案。
+ */
+export const NOTIFICATIONS_PROPS = {
+  position: "top-right",
+  allowDragDismiss: false,
+} as const;
+
 /** 成功提示（绿色）。 */
 export function notifySuccess(message: string): void {
   notifications.show({ color: "green", message });

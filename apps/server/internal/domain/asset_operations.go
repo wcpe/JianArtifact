@@ -363,10 +363,11 @@ func (s *AssetService) planDelete(repo *repository.Repository, targets []AssetOp
 				// 指向不存在的文件，因此「删文件」在这里的语义是「删它所属的版本」。
 				logical, err = s.resolveMavenAssetPath(repo.ID, target.Path)
 			}
+			effective := logical.Type
 			if err == nil {
-				selected, err = s.expandMavenTarget(repo.ID, logical)
+				selected, effective, err = s.expandMavenTarget(repo.ID, logical)
 			}
-			if err == nil && logical.Type == AssetTargetMavenVersion {
+			if err == nil && effective == AssetTargetMavenVersion {
 				extra, created, err = s.planMavenMetadata(repo.ID, logical.Path, created)
 			}
 		case "npm":
@@ -470,46 +471,53 @@ func (s *AssetService) resolveMavenAssetPath(repoID int64, raw string) (AssetOpe
 	return AssetOperationTarget{Type: AssetTargetMavenVersion, Path: versionPath}, nil
 }
 
-func (s *AssetService) expandMavenTarget(repoID int64, target AssetOperationTarget) ([]repository.Asset, error) {
+func (s *AssetService) expandMavenTarget(repoID int64, target AssetOperationTarget) ([]repository.Asset, AssetOperationTargetType, error) {
 	p, err := normalizeOperationPath(target.Path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	parts := strings.Split(p, "/")
 	switch target.Type {
 	case AssetTargetMavenVersion:
 		if len(parts) < 3 {
-			return nil, fmt.Errorf("%w: Maven version 目标必须为 group/artifact/version", ErrLogicalDeleteRequired)
+			return nil, "", fmt.Errorf("%w: Maven version 目标必须为 group/artifact/version", ErrLogicalDeleteRequired)
 		}
 	case AssetTargetMavenArtifact:
 		if len(parts) < 2 {
-			return nil, fmt.Errorf("%w: Maven artifact 目标必须为 group/artifact", ErrLogicalDeleteRequired)
+			return nil, "", fmt.Errorf("%w: Maven artifact 目标必须为 group/artifact", ErrLogicalDeleteRequired)
 		}
 	default:
-		return nil, ErrLogicalDeleteRequired
+		return nil, "", ErrLogicalDeleteRequired
 	}
 	if isMavenFileTarget(parts[len(parts)-1]) {
-		return nil, fmt.Errorf("%w: Maven 文件必须由逻辑制品删除", ErrLogicalDeleteRequired)
+		return nil, "", fmt.Errorf("%w: Maven 文件必须由逻辑制品删除", ErrLogicalDeleteRequired)
 	}
 	assets, err := s.assets.ListByRepo(repoID, p+"/", maxAssetOperationItems+1, 0)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(assets) == 0 {
 		parent := strings.Join(parts[:len(parts)-1], "/")
 		parentAssets, parentErr := s.assets.ListByRepo(repoID, parent+"/", maxAssetOperationItems+1, 0)
 		if parentErr != nil {
-			return nil, parentErr
+			return nil, "", parentErr
 		}
 		if len(parentAssets) > 0 && isMavenLogicalRoot(parent, target.Type, parentAssets) {
-			return nil, fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
+			return nil, "", fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
 		}
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
-	if !isMavenLogicalRoot(p, target.Type, assets) {
-		return nil, fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
+	if isMavenLogicalRoot(p, target.Type, assets) {
+		return assets, target.Type, nil
 	}
-	return assets, nil
+	// maven_version 目标若路径实际是 artifact 根，按 artifact 根处理：前端按路径深度推断
+	// 目标类型（多段 group 的 artifact 根会落到 maven_version），而两个都是规格允许的
+	// 逻辑根，且路径本身能唯一匹配 artifact 根。不做这条回退的话，选中的 artifact
+	// 目录永远删不掉（此前返回「必须使用格式感知的逻辑删除目标」）。
+	if target.Type == AssetTargetMavenVersion && isMavenLogicalRoot(p, AssetTargetMavenArtifact, assets) {
+		return assets, AssetTargetMavenArtifact, nil
+	}
+	return nil, "", fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
 }
 
 func isMavenFileTarget(name string) bool {
@@ -797,6 +805,18 @@ func (s *AssetService) planNpmTarget(repoID int64, target AssetOperationTarget, 
 		return nil, nil, created, err
 	}
 	packument, err := s.assets.GetByPath(repoID, pkg)
+	if errors.Is(err, repository.ErrNotFound) {
+		// 路径下还有资产说明这是目录而不是完整的 npm 包根（如 @scope 作用域目录、pkg/- 目录）：
+		// 用户选中的目录确实存在，回「资源不存在」会误导（像是被并发删了或路径写错）。
+		// 按「必须使用格式感知的逻辑删除目标」拒绝，与 Maven 选到非逻辑根时的口径一致。
+		under, listErr := s.assets.ListByRepo(repoID, pkg+"/", 1, 0)
+		if listErr != nil {
+			return nil, nil, created, listErr
+		}
+		if len(under) > 0 {
+			return nil, nil, created, fmt.Errorf("%w: npm 删除目标必须是完整包名或 package@version", ErrLogicalDeleteRequired)
+		}
+	}
 	if err != nil {
 		return nil, nil, created, mapNotFound(err)
 	}
