@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { IconCheck, IconRefresh } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import {
   Alert,
   Badge,
@@ -69,7 +70,7 @@ interface BatchOverviewData {
 function summarizeBatch(
   events: AuditEvent[],
   attention: { firstOccurredAt?: string; latestOccurredAt?: string; failureCount?: number },
-  t: (key: string, options?: Record<string, unknown>) => string,
+  t: TFunction,
 ): BatchOverviewData {
   const actorCounter = new Map<string, number>();
   const actionCounter = new Map<string, number>();
