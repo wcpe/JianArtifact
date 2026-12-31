@@ -27,7 +27,7 @@ on:
 
 concurrency:
   # 同 ref 串行，避免预览版资产互相覆盖打架
-  group: release-${{ inputs.channel == 'latest' && 'latest' || inputs.channel == 'dev' && 'dev' || github.ref }}
+  group: release-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
