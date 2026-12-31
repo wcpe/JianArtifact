@@ -539,7 +539,7 @@ jobs:
                   if [[ -z "${keep[$asset_name]+present}" ]]; then
                     stale=1
                     echo "删除旧预览资产：$asset_name"
-                    gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
+                    gh api --silent --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
                   fi
                   ;;
               esac
