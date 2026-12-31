@@ -363,10 +363,11 @@ func (s *AssetService) planDelete(repo *repository.Repository, targets []AssetOp
 				// 指向不存在的文件，因此「删文件」在这里的语义是「删它所属的版本」。
 				logical, err = s.resolveMavenAssetPath(repo.ID, target.Path)
 			}
+			effective := logical.Type
 			if err == nil {
-				selected, err = s.expandMavenTarget(repo.ID, logical)
+				selected, effective, err = s.expandMavenTarget(repo.ID, logical)
 			}
-			if err == nil && logical.Type == AssetTargetMavenVersion {
+			if err == nil && effective == AssetTargetMavenVersion {
 				extra, created, err = s.planMavenMetadata(repo.ID, logical.Path, created)
 			}
 		case "npm":
@@ -470,46 +471,53 @@ func (s *AssetService) resolveMavenAssetPath(repoID int64, raw string) (AssetOpe
 	return AssetOperationTarget{Type: AssetTargetMavenVersion, Path: versionPath}, nil
 }
 
-func (s *AssetService) expandMavenTarget(repoID int64, target AssetOperationTarget) ([]repository.Asset, error) {
+func (s *AssetService) expandMavenTarget(repoID int64, target AssetOperationTarget) ([]repository.Asset, AssetOperationTargetType, error) {
 	p, err := normalizeOperationPath(target.Path)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	parts := strings.Split(p, "/")
 	switch target.Type {
 	case AssetTargetMavenVersion:
 		if len(parts) < 3 {
-			return nil, fmt.Errorf("%w: Maven version 目标必须为 group/artifact/version", ErrLogicalDeleteRequired)
+			return nil, "", fmt.Errorf("%w: Maven version 目标必须为 group/artifact/version", ErrLogicalDeleteRequired)
 		}
 	case AssetTargetMavenArtifact:
 		if len(parts) < 2 {
-			return nil, fmt.Errorf("%w: Maven artifact 目标必须为 group/artifact", ErrLogicalDeleteRequired)
+			return nil, "", fmt.Errorf("%w: Maven artifact 目标必须为 group/artifact", ErrLogicalDeleteRequired)
 		}
 	default:
-		return nil, ErrLogicalDeleteRequired
+		return nil, "", ErrLogicalDeleteRequired
 	}
 	if isMavenFileTarget(parts[len(parts)-1]) {
-		return nil, fmt.Errorf("%w: Maven 文件必须由逻辑制品删除", ErrLogicalDeleteRequired)
+		return nil, "", fmt.Errorf("%w: Maven 文件必须由逻辑制品删除", ErrLogicalDeleteRequired)
 	}
 	assets, err := s.assets.ListByRepo(repoID, p+"/", maxAssetOperationItems+1, 0)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(assets) == 0 {
 		parent := strings.Join(parts[:len(parts)-1], "/")
 		parentAssets, parentErr := s.assets.ListByRepo(repoID, parent+"/", maxAssetOperationItems+1, 0)
 		if parentErr != nil {
-			return nil, parentErr
+			return nil, "", parentErr
 		}
 		if len(parentAssets) > 0 && isMavenLogicalRoot(parent, target.Type, parentAssets) {
-			return nil, fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
+			return nil, "", fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
 		}
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
-	if !isMavenLogicalRoot(p, target.Type, assets) {
-		return nil, fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
+	if isMavenLogicalRoot(p, target.Type, assets) {
+		return selectMavenTargetAssets(p, target.Type, assets), target.Type, nil
 	}
-	return assets, nil
+	// maven_version 目标若路径实际是 artifact 根，按 artifact 根处理：前端按路径深度推断
+	// 目标类型（多段 group 的 artifact 根会落到 maven_version），而两个都是规格允许的
+	// 逻辑根，且路径本身能唯一匹配 artifact 根。不做这条回退的话，选中的 artifact
+	// 目录永远删不掉（此前返回「必须使用格式感知的逻辑删除目标」）。
+	if target.Type == AssetTargetMavenVersion && isMavenLogicalRoot(p, AssetTargetMavenArtifact, assets) {
+		return selectMavenTargetAssets(p, AssetTargetMavenArtifact, assets), AssetTargetMavenArtifact, nil
+	}
+	return nil, "", fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
 }
 
 func isMavenFileTarget(name string) bool {
@@ -559,6 +567,45 @@ func isMavenLogicalRoot(root string, targetType AssetOperationTargetType, assets
 		}
 	}
 	return false
+}
+
+// selectMavenTargetAssets 只保留目标 Maven 坐标的资产。
+//
+// ListByRepo 会返回目标路径下的全部后代。artifact 根可能同时是另一个坐标的
+// group 前缀，例如 com/example/demo 下面还可以有 com.example.demo:helper。
+// 直接返回查询结果会把这个嵌套坐标也加入删除计划。Maven 的制品文件只应位于
+// version 目录的下一层，因此按相对路径层级和文件名前缀筛选即可避免跨坐标删除。
+func selectMavenTargetAssets(root string, targetType AssetOperationTargetType, assets []repository.Asset) []repository.Asset {
+	parts := strings.Split(root, "/")
+	artifact := parts[len(parts)-1]
+	selected := make([]repository.Asset, 0, len(assets))
+	for _, asset := range assets {
+		relative := strings.TrimPrefix(asset.Path, root+"/")
+		segments := strings.Split(relative, "/")
+		switch targetType {
+		case AssetTargetMavenVersion:
+			if len(segments) == 1 {
+				selected = append(selected, asset)
+			}
+		case AssetTargetMavenArtifact:
+			switch len(segments) {
+			case 1:
+				if isMavenMetadataFile(segments[0]) {
+					selected = append(selected, asset)
+				}
+			case 2:
+				version, filename := segments[0], segments[1]
+				if isMavenMetadataFile(filename) || mavenFileBelongsToVersion(filename, artifact, version) {
+					selected = append(selected, asset)
+				}
+			}
+		}
+	}
+	return selected
+}
+
+func isMavenMetadataFile(name string) bool {
+	return name == "maven-metadata.xml" || strings.HasPrefix(name, "maven-metadata.xml.")
 }
 
 // mavenFileBelongsToVersion 判断文件名是否属于 `<artifact>:<version>` 这个坐标。
@@ -797,6 +844,18 @@ func (s *AssetService) planNpmTarget(repoID int64, target AssetOperationTarget, 
 		return nil, nil, created, err
 	}
 	packument, err := s.assets.GetByPath(repoID, pkg)
+	if errors.Is(err, repository.ErrNotFound) {
+		// 路径下还有资产说明这是目录而不是完整的 npm 包根（如 @scope 作用域目录、pkg/- 目录）：
+		// 用户选中的目录确实存在，回「资源不存在」会误导（像是被并发删了或路径写错）。
+		// 按「必须使用格式感知的逻辑删除目标」拒绝，与 Maven 选到非逻辑根时的口径一致。
+		under, listErr := s.assets.ListByRepo(repoID, pkg+"/", 1, 0)
+		if listErr != nil {
+			return nil, nil, created, listErr
+		}
+		if len(under) > 0 {
+			return nil, nil, created, fmt.Errorf("%w: npm 删除目标必须是完整包名或 package@version", ErrLogicalDeleteRequired)
+		}
+	}
 	if err != nil {
 		return nil, nil, created, mapNotFound(err)
 	}

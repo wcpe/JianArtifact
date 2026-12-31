@@ -311,6 +311,36 @@ func TestAssetOperationAPIMavenRejectsFileAndDeepTargets(t *testing.T) {
 	}
 }
 
+// 选中的 npm 目录不是完整包根（@scope 作用域目录 / pkg/- 目录）时：HTTP 层应回 409 logical_delete_required
+// 且消息带出 npm 的完整包要求，不得回 404「资源不存在」——目录下的资产明明存在。
+func TestAssetOperationAPINpmDirectoryNotPackageRootIsRejected(t *testing.T) {
+	t.Parallel()
+	e := newBatchDeleteEnv(t, "admin")
+	if _, err := e.repoRepo.Create("npm-dir-api", "npm", "hosted", "private", ""); err != nil {
+		t.Fatalf("建 npm 仓库：%v", err)
+	}
+	assets := domain.NewAssetService(e.repoRepo, e.assetRepo, e.blobs, nil)
+	for _, p := range []string{"@scope/demo", "@scope/demo/-/demo-1.0.0.tgz"} {
+		if _, err := assets.Put("npm-dir-api", p, bytes.NewBufferString(p), "application/octet-stream"); err != nil {
+			t.Fatalf("准备 npm 资产 %s：%v", p, err)
+		}
+	}
+	for _, path := range []string{"@scope", "@scope/demo/-"} {
+		rec, _ := e.postOperationAt("npm-dir-api", api.AssetOperationRequest{
+			Action: api.AssetOperationRequestActionDelete, OverrideReason: "验证 npm 目录删除边界",
+			Targets: []api.AssetOperationTarget{{Type: api.NpmPackage, Path: path}},
+		})
+		assertAssetOperationFailure(t, rec, http.StatusConflict, "logical_delete_required")
+		var response api.Error
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatalf("解析错误响应：%v（体：%s）", err, rec.Body.String())
+		}
+		if !strings.Contains(response.Error.Message, "npm 删除目标必须是完整包名或 package@version") {
+			t.Fatalf("%s 的错误文案应指明 npm 完整包要求，实际：%s", path, response.Error.Message)
+		}
+	}
+}
+
 // seedBatchAssets 建仓库并写入三个制品（复用 env.blobs 以便后续断言 blob 保留）。
 func (e *batchDeleteEnv) seedBatchAssets(t *testing.T) {
 	t.Helper()

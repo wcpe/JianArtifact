@@ -9,6 +9,7 @@ import { AppRoutes } from "./app/router";
 import { AuthProvider } from "./auth/AuthContext";
 import { LoginModalProvider } from "./auth/LoginModal";
 import { StepUpModalProvider } from "./auth/StepUpModal";
+import { NOTIFICATIONS_PROPS } from "./lib/feedback";
 
 // 开发态 Mock 控制台（悬浮球）：懒加载 + DEV 条件，生产构建不会请求该 chunk。
 const DevMockConsole = lazy(() =>
@@ -18,7 +19,8 @@ const DevMockConsole = lazy(() =>
 export function App() {
   return (
     <AppProvider>
-      <Notifications position="top-right" />
+      {/* 通知容器的配置（含关闭拖拽消失手势，保证 toast 文案可拖选复制）见 lib/feedback.tsx。 */}
+      <Notifications {...NOTIFICATIONS_PROPS} />
       <ModalsProvider>
         <AuthProvider>
           <LoginModalProvider>
