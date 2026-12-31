@@ -30,4 +30,3 @@ jobs:
       ref: ${{ inputs.ref }}
       version: ${{ inputs.version }}
       pr_number: ${{ inputs.pr_number }}
-    secrets: inherit
