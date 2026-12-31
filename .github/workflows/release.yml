@@ -10,10 +10,17 @@ on:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "要发布的分支、tag 或 commit SHA。默认 main"
+        required: false
+        default: main
+        type: string
 
 concurrency:
   # 同 ref 串行，避免预览版资产互相覆盖打架
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && 'dev-preview' || github.ref == 'refs/heads/main' && 'dev-preview' || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -36,6 +43,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - name: 需求编号不得进入代码
         run: bash scripts/check-fr-numbers.sh
 
@@ -46,6 +55,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
       - name: 安装 Node.js
@@ -89,6 +100,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
       - name: 安装 Node.js
@@ -116,6 +129,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - name: 安装 Go
         id: setup-go
         uses: actions/setup-go@v7
@@ -158,6 +173,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
       - name: 安装 Go
         uses: actions/setup-go@v7
         with:
@@ -188,6 +205,7 @@ jobs:
     outputs:
       is_preview: ${{ steps.meta.outputs.is_preview }}
       version: ${{ steps.meta.outputs.version }}
+      target_sha: ${{ steps.meta.outputs.target_sha }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       release_name: ${{ steps.meta.outputs.release_name }}
@@ -197,6 +215,7 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
+          ref: ${{ inputs.ref || github.ref }}
           fetch-depth: 0
 
       - name: 计算版本与发布目标
@@ -205,11 +224,12 @@ jobs:
         run: |
           set -euo pipefail
           BASE="$(tr -d '[:space:]' < VERSION)"
+          TARGET_SHA="$(git rev-parse HEAD)"
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
           # GHCR 镜像名必须全小写
           IMAGE_NAME="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
           echo "image_name=$IMAGE_NAME" >> "$GITHUB_OUTPUT"
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" && "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             VER="${TAG#v}"
             if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -220,6 +240,7 @@ jobs:
             fi
             echo "is_preview=false" >> "$GITHUB_OUTPUT"
             echo "version=$VER" >> "$GITHUB_OUTPUT"
+            echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
             echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
             echo "release_name=v$VER" >> "$GITHUB_OUTPUT"
@@ -228,6 +249,7 @@ jobs:
             VER="${BASE}-dev.${SHORT_SHA}"
             echo "is_preview=true" >> "$GITHUB_OUTPUT"
             echo "version=$VER" >> "$GITHUB_OUTPUT"
+            echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
             echo "release_tag=dev-preview" >> "$GITHUB_OUTPUT"
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
             echo "release_name=开发预览版 (dev-preview)" >> "$GITHUB_OUTPUT"
@@ -244,6 +266,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
@@ -335,6 +359,8 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: 登录 GHCR
         uses: docker/login-action@v4
@@ -379,6 +405,7 @@ jobs:
       - name: 检出代码（供 CHANGELOG 摘录 / 移动预览 tag）
         uses: actions/checkout@v7
         with:
+          ref: ${{ needs.resolve-meta.outputs.target_sha }}
           fetch-depth: 0
           # 预览版需 force-push tag，使用默认 GITHUB_TOKEN 即可（contents:write）
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -390,7 +417,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f dev-preview "${GITHUB_SHA}"
+          git tag -f dev-preview "${{ needs.resolve-meta.outputs.target_sha }}"
           git push -f origin refs/tags/dev-preview
 
       - name: 下载资产
@@ -412,10 +439,14 @@ jobs:
             if [[ "$IS_PREVIEW" == "true" ]]; then
               echo "## 开发预览版"
               echo ""
-              echo "由 \`main\` 每次推送自动覆盖更新（git tag / GitHub Release：\`dev-preview\`，prerelease）。"
+              if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+                echo "由 \`workflow_dispatch\` 指定 ref \`${{ inputs.ref || github.ref }}\` 生成并覆盖更新（git tag / GitHub Release：\`dev-preview\`，prerelease）。"
+              else
+                echo "由 \`main\` 每次推送自动覆盖更新（git tag / GitHub Release：\`dev-preview\`，prerelease）。"
+              fi
               echo ""
               echo "- **版本号**：\`${VER}\`"
-              echo "- **提交**：\`${GITHUB_SHA}\`"
+              echo "- **提交**：\`${{ needs.resolve-meta.outputs.target_sha }}\`"
               echo "- **镜像**："
               echo "  - \`${IMAGE}:dev-preview\`"
               echo "  - \`${IMAGE}:${VER}\`"
@@ -465,7 +496,7 @@ jobs:
           name: ${{ needs.resolve-meta.outputs.release_name }}
           prerelease: ${{ needs.resolve-meta.outputs.prerelease }}
           make_latest: ${{ needs.resolve-meta.outputs.make_latest }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ needs.resolve-meta.outputs.target_sha }}
           body_path: ${{ steps.notes.outputs.path }}
           files: |
             dist/release/*
@@ -474,3 +505,38 @@ jobs:
           overwrite_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: 预览版清理旧 Release 资产
+        if: needs.resolve-meta.outputs.is_preview == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve-meta.outputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          declare -A keep=()
+          while IFS= read -r -d '' file; do
+            keep["$(basename "$file")"]=1
+          done < <(find dist/release -maxdepth 1 -type f -print0)
+
+          if ! release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" --jq '.id' 2>&1)"; then
+            if [[ "$release_id" == *"404"* || "$release_id" == *"not found"* ]]; then
+              echo "预览 Release 尚不存在，跳过旧资产清理。"
+              exit 0
+            fi
+            echo "$release_id" >&2
+            exit 1
+          fi
+
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" \
+            --jq '.[] | [.id, .name] | @tsv' |
+            while IFS=$'\t' read -r asset_id asset_name; do
+              [[ -n "$asset_id" && -n "$asset_name" ]] || continue
+              case "$asset_name" in
+                jianartifact-*-dev.*|SHA256SUMS)
+                  if [[ -z "${keep[$asset_name]+present}" ]]; then
+                    echo "删除旧预览资产：$asset_name"
+                    gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
+                  fi
+                  ;;
+              esac
+            done
