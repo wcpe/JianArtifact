@@ -24,14 +24,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          gh workflow run release.yml --ref main \
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
             -f channel=latest \
             -f ref="$TARGET_SHA"
           run_id=""
           for _ in $(seq 1 30); do
-            run_id="$(gh run list --workflow release.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+            run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
             [[ -n "$run_id" ]] && break
             sleep 2
           done
           [[ -n "$run_id" ]] || { echo "未找到 latest 发布运行" >&2; exit 1; }
-          gh run watch "$run_id" --exit-status
+          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status
