@@ -1,26 +1,33 @@
-# 发布：
-# - push 到 main  → 开发预览版（固定 prerelease tag: dev-preview，每次覆盖更新）
-# - push vX.Y.Z  tag → 正式 Release（不可变，对应 VERSION 契约）
+# 发布流水线：稳定版本由 vX.Y.Z tag 触发。latest.yml 负责 main 预览，dev.yml 负责手动开发/PR 快照。
 name: Release
 
 on:
   push:
-    branches:
-      - main
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
       - "v[0-9]+.[0-9]+.[0-9]+-*"
-  workflow_dispatch:
+  workflow_call:
     inputs:
       ref:
-        description: "要发布的分支、tag 或 commit SHA。默认 main"
+        description: "要发布的分支、tag 或 commit SHA"
         required: false
-        default: main
+        type: string
+      channel:
+        description: "stable、latest 或 dev"
+        required: false
+        type: string
+      version:
+        description: "dev 频道必须手动输入的版本号"
+        required: false
+        type: string
+      pr_number:
+        description: "可选的 PR 编号，用于生成独立 PR 快照 Release"
+        required: false
         type: string
 
 concurrency:
   # 同 ref 串行，避免预览版资产互相覆盖打架
-  group: release-${{ github.event_name == 'workflow_dispatch' && 'dev-preview' || github.ref == 'refs/heads/main' && 'dev-preview' || github.ref }}
+  group: release-${{ inputs.channel == 'latest' && 'latest' || inputs.channel == 'dev' && 'dev' || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -203,6 +210,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: [fr-numbers, frontend, build-dist, go-static, go-test]
     outputs:
+      channel: ${{ steps.meta.outputs.channel }}
       is_preview: ${{ steps.meta.outputs.is_preview }}
       version: ${{ steps.meta.outputs.version }}
       target_sha: ${{ steps.meta.outputs.target_sha }}
@@ -221,41 +229,79 @@ jobs:
       - name: 计算版本与发布目标
         id: meta
         shell: bash
+        env:
+          RELEASE_CHANNEL: ${{ inputs.channel }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_PR_NUMBER: ${{ inputs.pr_number }}
         run: |
           set -euo pipefail
           BASE="$(tr -d '[:space:]' < VERSION)"
           TARGET_SHA="$(git rev-parse HEAD)"
           SHORT_SHA="$(git rev-parse --short=7 HEAD)"
-          # GHCR 镜像名必须全小写
+          CHANNEL="${RELEASE_CHANNEL:-}"
+          MANUAL_VERSION="${RELEASE_VERSION:-}"
+          PR_NUMBER="${RELEASE_PR_NUMBER:-}"
           IMAGE_NAME="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+
           echo "image_name=$IMAGE_NAME" >> "$GITHUB_OUTPUT"
-          if [[ "${GITHUB_EVENT_NAME}" != "workflow_dispatch" && "${GITHUB_REF}" == refs/tags/v* ]]; then
+          echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+
+          if [[ "$CHANNEL" == "latest" ]]; then
+            VER="${BASE}-latest.${SHORT_SHA}"
+            echo "channel=latest" >> "$GITHUB_OUTPUT"
+            echo "is_preview=true" >> "$GITHUB_OUTPUT"
+            echo "version=$VER" >> "$GITHUB_OUTPUT"
+            echo "release_tag=latest" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "release_name=最新预览版 (latest)" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$CHANNEL" == "dev" ]]; then
+            if [[ -z "$MANUAL_VERSION" ]]; then
+              echo "dev 频道必须通过 workflow_dispatch 输入 version。" >&2
+              exit 1
+            fi
+            if [[ ! "$MANUAL_VERSION" =~ ^[0-9A-Za-z._+\-]+$ ]]; then
+              echo "dev version 只允许字母、数字、点、下划线、加号和连字符。" >&2
+              exit 1
+            fi
+            if [[ -n "$PR_NUMBER" && ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+              echo "pr_number 必须是纯数字。" >&2
+              exit 1
+            fi
+            VER="$MANUAL_VERSION"
+            if [[ -n "$PR_NUMBER" ]]; then
+              RELEASE_TAG="pr-${PR_NUMBER}-${MANUAL_VERSION}"
+              RELEASE_NAME="PR #${PR_NUMBER} 开发预览版 (${MANUAL_VERSION})"
+            else
+              RELEASE_TAG="dev-${MANUAL_VERSION}"
+              RELEASE_NAME="开发预览版 (${MANUAL_VERSION})"
+            fi
+            echo "channel=dev" >> "$GITHUB_OUTPUT"
+            echo "is_preview=true" >> "$GITHUB_OUTPUT"
+            echo "version=$VER" >> "$GITHUB_OUTPUT"
+            echo "release_tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
+            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             VER="${TAG#v}"
-            if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              if [[ "$VER" != "$BASE" ]]; then
-                echo "正式 tag $TAG 与 VERSION($BASE) 不一致，请先发版提交对齐。" >&2
-                exit 1
-              fi
+            if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$VER" != "$BASE" ]]; then
+              echo "正式 tag $TAG 与 VERSION($BASE) 不一致，请先发版提交对齐。" >&2
+              exit 1
             fi
+            echo "channel=stable" >> "$GITHUB_OUTPUT"
             echo "is_preview=false" >> "$GITHUB_OUTPUT"
             echo "version=$VER" >> "$GITHUB_OUTPUT"
-            echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
             echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
             echo "release_name=v$VER" >> "$GITHUB_OUTPUT"
             echo "make_latest=true" >> "$GITHUB_OUTPUT"
           else
-            VER="${BASE}-dev.${SHORT_SHA}"
-            echo "is_preview=true" >> "$GITHUB_OUTPUT"
-            echo "version=$VER" >> "$GITHUB_OUTPUT"
-            echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
-            echo "release_tag=dev-preview" >> "$GITHUB_OUTPUT"
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "release_name=开发预览版 (dev-preview)" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+            echo "无法确定发布频道，请从 latest.yml、dev.yml 或正式 v* tag 触发。" >&2
+            exit 1
           fi
-          echo "BASE=$BASE SHORT_SHA=$SHORT_SHA IMAGE=$IMAGE_NAME"
+          echo "BASE=$BASE CHANNEL=$CHANNEL VERSION=$VER TARGET_SHA=$TARGET_SHA IMAGE=$IMAGE_NAME"
           cat "$GITHUB_OUTPUT"
 
   build-assets:
@@ -376,8 +422,9 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ needs.resolve-meta.outputs.image_name }}
           tags: |
             type=raw,value=${{ needs.resolve-meta.outputs.version }}
-            type=raw,value=dev-preview,enable=${{ needs.resolve-meta.outputs.is_preview }}
-            type=raw,value=latest,enable=${{ needs.resolve-meta.outputs.is_preview == 'false' }}
+            type=raw,value=latest-preview,enable=${{ needs.resolve-meta.outputs.channel == 'latest' }}
+            type=raw,value=dev,enable=${{ needs.resolve-meta.outputs.channel == 'dev' }}
+            type=raw,value=latest,enable=${{ needs.resolve-meta.outputs.channel == 'stable' }}
             type=sha,prefix=sha-,format=short
 
       - name: 设置 Buildx
@@ -410,15 +457,15 @@ jobs:
           # 预览版需 force-push tag，使用默认 GITHUB_TOKEN 即可（contents:write）
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 预览版：将 dev-preview tag 强制指向当前提交
+      - name: 预览版：将频道 tag 指向当前提交
         if: needs.resolve-meta.outputs.is_preview == 'true'
         shell: bash
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f dev-preview "${{ needs.resolve-meta.outputs.target_sha }}"
-          git push -f origin refs/tags/dev-preview
+          git tag -f "${{ needs.resolve-meta.outputs.release_tag }}" "${{ needs.resolve-meta.outputs.target_sha }}"
+          git push -f origin "refs/tags/${{ needs.resolve-meta.outputs.release_tag }}"
 
       - name: 下载资产
         uses: actions/download-artifact@v8
@@ -439,16 +486,21 @@ jobs:
             if [[ "$IS_PREVIEW" == "true" ]]; then
               echo "## 开发预览版"
               echo ""
-              if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
-                echo "由 \`workflow_dispatch\` 指定 ref \`${{ inputs.ref || github.ref }}\` 生成并覆盖更新（git tag / GitHub Release：\`dev-preview\`，prerelease）。"
+              CHANNEL="${{ needs.resolve-meta.outputs.channel }}"
+              if [[ "$CHANNEL" == "latest" ]]; then
+                echo "由 main 自动推送生成 latest 开发预览版。"
               else
-                echo "由 \`main\` 每次推送自动覆盖更新（git tag / GitHub Release：\`dev-preview\`，prerelease）。"
+                echo "由 dev 手动工作流指定 ref 和版本生成开发/PR 快照。"
               fi
               echo ""
               echo "- **版本号**：\`${VER}\`"
               echo "- **提交**：\`${{ needs.resolve-meta.outputs.target_sha }}\`"
               echo "- **镜像**："
-              echo "  - \`${IMAGE}:dev-preview\`"
+              if [[ "$CHANNEL" == "latest" ]]; then
+                echo "  - \`${IMAGE}:latest-preview\`"
+              else
+                echo "  - \`${IMAGE}:dev\`"
+              fi
               echo "  - \`${IMAGE}:${VER}\`"
               echo ""
               echo "> 非正式版本，API / 存储布局可能随时变化；生产请使用正式 \`vX.Y.Z\` 发布物。"

@@ -1,0 +1,33 @@
+# 手动发布开发/PR 快照。版本号必须由操作者显式输入。
+name: Dev Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "要发布的分支、tag 或 commit SHA"
+        required: true
+        default: main
+        type: string
+      version:
+        description: "开发预览版本号，例如 0.13.0-dev.pr145"
+        required: true
+        type: string
+      pr_number:
+        description: "可选 PR 编号。填写后生成独立 pr-<编号>-<版本> Release"
+        required: false
+        type: string
+
+concurrency:
+  group: dev-preview
+  cancel-in-progress: false
+
+jobs:
+  release:
+    uses: ./.github/workflows/release.yml
+    with:
+      channel: dev
+      ref: ${{ inputs.ref }}
+      version: ${{ inputs.version }}
+      pr_number: ${{ inputs.pr_number }}
+    secrets: inherit
