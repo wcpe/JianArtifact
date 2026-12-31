@@ -20,9 +20,6 @@ on:
         description: "可选的 PR 编号，用于生成独立 PR 快照 Release"
         required: false
         type: string
-    secrets:
-      GITHUB_TOKEN:
-        required: false
 
 
 concurrency:
