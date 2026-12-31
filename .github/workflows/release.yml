@@ -2,10 +2,6 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - "v[0-9]+.[0-9]+.[0-9]+"
-      - "v[0-9]+.[0-9]+.[0-9]+-*"
   workflow_call:
     inputs:
       ref:
@@ -24,6 +20,7 @@ on:
         description: "可选的 PR 编号，用于生成独立 PR 快照 Release"
         required: false
         type: string
+
 
 concurrency:
   # 同 ref 串行，避免预览版资产互相覆盖打架
