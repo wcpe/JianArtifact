@@ -14,48 +14,38 @@
 | 架构决策 | [`../adr/README.md`](../adr/README.md)             | 为什么采用或否决某种长期方案         |
 | 功能规格 | 本目录                                             | 某个 FR 的开发目标、设计、任务和验收 |
 
-## 2. 0.14.0 规格（开发完成，待用户验收）
+## 2. 0.13.0 规格（已发布）
 
-`0.14.0` 窗口内的 FR 分散在多个并行 PR；本表只登记已经落到本分支的条目，其余条目由各自 PR 补登。
-
-| FR              | 规格                                                 | 主题                                          | 状态                 |
-| --------------- | ---------------------------------------------------- | --------------------------------------------- | -------------------- |
-| FR-178 / FR-179 | [`agent-friendly-query.md`](agent-friendly-query.md) | SPA 回退白名单 / 面向 AI agent 的远程查询 CLI | 开发完成，待用户验收 |
-
-## 2.1 0.13.0 规格（开发完成，待用户验收）
-
-`0.13.0` 是**代理回源正确性与上游韧性**窗口：修正「慢被当成不存在」的语义缺陷，并把此前硬编码的超时预算与负缓存 TTL 开放为配置。起因是一次线上现象——group 仓库下某坐标的 POM 全部 200、同坐标的 jar 全部 404，且只与制品体积相关。
+`0.13.0` 已发布。该窗口交付代理回源正确性、上游韧性、维护控制台、运行期策略配置、Maven 清理诊断、SPA 回退收窄、agent 查询、升级向导与 MFA 自助能力。
 
 | FR                                         | 规格                                                                       | 主题                                                               | 状态                 |
 | ------------------------------------------ | -------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------- |
-| FR-154                                     | [`group-two-phase-budget.md`](group-two-phase-budget.md)                   | group 回源预算解耦（两阶段）                                       | 开发完成，待用户验收 |
-| FR-155                                     | [`upstream-slow-not-unreachable.md`](upstream-slow-not-unreachable.md)     | 断路器不复用「回源慢」作不可达判据                                 | 开发完成，待用户验收 |
-| FR-156                                     | [`proxy-timeout-tuning-config.md`](proxy-timeout-tuning-config.md)         | group 成员超时与负缓存 TTL 配置化                                  | 开发完成，待用户验收 |
-| FR-157                                     | [`proxy-resolve-observability.md`](proxy-resolve-observability.md)         | 代理解析结果可观测                                                 | 开发完成，待用户验收 |
-| FR-158                                     | [`upstream-failure-classification.md`](upstream-failure-classification.md) | 回源失败原因五分类                                                 | 开发完成，待用户验收 |
-| FR-159                                     | [`upstream-health-history.md`](upstream-health-history.md)                 | 上游健康历史                                                       | 开发完成，待用户验收 |
-| FR-160 / FR-161 / FR-162 / FR-163 / FR-164 | [`maintenance-cleanup-console.md`](maintenance-cleanup-console.md)         | 维护与清理控制台（存储体检 / 任务队列 / 定向清理 / 页面 / 回收站） | 开发完成，待用户验收 |
-| FR-175 / FR-176                            | [`maven-version-trash.md`](maven-version-trash.md)                         | Maven 版本级清理与资产回收站 / 跨仓同坐标诊断                      | 开发完成，待用户验收 |
+| FR-154                                     | [`group-two-phase-budget.md`](group-two-phase-budget.md)                   | group 回源预算解耦（两阶段）                                       | 已交付@v0.13.0 |
+| FR-155                                     | [`upstream-slow-not-unreachable.md`](upstream-slow-not-unreachable.md)     | 断路器不复用「回源慢」作不可达判据                                 | 已交付@v0.13.0 |
+| FR-156                                     | [`proxy-timeout-tuning-config.md`](proxy-timeout-tuning-config.md)         | group 成员超时与负缓存 TTL 配置化                                  | 已交付@v0.13.0 |
+| FR-157                                     | [`proxy-resolve-observability.md`](proxy-resolve-observability.md)         | 代理解析结果可观测                                                 | 已交付@v0.13.0 |
+| FR-158                                     | [`upstream-failure-classification.md`](upstream-failure-classification.md) | 回源失败原因五分类                                                 | 已交付@v0.13.0 |
+| FR-159                                     | [`upstream-health-history.md`](upstream-health-history.md)                 | 上游健康历史                                                       | 已交付@v0.13.0 |
+| FR-160 / FR-161 / FR-162 / FR-163 / FR-164 | [`maintenance-cleanup-console.md`](maintenance-cleanup-console.md)         | 维护与清理控制台（存储体检 / 任务队列 / 定向清理 / 页面 / 回收站） | 已交付@v0.13.0 |
+| FR-173 / FR-174                            | [`web-configurable-runtime-settings.md`](web-configurable-runtime-settings.md) | 运行期策略配置 Web 化 / 退役配置清理                            | 已交付@v0.13.0 |
+| FR-175 / FR-176 / FR-177                   | [`maven-version-trash.md`](maven-version-trash.md)                         | Maven 版本级清理、跨仓同坐标诊断与包名搜索                         | 已交付@v0.13.0 |
+| FR-178 / FR-179                            | [`agent-friendly-query.md`](agent-friendly-query.md)                       | SPA 回退白名单 / 面向 AI agent 的远程查询 CLI                      | 已交付@v0.13.0 |
+| FR-180                                     | [`upgrade-wizard-mfa-selfservice.md`](upgrade-wizard-mfa-selfservice.md)   | 平滑升级向导与 MFA Web 自助闭环                                   | 已交付@v0.13.0 |
 
 > 同窗口另含一条**不单列 FR 的缺陷修正**（FIX-1）：group 读路径把不可判定失败折叠成 404 —— 现按 `ResolveFailure` 分流为 `Confirmed→404` / `含超时→504` / `其余不可判定→502`。该条属 FR-110 已交付实现的归真，只记 CHANGELOG 与 PRD 括注，理由见 [`group-two-phase-budget.md`](group-two-phase-budget.md) §2.3。
 
-## 2.0 0.14.0 规格（开发中）
+## 2.1 main 合入的后续条目（下一窗口尚未开启）
 
-`0.14.0` 是**配置可用性**窗口：把「只能改环境变量 + 重启」的运行期策略搬上设置页。
+下一开发窗口尚未由用户确认，以下能力已合入 `main`，完成开发验证，等待用户验收，不预先归入版本号。
 
 | FR            | 规格                                                                                     | 主题                             | 状态                 |
 | ------------- | ---------------------------------------------------------------------------------------- | -------------------------------- | -------------------- |
-| FR-173        | [`web-configurable-runtime-settings.md`](web-configurable-runtime-settings.md)           | 运行期策略配置 Web 化（13 项）   | 开发中，待用户验收   |
-| FR-174        | [`web-configurable-runtime-settings.md`](web-configurable-runtime-settings.md)           | 退役配置清理（`sync_*`）         | 开发中，待用户验收   |
-| FR-180        | [`upgrade-wizard-mfa-selfservice.md`](upgrade-wizard-mfa-selfservice.md)                 | 平滑升级向导与 MFA Web 自助闭环  | 开发中               |
-| FR-182        | [`http-load-harness.md`](http-load-harness.md)                                           | 真实服务 HTTP 压测 harness       | 开发完成，待用户验收 |
 | FR-39（补强） | [`protocol-latency-and-in-flight-metrics.md`](protocol-latency-and-in-flight-metrics.md) | 协议请求延迟直方图与在途并发     | 开发完成，待用户验收 |
 | FR-181        | [`core-path-benchmarks.md`](core-path-benchmarks.md)                                     | 核心路径 Go Benchmark 套件       | 开发完成，待用户验收 |
-| FR-183        | [`agent-friendly-landing.md`](agent-friendly-landing.md)                                 | 根路径内容协商着陆页与 /llms.txt | 开发中               |
+| FR-182        | [`http-load-harness.md`](http-load-harness.md)                                           | 真实服务 HTTP 压测 harness       | 开发完成，待用户验收 |
+| FR-183        | [`agent-friendly-landing.md`](agent-friendly-landing.md)                                 | 根路径内容协商着陆页与 /llms.txt | 开发完成，待用户验收 |
 
-> 本窗口只搬「运行期策略」。**启动期固定项**（监听地址 / 数据目录 / TLS / 启用格式 / 连接池）与**凭据密钥**刻意不进 UI——前者改完必须重启或会让实例起不来，后者进 UI 就多一个泄露面。
-
-## 2.1 0.12.0 规格（已发布）
+## 2.2 0.12.0 规格（已发布）
 
 `0.12.0` 收尾 M3 剩余条目并改造搜索体验（`VERSION=0.12.0`，已随附注 tag `v0.12.0` 发布）。下表 FR 状态为发版时的定稿。
 
@@ -67,7 +57,7 @@
 | FR-149 / FR-153 | [`search-index-and-performance.md`](search-index-and-performance.md)                 | 搜索索引与查询性能 / 搜索建议 | 已交付@v0.12.0 |
 | FR-150 / FR-151 | [`search-package-aggregation.md`](search-package-aggregation.md)                     | 包级聚合与分层排序 / 主从双栏 | 已交付@v0.12.0 |
 
-## 2.1 0.11.0 规格（已发布）
+## 2.3 0.11.0 规格（已发布）
 
 `0.11.0` 是 M3 认证与运维窗口（`VERSION=0.11.0`，已随附注 tag `v0.11.0` 发布）。
 

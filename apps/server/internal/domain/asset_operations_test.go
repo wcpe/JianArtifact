@@ -625,6 +625,9 @@ func TestAssetOperationMavenArtifactRootTypedAsVersionDeletesArtifact(t *testing
 		"top/wcpe/allincore/action-attack-api/0.23.0-SNAPSHOT/action-attack-api-0.23.0.jar": "jar",
 		"top/wcpe/allincore/action-attack-api/0.23.0-SNAPSHOT/action-attack-api-0.23.0.pom": "pom",
 		"top/wcpe/allincore/action-attack-api/maven-metadata.xml":                           `<metadata><versioning><versions><version>0.23.0-SNAPSHOT</version></versions></versioning></metadata>`,
+		// 该目录同时是另一个 Maven 坐标的 group 前缀。删除 action-attack-api
+		// artifact 时，不得把这个嵌套坐标的资产一并纳入删除计划。
+		"top/wcpe/allincore/action-attack-api/helper/1.0/helper-1.0.jar":                    "keep-nested-coordinate",
 		"top/wcpe/allincore/camera-server-api/0.23.0-SNAPSHOT/camera-server-api-0.23.0.jar": "keep",
 	} {
 		if _, err := svc.Put("maven-artifact-dir", p, bytes.NewBufferString(body), "application/octet-stream"); err != nil {
@@ -649,7 +652,7 @@ func TestAssetOperationMavenArtifactRootTypedAsVersionDeletesArtifact(t *testing
 		t.Fatalf("artifact 根（maven_version 目标）应可删除，实际：%v", err)
 	}
 	if result.Affected != 3 {
-		t.Fatalf("应删掉 artifact 根下 3 个文件，实际 affected=%d", result.Affected)
+		t.Fatalf("应删掉 artifact 根下 3 个文件，不得包含嵌套坐标，实际 affected=%d", result.Affected)
 	}
 	for _, p := range []string{
 		"top/wcpe/allincore/action-attack-api/0.23.0-SNAPSHOT/action-attack-api-0.23.0.jar",
@@ -662,6 +665,11 @@ func TestAssetOperationMavenArtifactRootTypedAsVersionDeletesArtifact(t *testing
 			}
 			t.Fatalf("%s 应已删除，实际 err=%v", p, err)
 		}
+	}
+	if _, rc, err := svc.Get("maven-artifact-dir", "top/wcpe/allincore/action-attack-api/helper/1.0/helper-1.0.jar"); err != nil {
+		t.Fatalf("嵌套坐标不得被牵连删除：%v", err)
+	} else {
+		_ = rc.Close()
 	}
 	// 相邻 artifact 不得受影响。
 	if _, rc, err := svc.Get("maven-artifact-dir", "top/wcpe/allincore/camera-server-api/0.23.0-SNAPSHOT/camera-server-api-0.23.0.jar"); err != nil {

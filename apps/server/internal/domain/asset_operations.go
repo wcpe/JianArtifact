@@ -508,14 +508,14 @@ func (s *AssetService) expandMavenTarget(repoID int64, target AssetOperationTarg
 		return nil, "", ErrNotFound
 	}
 	if isMavenLogicalRoot(p, target.Type, assets) {
-		return assets, target.Type, nil
+		return selectMavenTargetAssets(p, target.Type, assets), target.Type, nil
 	}
 	// maven_version 目标若路径实际是 artifact 根，按 artifact 根处理：前端按路径深度推断
 	// 目标类型（多段 group 的 artifact 根会落到 maven_version），而两个都是规格允许的
 	// 逻辑根，且路径本身能唯一匹配 artifact 根。不做这条回退的话，选中的 artifact
 	// 目录永远删不掉（此前返回「必须使用格式感知的逻辑删除目标」）。
 	if target.Type == AssetTargetMavenVersion && isMavenLogicalRoot(p, AssetTargetMavenArtifact, assets) {
-		return assets, AssetTargetMavenArtifact, nil
+		return selectMavenTargetAssets(p, AssetTargetMavenArtifact, assets), AssetTargetMavenArtifact, nil
 	}
 	return nil, "", fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
 }
@@ -567,6 +567,45 @@ func isMavenLogicalRoot(root string, targetType AssetOperationTargetType, assets
 		}
 	}
 	return false
+}
+
+// selectMavenTargetAssets 只保留目标 Maven 坐标的资产。
+//
+// ListByRepo 会返回目标路径下的全部后代。artifact 根可能同时是另一个坐标的
+// group 前缀，例如 com/example/demo 下面还可以有 com.example.demo:helper。
+// 直接返回查询结果会把这个嵌套坐标也加入删除计划。Maven 的制品文件只应位于
+// version 目录的下一层，因此按相对路径层级和文件名前缀筛选即可避免跨坐标删除。
+func selectMavenTargetAssets(root string, targetType AssetOperationTargetType, assets []repository.Asset) []repository.Asset {
+	parts := strings.Split(root, "/")
+	artifact := parts[len(parts)-1]
+	selected := make([]repository.Asset, 0, len(assets))
+	for _, asset := range assets {
+		relative := strings.TrimPrefix(asset.Path, root+"/")
+		segments := strings.Split(relative, "/")
+		switch targetType {
+		case AssetTargetMavenVersion:
+			if len(segments) == 1 {
+				selected = append(selected, asset)
+			}
+		case AssetTargetMavenArtifact:
+			switch len(segments) {
+			case 1:
+				if isMavenMetadataFile(segments[0]) {
+					selected = append(selected, asset)
+				}
+			case 2:
+				version, filename := segments[0], segments[1]
+				if isMavenMetadataFile(filename) || mavenFileBelongsToVersion(filename, artifact, version) {
+					selected = append(selected, asset)
+				}
+			}
+		}
+	}
+	return selected
+}
+
+func isMavenMetadataFile(name string) bool {
+	return name == "maven-metadata.xml" || strings.HasPrefix(name, "maven-metadata.xml.")
 }
 
 // mavenFileBelongsToVersion 判断文件名是否属于 `<artifact>:<version>` 这个坐标。
