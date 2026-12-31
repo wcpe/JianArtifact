@@ -527,19 +527,23 @@ jobs:
             exit 1
           fi
 
-          asset_list="$(mktemp)"
-          trap 'rm -f "$asset_list"' EXIT
-          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" \
-            --jq '.[] | [.id, .name] | @tsv' > "$asset_list"
-
-          while IFS=$'\t' read -r asset_id asset_name; do
+          while :; do
+            asset_list="$(mktemp)"
+            stale=0
+            gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" \
+              --jq '.[] | [.id, .name] | @tsv' > "$asset_list"
+            while IFS=$'\t' read -r asset_id asset_name; do
               [[ -n "$asset_id" && -n "$asset_name" ]] || continue
               case "$asset_name" in
                 jianartifact-*-dev.*|SHA256SUMS)
                   if [[ -z "${keep[$asset_name]+present}" ]]; then
+                    stale=1
                     echo "删除旧预览资产：$asset_name"
                     gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
                   fi
                   ;;
               esac
-            done
+            done < "$asset_list"
+            rm -f "$asset_list"
+            [[ "$stale" == 1 ]] || break
+          done
