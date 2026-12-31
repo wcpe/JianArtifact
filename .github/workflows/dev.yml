@@ -40,7 +40,7 @@ jobs:
           set -euo pipefail
           args=(--ref main -f channel=dev -f ref="$TARGET_REF" -f version="$VERSION")
           [[ -n "$PR_NUMBER" ]] && args+=( -f pr_number="$PR_NUMBER" )
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" "${args[@]}"
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" "${args[@]}"
           run_id=""
           for _ in $(seq 1 30); do
             run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
