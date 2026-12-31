@@ -16,3 +16,4 @@ jobs:
     with:
       channel: latest
       ref: ${{ github.sha }}
+    secrets: inherit
