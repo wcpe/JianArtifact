@@ -1,7 +1,7 @@
 // k6 压测脚本共享助手。
 //
 // 约定：
-//   - 一切参数来自 __ENV（由 scripts/load/run.ps1 / run.sh 注入）；缺省值只用于本机手动
+//   - 一切参数来自 __ENV（由 scripts/load/run.sh 注入）；缺省值只用于本机手动
 //     试跑，正式基线必须以包装脚本的参数为准。
 //   - **预热（如有）一律放在 setup() 内**：setup 的请求不进入本文件定义的任何 Trend / Counter，
 //     因此测量区间天然不含预热；k6 内建 http_* 指标会包含 setup 请求，报告只用自建指标。
@@ -49,7 +49,7 @@ export const REPORT_PATH = __ENV.K6_REPORT_PATH || "";
 // 避免跑完一整轮才发现满屏 401。
 if (!TOKEN) {
   throw new Error(
-    "缺少令牌：请用 scripts/load/run.ps1（或 run.sh）启动 harness 后复跑；" +
+    "缺少令牌：请用 scripts/load/run.sh启动 harness 后复跑；" +
       "手动执行时用 k6 run -e TOKEN=<握手行 token> 注入。",
   );
 }
@@ -138,7 +138,7 @@ export function checkOK(response, name, expected) {
 // 自由文本没有跨 VU 通道——带标签的文本既不会出现在 data.metrics（实测：无 thresholds 时
 // 标签子指标为空；声明 thresholds 也只生成一条按阈值标签集命名的子指标），Counter / Trend
 // 又只能聚合数字。于是每个 VU 在首次遇到某类失败时打印一行固定格式，由
-// scripts/load/run.ps1 与 run.sh 收集、聚合后写进报告的 failures 数组（两脚本同名同语义）。
+// scripts/load/run.sh 收集、聚合后写进报告的 failures 数组。
 //
 // 行格式（各字段已脱敏、单行、不含引号与竖线，最朴素的解析器也能切开）：
 //   LOADHARNESS_FAILURE|<status>|<path>|<bodySnippet>

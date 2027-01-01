@@ -6,7 +6,7 @@
 
 **任何正式版本发布前必须通过全部验收门**——不满足则不打 tag、不发 release：
 
-1. 质量门通过：`bash scripts/check.sh` 全项绿（前端 + 后端 + govulncheck）。
+1. 质量门通过：`task check` 全项绿（前端 + 后端 + govulncheck）。
 2. CI 全绿：推送 `main` 触发的 `latest.yml` 质量门全部通过。
 3. 该版本声明的实机验收门全部通过（定义在 `docs/ROADMAP.md` 对应版本段的"门禁"），且须用户确认。
 4. 冒烟验收：已发布产物（GHCR 镜像 / Release 二进制）可运行、前端内嵌渲染正常、e2e 链路绿。

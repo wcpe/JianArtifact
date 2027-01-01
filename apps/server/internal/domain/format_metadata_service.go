@@ -99,18 +99,18 @@ func (s *FormatMetadataService) PublishPyPI(repoName, project, version, filename
 
 // PublishPyPIWithSourceTime 与 PublishPyPI 相同，但将资产行 created_at/updated_at
 // 固定为源端时间（在线迁移保留源时间戳）。sourceModified 为零值时回退 PublishPyPI 语义。
-func (s *FormatMetadataService) PublishPyPIWithSourceTime(repoName, project, version, filename, requiresPython, yanked string, body io.Reader, sourceModified time.Time) (*PypiFile, error) {
+func (s *FormatMetadataService) PublishPyPIWithSourceTime(repoName, project, version, filename, requiresPython, yanked string, body io.Reader, sourceModified time.Time, hooks ...AdmissionCommit) (*PypiFile, error) {
 	// 迁移导入属管理员批量操作：显式豁免仓库存储配额。
-	return s.publishPyPI(repoName, project, version, filename, requiresPython, yanked, body, AssetOperationAudit{}, sourceModified, true)
+	return s.publishPyPI(repoName, project, version, filename, requiresPython, yanked, body, AssetOperationAudit{}, sourceModified, true, hooks...)
 }
 
 // PublishPyPIWithAudit 将 PyPI 文件、Simple 元数据、源端审计和 v2 operation 置于同一提交边界。
-func (s *FormatMetadataService) PublishPyPIWithAudit(repoName, project, version, filename, requiresPython, yanked string, body io.Reader, audit AssetOperationAudit) (*PypiFile, error) {
-	return s.publishPyPI(repoName, project, version, filename, requiresPython, yanked, body, audit, time.Time{}, false)
+func (s *FormatMetadataService) PublishPyPIWithAudit(repoName, project, version, filename, requiresPython, yanked string, body io.Reader, audit AssetOperationAudit, hooks ...AdmissionCommit) (*PypiFile, error) {
+	return s.publishPyPI(repoName, project, version, filename, requiresPython, yanked, body, audit, time.Time{}, false, hooks...)
 }
 
 // quotaExempt 为 true 时本次写入在提交点豁免仓库存储配额（仅迁移导入）。
-func (s *FormatMetadataService) publishPyPI(repoName, project, version, filename, requiresPython, yanked string, body io.Reader, audit AssetOperationAudit, sourceModified time.Time, quotaExempt bool) (*PypiFile, error) {
+func (s *FormatMetadataService) publishPyPI(repoName, project, version, filename, requiresPython, yanked string, body io.Reader, audit AssetOperationAudit, sourceModified time.Time, quotaExempt bool, hooks ...AdmissionCommit) (*PypiFile, error) {
 	if err := s.requireBusinessWrite(); err != nil {
 		return nil, err
 	}
@@ -145,7 +145,7 @@ func (s *FormatMetadataService) publishPyPI(repoName, project, version, filename
 	}
 	// format_metadata 行时间同样对齐源端时间（保持 RFC3339Nano 表内约定）。
 	applyFormatMetadataSourceTimestamp(&meta, sourceModified)
-	if err := s.publishHostedFormatAsset(repoName, r, asset, meta, audit); err != nil {
+	if err := s.publishHostedFormatAsset(repoName, r, asset, meta, audit, hooks...); err != nil {
 		return nil, s.assets.cleanupFailedWrite(asset.BlobHash, err)
 	}
 	return &PypiFile{Project: project, ProjectDisplay: project, Version: version, Filename: filename, AssetPath: asset.Path, Sha256: asset.BlobHash, Size: asset.Size, RequiresPython: requiresPython, Yanked: yanked, AssetID: asset.ID}, nil
@@ -164,7 +164,7 @@ func applyFormatMetadataSourceTimestamp(meta *repository.FormatMetadata, sourceM
 	meta.UpdatedAt = ts
 }
 
-func (s *FormatMetadataService) publishHostedFormatAsset(repoName string, repo *repository.Repository, asset *repository.Asset, meta repository.FormatMetadata, audit AssetOperationAudit) error {
+func (s *FormatMetadataService) publishHostedFormatAsset(repoName string, repo *repository.Repository, asset *repository.Asset, meta repository.FormatMetadata, audit AssetOperationAudit, hooks ...AdmissionCommit) error {
 	if meta.CreatedAt == "" {
 		meta.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
@@ -180,6 +180,11 @@ func (s *FormatMetadataService) publishHostedFormatAsset(repoName string, repo *
 	_, err = s.assets.PublishAssetsWithEnvelope(repoName, []*repository.Asset{asset}, envelope, func(tx *sqlx.Tx) error {
 		if err := s.metadata.PutWithTimeTx(tx, meta); err != nil {
 			return err
+		}
+		if hook := commitCandidate(hooks, asset); hook != nil {
+			if err := hook(tx); err != nil {
+				return err
+			}
 		}
 		if auditHook != nil {
 			return auditHook(tx)
@@ -700,19 +705,19 @@ func NormalizeNuGetID(id string) string           { return strings.ToLower(strin
 func NormalizeNuGetVersion(version string) string { return strings.ToLower(strings.TrimSpace(version)) }
 
 // PublishNuGet 写入一个已验证的 NuGet 元数据。包内容校验由协议层完成，服务负责资产与索引登记。
-func (s *FormatMetadataService) PublishNuGet(repoName, id, version, filename, metadataJSON string, body io.Reader) (*NuGetPackage, error) {
-	return s.publishNuGet(repoName, id, version, filename, metadataJSON, body, time.Time{}, false)
+func (s *FormatMetadataService) PublishNuGet(repoName, id, version, filename, metadataJSON string, body io.Reader, hooks ...AdmissionCommit) (*NuGetPackage, error) {
+	return s.publishNuGet(repoName, id, version, filename, metadataJSON, body, time.Time{}, false, hooks...)
 }
 
 // PublishNuGetWithSourceTime 与 PublishNuGet 相同，但将资产行 created_at/updated_at
 // 固定为源端时间（在线迁移保留源时间戳）。sourceModified 为零值时回退 PublishNuGet 语义。
-func (s *FormatMetadataService) PublishNuGetWithSourceTime(repoName, id, version, filename, metadataJSON string, body io.Reader, sourceModified time.Time) (*NuGetPackage, error) {
+func (s *FormatMetadataService) PublishNuGetWithSourceTime(repoName, id, version, filename, metadataJSON string, body io.Reader, sourceModified time.Time, hooks ...AdmissionCommit) (*NuGetPackage, error) {
 	// 迁移导入属管理员批量操作：显式豁免仓库存储配额。
-	return s.publishNuGet(repoName, id, version, filename, metadataJSON, body, sourceModified, true)
+	return s.publishNuGet(repoName, id, version, filename, metadataJSON, body, sourceModified, true, hooks...)
 }
 
 // quotaExempt 为 true 时本次写入在提交点豁免仓库存储配额（仅迁移导入）。
-func (s *FormatMetadataService) publishNuGet(repoName, id, version, filename, metadataJSON string, body io.Reader, sourceModified time.Time, quotaExempt bool) (*NuGetPackage, error) {
+func (s *FormatMetadataService) publishNuGet(repoName, id, version, filename, metadataJSON string, body io.Reader, sourceModified time.Time, quotaExempt bool, hooks ...AdmissionCommit) (*NuGetPackage, error) {
 	if err := s.requireBusinessWrite(); err != nil {
 		return nil, err
 	}
@@ -746,7 +751,7 @@ func (s *FormatMetadataService) publishNuGet(repoName, id, version, filename, me
 	meta := repository.FormatMetadata{RepositoryID: r.ID, Format: "nuget", NameNormalized: idNorm, NameDisplay: id, Version: version, VersionNormalized: versionNorm, Filename: filename, AssetPath: asset.Path, Sha256: asset.BlobHash, Size: asset.Size, MetadataJSON: metadataJSON, SourceKind: "hosted"}
 	// format_metadata 行时间同样对齐源端时间（保持 RFC3339Nano 表内约定）。
 	applyFormatMetadataSourceTimestamp(&meta, sourceModified)
-	if err := s.publishHostedFormatAsset(repoName, r, asset, meta, AssetOperationAudit{}); err != nil {
+	if err := s.publishHostedFormatAsset(repoName, r, asset, meta, AssetOperationAudit{}, hooks...); err != nil {
 		return nil, s.assets.cleanupFailedWrite(asset.BlobHash, err)
 	}
 	return &NuGetPackage{ID: id, IDNormalized: idNorm, Version: version, VersionNormalized: versionNorm, Filename: filename, AssetPath: asset.Path, Sha256: asset.BlobHash, Size: asset.Size, MetadataJSON: metadataJSON, AssetID: asset.ID}, nil

@@ -73,7 +73,7 @@ M2 的协议、迁移、制品生命周期、备份包搬迁和控制台 FR 已�
 
 ### 4.1 质量和契约
 
-- Windows 原生 `make check` / `scripts/check.ps1` 通过；包含前端格式、类型、lint、测试、构建、Go vet/lint/race/vuln、契约和静态构建。
+- `make check` 通过；包含前端格式、类型、lint、测试、构建、Go vet/lint/race/vuln、契约和静态构建。
 - `api/openapi.yaml`、生成 Go 类型、前端 client 和 devmock 一致；生产构建不包含 Mock 数据或 Mock worker。
 - 所有 0.8.0 新接口、配置、迁移和安全行为有对应 spec、测试和 CHANGELOG 记录。
 

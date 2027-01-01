@@ -21,6 +21,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/migration/offindex"
 	"github.com/wcpe/jianartifact/apps/server/internal/migration/runner"
 	"github.com/wcpe/jianartifact/apps/server/internal/persistence"
+	"github.com/wcpe/jianartifact/apps/server/internal/recovery"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 	"github.com/wcpe/jianartifact/apps/server/internal/scheduler"
 	"github.com/wcpe/jianartifact/apps/server/internal/upstream"
@@ -127,6 +128,10 @@ func withStaleWorkDirCleanup() serviceOption {
 }
 
 func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, error) {
+	// 服务与离线维护共用源端封存边界，避免停机签发后再改动旧时代账号。
+	if err := recovery.New(cfg.DataDir).CheckSource(); err != nil {
+		return nil, err
+	}
 	var sopts serviceOptions
 	for _, o := range opts {
 		o(&sopts)
@@ -390,6 +395,7 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	mfaSvc.SetSecurityAudit(securityAudit)
 	authSvc.SetMfaService(mfaSvc)
 	incidentSvc := domain.NewSecurityIncidentService(repository.NewSecurityAuthFactorRepo(db), userRepo)
+	incidentSvc.SetRecoveryStore(recovery.New(cfg.DataDir))
 	// 业务写提交事务内复核事故裁决：入口鉴权后激活的写锁/限制可拦截在途发布。
 	assetSvc.SetIncidentVerdictTx(func(tx *sqlx.Tx, repo string, pathPrefixes []string) error {
 		return incidentSvc.CommitWriteVerdictTx(context.Background(), tx, repo, pathPrefixes)

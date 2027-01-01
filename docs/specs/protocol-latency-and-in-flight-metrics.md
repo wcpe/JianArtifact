@@ -32,8 +32,8 @@ FR-39 首版（v0.11.0）交付了 `/metrics` 文本暴露，但只覆盖**计�
 - [x] `internal/httpserver`：协议中间件成对计数与观察；`main.go` 接线
 - [x] 集成验证：真实二进制抓取（单调不减、峰值期在途并发大于零、`_count` 与请求计数一致）
 - [x] 文档同步：`docs/OPERATIONS.md`（新族口径）、`docs/ARCHITECTURE.md` §5、`CHANGELOG.md` 未发布段、`docs/specs/README.md`、`docs/PRD.md` FR-39 补强登记
-- [x] 质量门：`scripts/check.ps1` 全绿
-- [ ] PR 评审 → squash 合入 main（待用户批准）
+- [x] 质量门：`make check` 全绿
+- [x] 已合入 main
 
 ## 5. 验收标准
 
@@ -41,7 +41,7 @@ FR-39 首版（v0.11.0）交付了 `/metrics` 文本暴露，但只覆盖**计�
 - **并发（单测，`-race`）**：直方图与在途并发在并发更新下无数据竞争；在途计数成对（负载结束后归零、无泄漏、无负值）。
 - **集成（真实二进制）**：连续两次抓取计数单调不减；制造负载后 `_count` 与 `jianartifact_protocol_requests_total` 口径一致；峰值期 `_requests_in_flight` 大于零；匿名可访问且不含版本指纹；抓取仍不查库、不访问网络。
 - **兼容回归**：既有指标族名称 / 标签 / 闭集枚举完全不变；`go test ./internal/metrics/... ./internal/httpserver/...` 全绿。
-- **质量门**：`scripts/check.ps1` 全绿。
+- **质量门**：`make check` 全绿。
 
 ## 6. 风险 / 待定
 

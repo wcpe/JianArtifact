@@ -213,7 +213,7 @@ api（新增两个维护端点 → task gen → mock_handler 适配 → devmock 
 - **新指标**：无样本时仍输出 `# HELP` / `# TYPE`（沿用既有约定）；闭集外取值被忽略（不新增序列）；`jianartifact_resolve_failures_total` 与 `jianartifact_upstream_block_events_total` 在同一次上游故障下各自累加、互不改写标签或数值。
 - **脱敏断言**：诊断行与 API 响应中不出现 `credentialRef` 名称、`Authorization`、上游 URL 的 path/query；构造含换行与控制字符的请求路径 → 日志仍是单行（注入防守）。
 - **上限（若本 FR 补了上限）**：`maxEntries=3` 时连续写入 4 条不同路径，条目数不超过 3，且被淘汰的是写入时间最早的一条；过期条目在 `add` 触发清理时被真实删除（内存不随时间无限增长）。
-- 全量质量门（`scripts/check.sh`）与 `-race` 全绿。
+- 全量质量门（`task check`）与 `-race` 全绿。
 
 ### 5.2 实机验收（需用户确认）
 

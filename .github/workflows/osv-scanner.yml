@@ -7,7 +7,7 @@
 #
 # 为什么是软失败（fail-on-vuln: false）：结果依赖外部漏洞库可用性，且存量漏洞不应
 # 阻断开发预览版与发版——漏洞信息走 SARIF 进 Security > Code Scanning 面板供人工跟进。
-# 与之互补的是 check.sh 里的 govulncheck（Go 侧，快且无网络随机性，保留为硬门禁）。
+# 与之互补的是 task check 里的 govulncheck（Go 侧，快且无网络随机性，保留为硬门禁）。
 name: 依赖漏洞扫描
 
 on:

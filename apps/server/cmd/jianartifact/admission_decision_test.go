@@ -3,12 +3,14 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"github.com/wcpe/jianartifact/apps/server/internal/contentscan"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -199,6 +201,20 @@ func TestAdmissionDecisionEndToEnd(t *testing.T) {
 		t.Fatalf("已用令牌重放应 409：%d %s", status, staleBody)
 	}
 
+	// 规则版本变化必须使已经签发的确认令牌失效。
+	drift := prepare("drift.txt", "pending")
+	if st := state(drift, ownerToken); st != "awaiting_review" {
+		t.Fatal(st)
+	}
+	driftToken := tokenOf(preview(drift, "approve", adminToken, http.StatusOK))
+	if _, err := app.db.Exec("UPDATE admission_scan_job SET rules_version='obsolete' WHERE operation_id=?", drift); err != nil {
+		t.Fatal(err)
+	}
+	status, _, _ = auditTestRequest(t, server, http.MethodPost, "/api/v1/security/admission/candidates/"+drift+"/decisions", "application/json", fmt.Sprintf(`{"action":"approve","reason":"复核通过","confirmationToken":%q}`, driftToken), adminToken)
+	if status != http.StatusConflict {
+		t.Fatalf("规则过期仍可批准：%d", status)
+	}
+	download("drift.txt", http.StatusNotFound)
 	// 不存在的操作号统一 404。
 	decide("00000000-0000-4000-8000-000000000000", "approve", adminToken, http.StatusNotFound)
 }
@@ -488,6 +504,21 @@ func TestNpmPublishViaAdmissionEndToEnd(t *testing.T) {
 			"length":       len(tarball)}},
 	}
 	raw, _ := json.Marshal(doc)
+	// 候选状态更新失败，整批资产和元数据也必须回滚。之后相同内容可安全重试。
+	if _, err := app.db.Exec(`CREATE TRIGGER test_receipt_failure BEFORE UPDATE OF state ON private_admission_candidate WHEN NEW.state='published' BEGIN SELECT RAISE(ABORT,'mock receipt failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	rejected, _, _ := auditTestRequest(t, server, http.MethodPut, "/npm/"+repo.Name+"/probe-pkg", "application/json", string(raw), issuer)
+	if rejected < 400 {
+		t.Fatalf("准入回执失败时仍返回 %d", rejected)
+	}
+	var visible int
+	if err := app.db.Get(&visible, "SELECT count(*) FROM asset WHERE repository_id=?", repo.ID); err != nil || visible != 0 {
+		t.Fatalf("准入失败后可见资产 %d %v", visible, err)
+	}
+	if _, err := app.db.Exec("DROP TRIGGER test_receipt_failure"); err != nil {
+		t.Fatal(err)
+	}
 	status, _, body := auditTestRequest(t, server, http.MethodPut, "/npm/"+repo.Name+"/probe-pkg", "application/json", string(raw), issuer)
 	if status != http.StatusCreated {
 		t.Fatalf("npm 准入发布应 201：%d %s", status, body)
@@ -548,6 +579,13 @@ func TestOCIPublishViaAdmissionEndToEnd(t *testing.T) {
 	if state != "published" || assetID == nil {
 		t.Fatalf("OCI blob 候选应提升为 published：%s", state)
 	}
+	if *assetID <= 0 {
+		t.Fatal("OCI blob 未取得真实提交回执")
+	}
+	status, _, body = auditTestRequest(t, server, http.MethodGet, "/v2/"+repo.Name+"/demo/blobs/"+digest, "", "", "")
+	if status != http.StatusOK || body != string(blob) {
+		t.Fatalf("blob 封口后必须可读：%d", status)
+	}
 	manifest := `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","layers":[{"mediaType":"application/octet-stream","digest":"` + digest + `","size":` + fmt.Sprint(len(blob)) + `}]}`
 	status, _, body = auditTestRequest(t, server, http.MethodPut,
 		"/v2/"+repo.Name+"/demo/manifests/v1", "application/vnd.oci.image.manifest.v1+json", manifest, issuer)
@@ -567,6 +605,12 @@ func TestOCIPublishViaAdmissionEndToEnd(t *testing.T) {
 // TestNuGetPushViaAdmissionEndToEnd nupkg 推包经私有候选准入：封存→裁定→提升→published。
 func TestNuGetPushViaAdmissionEndToEnd(t *testing.T) {
 	cfg, app := newSourceTestApplication(t, "nuget")
+	// 协议用例使用真实解析器与内存管道，执行环境和权限由独立部署演练验证。
+	app.admission.SetScanRunner(func(_ context.Context, r io.Reader, size int64) ([]byte, error) {
+		var buf bytes.Buffer
+		err := contentscan.Worker(r, &buf, size)
+		return buf.Bytes(), err
+	})
 	if _, _, err := app.authSvc.Bootstrap("nu-adm", auditTestPassword); err != nil {
 		t.Fatal(err)
 	}

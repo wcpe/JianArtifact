@@ -627,7 +627,7 @@ func cargoMigrationOrder(item sourceItem) int {
 }
 
 // importItem 写回一个迁移制品。获准格式的 hosted 目标先经私有候选准入
-// 接收：封存→完整性裁定→提升净字节进格式导入器，提交后回写 published。
+// 接收：封存→完整性裁定→提升净字节进格式导入器，发布回执与资产同事务写入。
 func (r *Runner) importItem(ctx context.Context, item sourceItem, task *repository.MigrationTask) error {
 	var candRow repository.AdmissionCandidateRow
 	var candP *auth.Principal
@@ -638,7 +638,12 @@ func (r *Runner) importItem(ctx context.Context, item sourceItem, task *reposito
 		}
 		return r.admissionWrap(ctx, item, task, rc, &candRow, &candP)
 	}
-	var assetID int64
+	commit := func() domain.AdmissionCommit {
+		if candRow.OperationID == "" {
+			return nil
+		}
+		return r.admission.BindCommit(ctx, candP, candRow)
+	}
 	var err error
 	switch item.Format {
 	case "pypi", "nuget", "cargo", "docker":
@@ -650,7 +655,8 @@ func (r *Runner) importItem(ctx context.Context, item sourceItem, task *reposito
 			return e
 		}
 		defer func() { _ = rc.Close() }()
-		assetID, err = r.importer.ImportMigrationAsset(domain.MigrationAsset{
+		_, err = r.importer.ImportMigrationAsset(domain.MigrationAsset{
+			Commit:         commit(),
 			Repository:     item.Repo,
 			Format:         item.Format,
 			SourcePath:     item.Path,
@@ -666,21 +672,18 @@ func (r *Runner) importItem(ctx context.Context, item sourceItem, task *reposito
 		}
 		defer func() { _ = rc.Close() }()
 		// 在线迁移保留源资产时间戳：把从 Nexus 解析的源端时间回填到 created_at/updated_at。
-		staged, e2 := r.assets.PutWithTimestamps(item.Repo, item.Path, rc, "application/octet-stream", item.SourceModified)
-		if e2 != nil {
-			return e2
+		if hook := commit(); hook != nil {
+			writer, ok := r.assets.(interface {
+				PutAdmitted(string, string, io.Reader, time.Time, domain.AdmissionCommit) error
+			})
+			if !ok {
+				return domain.ErrAdmissionUnavailable
+			}
+			return writer.PutAdmitted(item.Repo, item.Path, rc, item.SourceModified, hook)
 		}
-		assetID = staged.ID
+		_, err = r.assets.PutWithTimestamps(item.Repo, item.Path, rc, "application/octet-stream", item.SourceModified)
 	}
-	if err != nil {
-		return err
-	}
-	if candRow.OperationID != "" {
-		if _, merr := r.admission.MarkPublished(ctx, candP, candRow, assetID); merr != nil {
-			return fmt.Errorf("准入候选发布状态回写失败：%w", merr)
-		}
-	}
-	return nil
+	return err
 }
 
 // admissionAssetLookup 准入所需的仓库查询能力（由 AssetServiceAdapter 满足）。
@@ -689,23 +692,26 @@ type admissionAssetLookup interface {
 }
 
 // admissionWrap 把获准格式的 hosted 写回字节先送入私有候选：返回提升后的净字节。
-// 未装配、目标非 hosted/未获准格式或任务无发起人时原样返回。
+// 装配准入后，缺少主体、格式不一致或目标无效一律拒绝。
 func (r *Runner) admissionWrap(ctx context.Context, item sourceItem, task *repository.MigrationTask, rc io.ReadCloser, rowOut *repository.AdmissionCandidateRow, pOut **auth.Principal) (io.ReadCloser, error) {
-	if r.admission == nil || r.principalFn == nil || task == nil {
+	if r.admission == nil {
 		return rc, nil
+	}
+	defer rc.Close()
+	if task == nil || r.principalFn == nil {
+		return nil, domain.ErrAdmissionUnavailable
 	}
 	lk, ok := r.assets.(admissionAssetLookup)
 	if !ok {
-		return rc, nil
+		return nil, domain.ErrAdmissionUnavailable
 	}
 	repo, err := lk.RepoByName(item.Repo)
-	if err != nil || repo.Type != "hosted" || !domain.AdmissionFormatAllowed(repo.Format) {
-		return rc, nil
+	if err != nil || repo == nil || repo.Type != "hosted" || !domain.AdmissionFormatAllowed(repo.Format) || (item.Format != "" && item.Format != repo.Format) {
+		return nil, domain.ErrAdmissionForbidden
 	}
 	// 安全治理 §3.6：每次提升复核原发起人身份与权限；无法证明可放行时拒绝。
 	p, err := r.principalFn(task)
 	if err != nil {
-		_ = rc.Close()
 		return nil, err
 	}
 	src := auditctx.Source{
@@ -716,12 +722,10 @@ func (r *Runner) admissionWrap(ctx context.Context, item sourceItem, task *repos
 	}
 	row, err := r.admission.IntakeInternalCandidate(ctx, p, src, repo.ID, strings.Trim(item.Path, "/"), "application/octet-stream", rc)
 	if err != nil {
-		_ = rc.Close()
 		return nil, err
 	}
 	prc, _, err := r.admission.PromoteBytes(ctx, row)
 	if err != nil {
-		_ = rc.Close()
 		return nil, err
 	}
 	*rowOut, *pOut = row, p
@@ -1372,4 +1376,10 @@ func (a TaskStoreAdapter) SaveCheckpoint(id int64, checkpointJSON string) error 
 
 func (a TaskStoreAdapter) SaveReportMeta(id int64, reportJSON string) error {
 	return a.Repo.SaveReportMeta(id, reportJSON)
+}
+
+// PutAdmitted 迁移写入沿用源时间与迁移配额策略，提交时必须写入候选回执。
+func (a AssetServiceAdapter) PutAdmitted(repo, path string, r io.Reader, modified time.Time, hook domain.AdmissionCommit) error {
+	_, err := a.Assets.PutAdmittedWithTimestamps(repo, path, r, modified, hook)
+	return err
 }

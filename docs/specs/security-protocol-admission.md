@@ -1,6 +1,6 @@
 # 功能规格：协议与迁移发布准入
 
-> 状态：开发完成，待用户验收；Raw PUT、Maven PUT、Maven 网页批次、npm、Cargo、OCI、NuGet、PyPI 与迁移写回全部写入口已接入准入管线，未获准不公开字节、不伪报成功；各原生协议客户端真实兼容验收未执行　·　关联 PRD：FR-170　·　分支：`feat/security-two-factor`
+> 状态：开发完成，待用户验收。协议与迁移写入增加同事务准入回执。原生客户端冒烟、共同准入层故障矩阵和部署测试分别计证。　·　关联 PRD：FR-170　·　分支：`feat/security-two-factor`
 
 ## 1. 背景与目标
 

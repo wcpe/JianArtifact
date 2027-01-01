@@ -1,0 +1,136 @@
+version: "3"
+
+includes:
+  server:
+    taskfile: ./apps/server/Taskfile.yml
+    dir: ./apps/server
+
+tasks:
+  install:
+    desc: 按锁文件安装前端依赖
+    run: once
+    cmds:
+      - pnpm install --frozen-lockfile
+
+  gate:standards:
+    desc: 检查源码需求编号
+    cmds:
+      - cmd: bash scripts/check-fr-numbers.sh
+        platforms: [linux, darwin]
+      - cmd: '"$(git --exec-path)/../../../bin/bash.exe" scripts/check-fr-numbers.sh'
+        platforms: [windows]
+
+  gate:frontend:
+    desc: Turborepo 执行前端质量检查，构建隔离测试在单元测试之后串行运行
+    cmds:
+      - task: install
+      - pnpm format:check
+      - pnpm exec turbo run lint typecheck
+      - pnpm exec turbo run test
+      - pnpm exec turbo run test:isolation --filter=@jianartifact/web
+      - node scripts/watch-slow-tests.mjs
+
+  gate:build-dist:
+    desc: 构建 workspace 并生成可供 Go 内嵌的前端产物
+    cmds:
+      - task: install
+      - pnpm exec turbo run build
+      - task: server:sync-web
+
+  gate:go-static:
+    desc: 验证内嵌产物、格式、静态检查、构建、依赖和真实二进制
+    cmds:
+      - task: server:check-embed
+      - task: server:lint
+      - task: server:build
+      - task: server:vuln
+      - task: server:smoke
+
+  gate:go-test:
+    desc: 运行指定 Go 竞态测试分片并写出覆盖率
+    requires:
+      vars:
+        - name: SHARD
+          enum: ["1", "2", "3", "4"]
+    cmds:
+      - task: server:check-embed
+      - task: server:shard
+        vars:
+          SHARD: "{{.SHARD}}"
+
+  check:
+    desc: 完整质量门，也兼容原有 JIAN_GATE_SCOPE 分阶段调用
+    vars:
+      SCOPE: '{{.JIAN_GATE_SCOPE | default "all"}}'
+    preconditions:
+      - sh: >-
+          test '{{regexMatch "^(all|frontend|build-dist|go-static|go-test-[1-4])$" .SCOPE}}' = true
+        msg: "未知的 JIAN_GATE_SCOPE"
+    cmds:
+      - task: 'gate:{{if hasPrefix "go-test-" .SCOPE}}go-test{{else}}{{.SCOPE}}{{end}}'
+        vars:
+          SHARD: '{{trimPrefix "go-test-" .SCOPE}}'
+
+  gate:all:
+    internal: true
+    cmds:
+      - task: gate:standards
+      - task: gate:frontend
+      - task: gate:build-dist
+      - task: gate:go-static
+      - for: ["1", "2", "3", "4"]
+        task: gate:go-test
+        vars:
+          SHARD: "{{.ITEM}}"
+
+  build:
+    desc: 构建前端并静态编译服务
+    cmds:
+      - task: gate:build-dist
+      - task: server:build
+
+  smoke:
+    desc: 构建并在临时空库上运行真实服务冒烟
+    cmds:
+      - task: build
+      - task: server:smoke
+
+  smoke:existing:
+    desc: 在 SMOKE_BASE 指向的专用空库上运行写入冒烟
+    cmds:
+      - task: server:smoke:existing
+
+  spotcheck:
+    desc: 抽查 BASE 指定的运行实例，未提供管理员凭据时只执行公开检查
+    cmds:
+      - task: server:spotcheck
+
+  test:
+    desc: 前端测试、后端竞态测试和二进制冒烟
+    cmds:
+      - task: install
+      - pnpm exec turbo run test
+      - task: build
+      - task: server:test
+      - task: server:smoke
+
+  security-test:
+    desc: 准备内嵌资源并运行安全回归
+    cmds:
+      - task: prepare-embed
+      - task: server:test:security
+
+  lint:
+    desc: 前后端静态检查
+    cmds:
+      - task: install
+      - pnpm exec turbo run lint
+      - task: prepare-embed
+      - task: server:lint
+
+  prepare-embed:
+    internal: true
+    status:
+      - test -s apps/server/web/dist/index.html
+    cmds:
+      - task: gate:build-dist

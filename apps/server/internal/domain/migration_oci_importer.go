@@ -10,14 +10,14 @@ import (
 func (s *OCIService) ImportMigrationAsset(asset MigrationAsset) (int64, error) {
 	path := strings.Trim(asset.SourcePath, "/")
 	if digest, ok := strings.CutPrefix(path, "oci/blobs/sha256/"); ok {
-		staged, err := s.putBlob(asset.Repository, "sha256:"+digest, asset.Body, asset.SourceModified, true)
+		staged, err := s.putBlob(asset.Repository, "sha256:"+digest, asset.Body, asset.SourceModified, true, asset.Commit)
 		if err != nil {
 			return 0, err
 		}
 		return staged.ID, nil
 	}
 	if _, digest, ok := migrationNexusOCIBlob(path); ok {
-		staged, err := s.putBlob(asset.Repository, "sha256:"+digest, asset.Body, asset.SourceModified, true)
+		staged, err := s.putBlob(asset.Repository, "sha256:"+digest, asset.Body, asset.SourceModified, true, asset.Commit)
 		if err != nil {
 			return 0, err
 		}
@@ -28,7 +28,7 @@ func (s *OCIService) ImportMigrationAsset(asset MigrationAsset) (int64, error) {
 		if err != nil || len(body) > maxOCIManifestBytes {
 			return 0, ErrValidation
 		}
-		res, err := s.putManifest(asset.Repository, image, "sha256:"+digest, body, "application/vnd.oci.image.manifest.v1+json", asset.SourceModified, true)
+		res, err := s.putManifest(asset.Repository, image, "sha256:"+digest, body, "application/vnd.oci.image.manifest.v1+json", asset.SourceModified, true, false, asset.Commit)
 		if err != nil {
 			return 0, err
 		}
@@ -52,7 +52,7 @@ func (s *OCIService) ImportMigrationAsset(asset MigrationAsset) (int64, error) {
 		if err != nil || len(body) > maxOCIManifestBytes {
 			return 0, ErrValidation
 		}
-		res, err := s.putManifest(asset.Repository, image, tag, body, "application/vnd.oci.image.manifest.v1+json", asset.SourceModified, true)
+		res, err := s.putManifest(asset.Repository, image, tag, body, "application/vnd.oci.image.manifest.v1+json", asset.SourceModified, true, true, asset.Commit)
 		if err != nil {
 			return 0, err
 		}
@@ -68,7 +68,7 @@ func (s *OCIService) ImportMigrationAsset(asset MigrationAsset) (int64, error) {
 			if err != nil || len(body) > maxOCIManifestBytes {
 				return 0, ErrValidation
 			}
-			res, err := s.putManifest(asset.Repository, image, reference, body, "application/vnd.oci.image.manifest.v1+json", asset.SourceModified, true)
+			res, err := s.putManifest(asset.Repository, image, reference, body, "application/vnd.oci.image.manifest.v1+json", asset.SourceModified, true, false, asset.Commit)
 			if err != nil {
 				return 0, err
 			}

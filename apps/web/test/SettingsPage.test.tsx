@@ -121,8 +121,10 @@ describe("设置页", () => {
 
     // 打开回源校验后头名与值必填——这是后端的既有约束，前端现在提前拦住。
     // 因此这里先补齐，才能走到「保存成功」。
-    await user.type(screen.getByLabelText("请求头名"), "X-Jian-Origin-Token");
-    await user.type(screen.getByLabelText("Token 值"), "token-value-for-test");
+    await user.click(screen.getByLabelText("请求头名"));
+    await user.paste("X-Jian-Origin-Token");
+    await user.click(screen.getByLabelText("Token 值"));
+    await user.paste("token-value-for-test");
 
     // 逐项保存：开关、头名、值各自提交一次，全部完成后才回到「已保存」。
     await user.click(screen.getByRole("button", { name: "保存「回源 Token 校验」" }));

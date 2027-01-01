@@ -39,7 +39,7 @@ yarn-error.log*
 pnpm-debug.log*
 
 # ===== 前端内嵌产物（apps/server/web/dist）=====
-# 全部不入库：由构建期注入（scripts/check.sh、顶层 Makefile build、deploy/Dockerfile
+# 全部不入库：由构建期注入（task check、顶层 Makefile build、deploy/Dockerfile
 # 在编译前把 apps/web/dist 同步/复制到此处），不保留任何占位文件。
 # 全局 dist/ 规则已覆盖此目录，这里显式重申以便查阅。
 /apps/server/web/dist/

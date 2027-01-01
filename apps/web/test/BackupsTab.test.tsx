@@ -16,7 +16,7 @@
 //
 // 行为未变但载体变了的部分（生成向导 / 冻结 / 演练 / 配置弹窗 / 关键事实）原样保留断言，
 // 只把定位方式换到新结构上；注释里写明每条守的是什么、为什么，避免后续维护者以为是冗余。
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -1313,7 +1313,7 @@ describe("备份与搬迁", () => {
         page: 1,
         page_size: 20,
       });
-      vi.spyOn(endpoints, "listBackupVerifications").mockResolvedValue(stale);
+      const polls = vi.spyOn(endpoints, "listBackupVerifications").mockResolvedValue(stale);
       vi.spyOn(endpoints, "drillBackup").mockResolvedValue({
         packageId: "bk-20260910-030000-d4e5f6",
         level: "deep",
@@ -1327,12 +1327,25 @@ describe("备份与搬迁", () => {
       });
 
       // 推过超时上限：转圈必须停下，并给出可照做的说明。
-      await vi.advanceTimersByTimeAsync(DRILL_POLL_TIMEOUT_MS + 2_000);
+      // 先观察一次真实轮询，再批量推进十分钟虚拟时间，避免为每个中间状态渲染整张表。
+      const initial = polls.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(polls.mock.calls.length).toBeGreaterThan(initial);
+      await act(async () => {
+        vi.advanceTimersByTime(DRILL_POLL_TIMEOUT_MS);
+      });
 
       await waitFor(() => {
         expect(within(dialog).queryByText(/演练进行中/)).toBeNull();
       });
       expect(within(dialog).getByText(/未在预期时间内收到报告/)).toBeTruthy();
+      const stopped = polls.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_500);
+      });
+      expect(polls).toHaveBeenCalledTimes(stopped);
     } finally {
       vi.useRealTimers();
     }

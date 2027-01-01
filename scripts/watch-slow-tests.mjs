@@ -39,7 +39,7 @@ const WATCHED = [
   // 这处的等待上限同样被放宽过（60s → 120s），不能只观测前者。
   // 但它的耗时主体是 spawn 一次真实 vite build（实测 19–69s，本就不是"等待上限"问题），
   // 故单独给预算：用全局 10s 口径会让它每次都误告警，淹没真正的性能信号。
-  // 该用例已从主套件移出（见 vitest.config.ts 的 exclude），由 check.sh 用
+  // 该用例已从主套件移出（见 vitest.config.ts 的 exclude），由 task check 用
   // vitest.build.config.ts 单独串行跑并输出 JSON 报告——这里**直接读那份报告**，
   // 不再重复执行：既省下一次 30–60s 的真实构建，也避免与构建步抢 CPU 而偶发失败。
   {
@@ -127,7 +127,7 @@ let skipped = 0;
 
 for (const target of WATCHED) {
   // 报告来源二选一：
-  //   ① reportFile —— 复用 check.sh 构建验证步已产出的 JSON 报告（不重复执行）；
+  //   ① reportFile —— 复用 task check 构建验证步已产出的 JSON 报告（不重复执行）；
   //   ② 未提供时自己跑一次（适用于独立的 AppRoutes 这类轻量目标）。
   let report;
   if (target.reportFile) {
@@ -135,7 +135,7 @@ for (const target of WATCHED) {
     if (!existsSync(path)) {
       warnings += 1;
       console.warn(
-        `::warning::慢用例观测：未找到 ${target.reportFile}（应由 check.sh 的构建验证步产出；` +
+        `::warning::慢用例观测：未找到 ${target.reportFile}（应由 task check 的构建验证步产出；` +
           "单独运行本脚本时请先执行该步）。",
       );
       continue;
