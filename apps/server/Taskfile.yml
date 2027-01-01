@@ -20,7 +20,13 @@ tasks:
   lint:
     desc: 静态检查（gofmt/goimports + go vet + golangci-lint，警告即失败）
     cmds:
-      - gofmt -l .
+      - |
+        files=$(gofmt -l .)
+        if [ -n "$files" ]; then
+          echo "以下 Go 文件未格式化"
+          echo "$files"
+          exit 1
+        fi
       - go vet {{.PKG}}
       - golangci-lint run
 
@@ -32,7 +38,15 @@ tasks:
   test:
     desc: 单测 + 集成 + 协议兼容 + 迁移测试（race 检测）
     cmds:
-      - go test -race -count=1 {{.PKG}}
+      - go test -race -count=1 -timeout=35m -parallel 4 {{.PKG}}
+
+  test:security:
+    desc: Go 安全回归（真实临时库、httptest、模拟外发）
+    cmds:
+      - >-
+        go test -count=1 -timeout=20m -parallel 4
+        -run 'Test.*(Security|Recovery|Rebuild|SealedRestore|Admission|Archive|Sandbox|TrustedProxy|Notification|Mfa|SMTP|QQ|Scan|Incident|Migration)'
+        {{.CLI_ARGS}} ./...
 
   bench:
     desc: 核心路径基准（-benchmem，输出 ns/op 与 allocs/op；runbook 见 docs/CONTRIBUTING.md「性能基准（bench）」）
@@ -52,6 +66,7 @@ tasks:
     env:
       CGO_ENABLED: "0"
     cmds:
+      - mkdir -p bin
       - go build -trimpath -o bin/{{.BIN}}{{if eq OS "windows"}}.exe{{end}} {{.CMD}}
 
   release:
@@ -67,5 +82,60 @@ tasks:
   clean:
     desc: 清理产物
     cmds:
-      - cmd: rm -rf bin
-        ignore_error: true
+      - node -e "require('node:fs').rmSync('bin',{recursive:true,force:true})"
+
+  sync-web:
+    desc: 将已构建的前端资源同步到内嵌目录
+    cmds:
+      - go run ./cmd/release-assets -root ../.. -sync-web
+
+  check-embed:
+    desc: 验证分片拿到的内嵌资源，兼容解包时的额外 dist 层
+    cmds:
+      - go run ./cmd/release-assets -root ../.. -check-embed
+
+  shard:
+    desc: 按 go list 动态分配全部包，三个大包单独成片
+    requires:
+      vars:
+        - name: SHARD
+          enum: ["1", "2", "3", "4"]
+    vars:
+      PACKAGES:
+        sh: go list ./...
+      SELECTED: >-
+        {{- $large := list "internal/api" "internal/repository" "internal/domain" -}}
+        {{- range $pkg := splitList "\n" .PACKAGES -}}
+          {{- $name := trimPrefix "github.com/wcpe/jianartifact/apps/server/" (trim $pkg) -}}
+          {{- if eq $.SHARD "4" -}}
+            {{- if not (has $name $large) }} ./{{ $name }}{{ end -}}
+          {{- else if eq $name (index $large (sub (atoi $.SHARD) 1 | int)) }} ./{{ $name }}{{ end -}}
+        {{- end -}}
+    env:
+      CGO_ENABLED: "1"
+    cmds:
+      - test -n '{{trim .SELECTED}}'
+      - mkdir -p ../../.tmp
+      - >-
+        go test -race -count=1 -parallel 4 -timeout=35m
+        -coverprofile=../../.tmp/go-coverage-{{.SHARD}}.out {{.SELECTED}}
+      - |
+        report=$(go tool cover -func=../../.tmp/go-coverage-{{.SHARD}}.out)
+        echo "${report##*total:}"
+
+  smoke:
+    desc: 用已经构建的二进制启动临时实例，执行写入冒烟与部署断言
+    cmds:
+      - >-
+        go test -v -count=1 -timeout=8m ./acceptance -run '^TestSmoke$'
+        -args -binary "../bin/{{.BIN}}{{if eq OS "windows"}}.exe{{end}}" {{.CLI_ARGS}}
+
+  smoke:existing:
+    desc: 写入已有空实例，仅限专用验收环境
+    cmds:
+      - go test -v -count=1 -timeout=8m ./acceptance -run '^TestSmoke$' -args -external {{.CLI_ARGS}}
+
+  spotcheck:
+    desc: 部署后 HTTP 契约回归
+    cmds:
+      - go test -v -count=1 -timeout=25m ./acceptance -run '^TestDeployment$' -args -deployment
