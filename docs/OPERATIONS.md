@@ -862,9 +862,15 @@ jianartifact backup drill <包标识> --level deep   # 深校验：逐 blob 比�
 
 ### 7.1 质量门与发布
 
-本地质量入口是 Windows 原生 `make check` / `scripts/check.ps1`；应覆盖前端格式、类型、lint、测试、构建、Go vet/lint/race/vuln、契约和静态构建。已发布版本以 `CHANGELOG.md` 与远程 tag 为准（本文写作时最新为 `0.10.1`）；下一个版本在版本提交、tag、远程 CI 和 Release 完成前都不得标正式交付。
+本地质量入口是 Windows 原生 `make check` / `scripts/check.ps1`；应覆盖前端格式、类型、lint、测试、构建、Go vet/lint/race/vuln、契约和静态构建。已发布版本以 `CHANGELOG.md`、远程 tag 和正式 Release 为准。
 
-开发预览和正式发布使用不同版本标识；发布资产必须有对应校验和。交叉编译成功不能代替原生运行或真实服务验收。
+三个入口共用 [publish.yml](../.github/workflows/publish.yml)。在 GitHub Actions 选择工作流后，Release 和 Snapshot 都必须手动填写 `version`，没有默认值。发布前固定一个源码提交，所有质量检查、镜像与二进制使用相同的 SHA。
+
+- **Release** 在发布提交完成验收并推送附注标签 `vX.Y.Z` 后，从 `main` 手动运行 `release.yml`，输入不带 `v` 的 `X.Y.Z`。仅推送标签不会发布。工作流会检查标签存在、标签中的 `VERSION` 与输入一致、正式 Release 尚不存在。
+- **Snapshot** 保留 `dev.yml` 调用路径。`ref` 默认 `main`，也可指定分支、标签或提交。`pr_number` 仅决定快照名称，测试未合并 PR 时须把 `ref` 设为对应分支或 SHA。已绑定其他提交的快照版本不能复用。
+- **Latest** 仅在 `main` 推送时运行，版本为 `<VERSION>-latest.<短 SHA>`。只滚动更新 `latest` 预览标签及镜像。发布后清理该预览的旧二进制，保留本次资产、校验清单和其他独立快照。
+
+使用 GHCR 的生产环境须固定正式版本或摘要。`:latest` 将跟随主线。[部署说明](../deploy/README.md#ci-镜像与发布物)列出了各入口的镜像标签。发布资产必须有对应校验和。交叉编译成功不能代替原生运行或真实服务验收。
 
 ### 7.2 常见问题
 
