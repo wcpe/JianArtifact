@@ -15,20 +15,20 @@ import { clearAsyncCache } from "../src/hooks/useAsync";
 import i18n from "../src/i18n";
 import { notifications } from "@mantine/notifications";
 import { cleanup } from "@testing-library/react";
-import { afterAll, afterEach, beforeAll } from "vitest";
+import { afterAll, afterEach, beforeAll, vi } from "vitest";
 
 // jsdom 的 navigator.language 恒为 en-US，而界面语言策略会让**公开路由**跟随浏览器语言——
 // 不固定的话，公开页在测试里全部落英文。既有用例的中文断言基于「中文环境」，
 // 这里把浏览器语言桩成 zh-CN 作为测试基线；需要验证语言解析的用例自行覆盖 navigator。
-function stubBrowserLanguage(): void {
+// 根路径也是公开页，必须在导入 i18n 前设置语言，否则每个测试文件首例会以英文启动。
+vi.hoisted(() => {
   for (const [key, value] of [
     ["language", "zh-CN"],
     ["languages", ["zh-CN"]],
   ] as const) {
     Object.defineProperty(window.navigator, key, { configurable: true, get: () => value });
   }
-}
-stubBrowserLanguage();
+});
 
 // 懒加载路由 + 图表重页面在全量并行负载下可能超过 findBy* 默认 1s 等待，
 // 统一放宽到 5s，与用例内显式 timeout: 5_000 的口径一致（真失败仍会稳定超时）。

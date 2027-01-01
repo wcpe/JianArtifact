@@ -10,6 +10,12 @@
 - 错误响应使用稳定错误码和可读消息；不得回显口令、令牌、Authorization、内部地址、原始上游错误或文件系统路径。
 - 读取请求不因为访问本身产生业务审计；鉴权、授权失败与写入冻结拒绝按安全审计规则记录。
 
+### 浏览器路由与公开读取（FR-184）
+
+浏览器访问 `/` 进入公开索引；`/search?q=…` 保留检索条件，`/repositories/:name?highlight=…` 与 `/p/:name` 支持文件定位。管理页面统一使用 `/admin` 前缀（例如 `/admin/repositories`），初始化入口为 `/admin/setup`，旧管理深链继续兼容。此前缀只适用于网页路由。
+
+门户不携带管理会话，复用 `/api/v1/public/repositories`、`/api/v1/search?group_by=package` 及 `/api/v1/repositories/:name/tree`。关闭匿名访问时提供管理登录入口。根路径的 JSON 与文本表示、`/llms.txt`、管理 API 和各协议路径不变。
+
 ## 2. 当前管理 API 分组
 
 ### 认证与状态

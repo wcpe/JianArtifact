@@ -94,6 +94,8 @@ func TestStaticAndSPAFallback(t *testing.T) {
 		{name: "根路径返回index", path: "/", accept: "text/html", wantCode: http.StatusOK, wantBody: "<!doctype html><title>jian</title>", wantCache: "no-cache"},
 		{name: "静态资源命中", path: "/assets/app.js", wantCode: http.StatusOK, wantBody: "console.log(1)", wantCache: "public, max-age=31536000, immutable"},
 		{name: "未知前端路由回退index", path: "/repositories/maven", wantCode: http.StatusOK, wantBody: "<!doctype html><title>jian</title>", wantCache: "no-cache"},
+		{name: "管理页面深链", path: "/admin/repositories/maven", wantCode: http.StatusOK, wantBody: "<!doctype html><title>jian</title>", wantCache: "no-cache"},
+		{name: "管理入口", path: "/admin", wantCode: http.StatusOK, wantBody: "<!doctype html><title>jian</title>", wantCache: "no-cache"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

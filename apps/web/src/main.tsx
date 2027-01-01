@@ -9,6 +9,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
+import { resolveEntry } from "./app/entry";
 import "./i18n";
 import { enableMocking } from "./mocks/enableMocking";
 
@@ -17,10 +18,11 @@ if (!container) {
   throw new Error("未找到 #root 挂载点");
 }
 
+const admin = resolveEntry();
 void enableMocking().then(() => {
   createRoot(container).render(
     <StrictMode>
-      <App />
+      <App admin={admin} />
     </StrictMode>,
   );
 });

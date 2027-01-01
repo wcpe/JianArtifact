@@ -1218,8 +1218,8 @@ export function cleanupEmptyArtifacts(repoName: string): Promise<{ deleted: numb
  * 公开仓库列表（无需认证，仅返回 visibility=public 的仓库）。
  * 响应携带 `pinnedNames`（全局置顶且匿名可读的仓库名），使公开页也能展示置顶。
  */
-export function listPublicRepositories(): Promise<PublicRepositoryList> {
-  return request<PublicRepositoryList>("/public/repositories");
+export function listPublicRepositories(signal?: AbortSignal): Promise<PublicRepositoryList> {
+  return request<PublicRepositoryList>("/public/repositories", { anonymous: true, signal });
 }
 
 // —— 置顶仓库（用户级 + 全局兜底，见迁移 0043）——
@@ -1707,9 +1707,14 @@ export interface TreeEntry {
 }
 
 /** 目录懒加载：获取仓库指定前缀下的目录和文件。 */
-export function getRepositoryTree(name: string, prefix?: string): Promise<TreeEntry> {
+export function getRepositoryTree(
+  name: string,
+  prefix?: string,
+  options?: { anonymous?: boolean; signal?: AbortSignal },
+): Promise<TreeEntry> {
   return request<TreeEntry>(`/repositories/${encodeURIComponent(name)}/tree`, {
     query: { prefix },
+    ...options,
   });
 }
 
@@ -1802,6 +1807,7 @@ export type SearchOrder = "asc" | "desc" | "relevance";
 /** 全局跨仓库制品搜索。 */
 export function searchAssets(params: {
   q: string;
+  anonymous?: boolean;
   repository?: string;
   sort?: string;
   order?: SearchOrder;
@@ -1822,6 +1828,7 @@ export function searchAssets(params: {
       page_size: params.page_size,
     },
     signal: params.signal,
+    anonymous: params.anonymous,
   });
 }
 

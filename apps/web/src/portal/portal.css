@@ -1,0 +1,801 @@
+/* 门户作为独立入口加载。颜色和几何规则限于门户，避免覆盖嵌入的管理组件。 */
+.portal {
+  --ink: #172238;
+  --mut: #606f84;
+  --rule: #e3e9f1;
+  --max: 1216px;
+  color: var(--ink);
+  background: white;
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+.portal main {
+  flex: 1;
+}
+.portal svg,
+.quick svg {
+  flex-shrink: 0;
+}
+.portal a,
+.portal button {
+  touch-action: manipulation;
+}
+.wrap {
+  width: min(var(--max), calc(100% - 88px));
+  margin-inline: auto;
+}
+.flex1 {
+  flex: 1;
+  min-width: 0;
+}
+.min0 {
+  min-width: 0;
+}
+.wraptext {
+  overflow-wrap: anywhere;
+}
+.portal footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: space-between;
+  color: var(--mut);
+  padding: 16px 0;
+  border-top: 1px solid var(--rule);
+  flex-wrap: wrap;
+  margin-top: 28px;
+}
+.globalBar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  background: white;
+  border-bottom: 1px solid var(--rule);
+}
+.globalHead {
+  min-height: 68px;
+  display: flex;
+  align-items: center;
+  gap: 40px;
+}
+.brand,
+.navBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.globalHead .brand {
+  font-size: 21px;
+  font-weight: 720;
+  letter-spacing: -0.8px;
+  color: var(--ink);
+}
+.navtabs {
+  align-self: stretch;
+}
+.navBtn {
+  height: 100%;
+  position: relative;
+  font-size: 14px;
+  font-weight: 550;
+  color: #526175;
+  text-decoration: none;
+}
+.navBtn.selected,
+.navBtn:hover {
+  color: #1766cb;
+}
+.navBtn.selected:after {
+  position: absolute;
+  content: "";
+  height: 3px;
+  border-radius: 2px;
+  inset: auto 0 -1px;
+  background: #2374df;
+}
+.topTools {
+  margin-left: auto;
+}
+.cmdKey {
+  color: #46546a;
+  box-shadow: 0 1px 2px #17335206;
+  border-color: #dce3ed;
+  padding-inline: 11px 7px;
+}
+.cmdKey .mantine-Kbd-root {
+  font-size: 11px;
+  margin-left: 9px;
+  background: #f4f6f9;
+  border: 1px solid #e0e6ee;
+  padding: 2px 5px;
+  color: #5f6b7f;
+}
+
+/* 索引与详情 */
+.finder {
+  min-width: 0;
+  flex: 1;
+}
+.finder input {
+  font-size: 15px;
+  border: 1px solid #cdd6e2;
+  border-radius: 10px;
+  box-shadow: 0 2px 5px #193b6208;
+}
+.finder input:focus {
+  border-color: #2681e6;
+  box-shadow: 0 0 0 3px #1680f014;
+}
+.finder input::placeholder {
+  color: #778399;
+}
+.queryrow {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 20px;
+  align-items: center;
+  min-width: 0;
+}
+.queryrow .finder input,
+.queryrow > .mantine-Button-root {
+  height: 46px;
+}
+.queryrow > .mantine-Button-root {
+  font-size: 14px;
+  padding-inline: 15px;
+  border-color: #d5dfea;
+}
+.verselect .mantine-Select-input {
+  font: 500 12.5px/1.4 var(--mantine-font-family-monospace);
+}
+.indexGrid {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 46px;
+  align-items: start;
+  padding-top: 27px;
+}
+.indexGrid aside {
+  padding-top: 6px;
+  position: sticky;
+  top: 90px;
+  overflow: auto;
+  max-height: calc(100dvh - 110px);
+  scrollbar-width: thin;
+}
+.sideTitle {
+  font-weight: 600;
+  color: #627187;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+.indexGrid .mantine-NavLink-root {
+  border-radius: 8px;
+  min-height: 40px;
+  margin-top: 3px;
+}
+.repoChecks {
+  max-height: 40dvh;
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 3px;
+}
+.repoChecks .mantine-Checkbox-label {
+  overflow-wrap: anywhere;
+}
+.resultHead {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--rule);
+}
+.resultHead h3 {
+  font-size: 19px;
+}
+.result {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 19px 0;
+  border-bottom: 1px solid var(--rule);
+}
+.result .mantine-ThemeIcon-root {
+  flex: none;
+  border-radius: 11px;
+}
+.rowtools {
+  align-self: center;
+}
+.result .packageName {
+  color: #1b56af;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.3px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.result .meta {
+  font-size: 12px;
+  color: var(--mut);
+}
+.meta a {
+  overflow-wrap: anywhere;
+}
+.meta a:hover {
+  color: #1b56af;
+}
+.mantine-ActionIcon-root[data-add] {
+  border: 1px solid #dfe5ed;
+  color: #516581;
+}
+.mantine-ActionIcon-root[data-add][aria-pressed="true"] {
+  color: #1465c8;
+  border-color: #bed8fc;
+}
+.indexDetail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(310px, 0.55fr);
+  gap: 20px;
+  margin-top: 26px;
+  align-items: start;
+}
+.indexDetail > div {
+  min-width: 0;
+}
+.codebox {
+  overflow: hidden;
+}
+.codebox .cbar {
+  padding: 6px 14px;
+  border-bottom: 1px solid #e3e9f1;
+  background: #f3f5f8;
+  color: #596476;
+}
+.codebox .mantine-Code-root,
+.codewrap {
+  background: #fafbfe;
+  color: #273754;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.78;
+  font-size: 13px;
+  border-radius: 0;
+  padding: 16px;
+}
+.addr {
+  padding: 6px 9px;
+  background: var(--mantine-color-default-hover);
+  border-radius: 9px;
+}
+.addr code {
+  font-size: 12px;
+  background: none;
+}
+.toolswitch {
+  align-self: flex-start;
+}
+.frow {
+  padding: 12px 0;
+}
+.frow + .frow {
+  border-top: 1px solid var(--rule);
+}
+.kitSide .mantine-Accordion-label {
+  font-size: 13px;
+  padding-block: 10px;
+}
+.kitSide .mantine-Accordion-content {
+  padding-inline: 10px;
+}
+.kitSide .codewrap {
+  padding: 10px;
+}
+
+/* 仓库浏览 */
+.tree .directory {
+  --max: 1350px;
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr);
+  min-height: calc(100dvh - 128px);
+  border-inline: 1px solid var(--rule);
+}
+.tree .directory > aside {
+  background: #f7f9f8;
+  border-right: 1px solid var(--rule);
+  padding: 19px 14px;
+}
+.tree .directory > aside > .finder {
+  margin-bottom: 14px;
+}
+.tree .finder input {
+  font-size: 14px;
+  border-radius: 6px;
+}
+.tree .folderMain {
+  padding: 25px 32px;
+}
+.mantine-Tree-label {
+  min-height: 33px;
+  cursor: pointer;
+  padding-block: 5px;
+  border-radius: 5px;
+}
+.mantine-Tree-label[data-selected] {
+  color: #1358ab;
+  background: #e0efff;
+}
+.mantine-Tree-label:hover {
+  background: #edf3f0;
+}
+.tree .mantine-Table-th {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--mut);
+}
+.tree .mantine-Table-tr[data-highlight="true"] {
+  background: #e3f0ff;
+  scroll-margin: 90px;
+}
+.tree .filepaper {
+  overflow: hidden;
+  border-color: var(--rule);
+}
+.paths {
+  flex-wrap: wrap;
+  row-gap: 7px;
+}
+.tree .paths button,
+.tree .paths p {
+  overflow-wrap: anywhere;
+}
+.tree .mantine-Table-td .mantine-Code-root {
+  font-size: 12px;
+}
+.tree footer {
+  margin-top: 0;
+}
+.tree .mantine-Table-td .mantine-Anchor-root {
+  color: #176454;
+  font-size: 14px;
+}
+
+/* 快捷查找只在弹层使用深色主题。 */
+.quickModal.mantine-Modal-content {
+  background: #191d1d;
+  border: 1px solid #414b48;
+  border-radius: 17px;
+  box-shadow: 0 26px 112px #07132155;
+  overflow-y: auto;
+}
+.quick {
+  color: #ecf5f1;
+  --mantine-primary-color-filled: #227c65;
+  --mantine-primary-color-light: #204738;
+  --mantine-primary-color-light-color: #a6edce;
+  --mantine-color-text: #ecf5f1;
+  --mantine-color-dimmed: #adc3b8;
+  --mantine-color-body: #191d1d;
+}
+.quick > .mantine-Group-root {
+  padding: 15px 20px 12px;
+}
+.quick .mantine-CloseButton-root {
+  color: #d1ded8;
+}
+.quick .mantine-CloseButton-root:hover {
+  background: #34423a;
+}
+.quick .commandPanel {
+  border-radius: 0;
+  background: #191d1d;
+}
+.quick .cmdInput input {
+  border: 0;
+  border-block: 1px solid #323b38;
+  background: #141817;
+  height: 57px;
+  border-radius: 0;
+  padding: 0 56px;
+  font-size: 17px;
+  color: #ebf7ef;
+}
+.quick .cmdInput input::placeholder {
+  font-size: 16px;
+  color: #95a69f;
+}
+.quick .cmdInput .mantine-Input-section {
+  width: 56px;
+  color: #80dcb7;
+}
+.quick .cmdInput input:focus {
+  box-shadow: inset 0 -1px #5acaab;
+}
+.quick .mantine-Kbd-root {
+  background: #262d2b;
+  border: 1px solid #414c48;
+  color: #d2dfdb;
+  font-size: 12px;
+}
+.quick .mantine-SegmentedControl-root {
+  background: #202625;
+}
+.quick .mantine-SegmentedControl-indicator {
+  background: #36403e;
+}
+.quick .mantine-SegmentedControl-label {
+  color: #bdcbc5;
+  padding-inline: 13px;
+}
+.quick .mantine-SegmentedControl-label[data-active] {
+  color: white;
+}
+.quick .cmdOption {
+  margin: 2px 10px;
+  padding: 10px 13px;
+  border-radius: 8px;
+  color: #edfaf6;
+}
+.quick .cmdOption:hover {
+  background: #293633;
+}
+.quick .cmdOption[data-combobox-selected] {
+  background: #1f4335;
+  box-shadow: inset 0 0 0 1px #295749;
+  color: #c9ffe4;
+}
+.quick .enter {
+  opacity: 0;
+  color: #84dab8;
+}
+.quick .cmdOption[data-combobox-selected] .enter {
+  opacity: 1;
+}
+.quick .mantine-Mark-root {
+  background: #326654;
+  color: #b5ffdd;
+  border-radius: 3px;
+}
+.cmdOption .mantine-Code-root {
+  background: #262d2b;
+  color: #bbd2c7;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.cmdOption .mantine-Highlight-root {
+  font-family: var(--mantine-font-family-monospace);
+  font-size: 14px;
+}
+.cmdHelp {
+  padding: 13px 20px;
+  border-top: 1px solid #323b38;
+  color: #98aca4;
+  font-size: 12px;
+  background: #181c1b;
+}
+.quick .verselect input {
+  border-color: #4a5a53;
+  color: #c3dbcd;
+  background: #222b27;
+}
+.quick .mantine-Button-root[data-variant="default"] {
+  background: #242e29;
+  color: #d9ebe3;
+  border-color: #47574e;
+}
+.quick .mantine-Button-root[data-variant="subtle"] {
+  color: #b0c9bd;
+}
+.quick .mantine-Button-root[data-variant="subtle"]:hover {
+  background: #29372f;
+}
+.quick .commandPicked .codebox {
+  border-color: #37403d;
+}
+.quick .commandPicked .addr {
+  background: #252f2b;
+}
+.quick .commandPicked .addr code {
+  color: #b5d3ca;
+}
+.quick .commandPicked .codebox .cbar,
+.quick .commandPicked .codebox code {
+  background: #10201c;
+  color: #d2f4e5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1200px) {
+  .wrap {
+    width: calc(100% - 54px);
+  }
+  .indexGrid {
+    gap: 30px;
+    grid-template-columns: 201px minmax(0, 1fr);
+  }
+  .globalHead {
+    gap: 23px;
+  }
+  .globalHead .navtabs {
+    gap: 16px;
+  }
+  .topTools {
+    gap: 6px;
+  }
+  .globalHead .brand {
+    font-size: 20px;
+  }
+  .tree .directory {
+    width: 100%;
+    border: 0;
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+  .tree .folderMain {
+    padding: 20px 16px;
+  }
+  .tree .mantine-Table-td,
+  .tree .mantine-Table-th {
+    padding-inline: 9px;
+  }
+}
+@media (max-width: 1110px) {
+  .result {
+    flex-wrap: wrap;
+    gap: 10px 14px;
+  }
+  .result > .flex1 {
+    flex-basis: calc(100% - 65px);
+  }
+  .result .rowtools {
+    margin-left: 56px;
+  }
+  .indexDetail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .globalHead .cmdKey .mantine-Button-section[data-position="right"],
+  .globalHead .navBtn svg,
+  .topTools .sep {
+    display: none;
+  }
+}
+@media (max-width: 945px) {
+  .wrap {
+    width: calc(100% - 38px);
+  }
+  .tree .directory {
+    grid-template-columns: 230px minmax(0, 1fr);
+  }
+  .tree .mantine-Table-th:nth-child(2),
+  .tree .mantine-Table-td:nth-child(2) {
+    display: none;
+  }
+  .globalHead {
+    gap: 14px;
+  }
+  .globalHead .topTools {
+    gap: 3px;
+  }
+}
+@media (max-width: 800px) {
+  .globalBar {
+    position: static;
+  }
+  .globalHead {
+    flex-wrap: wrap;
+    gap: 7px;
+    padding-top: 11px;
+  }
+  .globalHead .brand {
+    font-size: 18px;
+  }
+  .globalHead .navtabs {
+    order: 3;
+    height: 38px;
+    flex: 1 1 100%;
+    gap: 24px;
+  }
+  .globalHead .navBtn svg {
+    display: block;
+  }
+  .globalHead .topTools .mantine-Button-root {
+    padding-inline: 7px;
+  }
+  .navBtn {
+    font-size: 13px;
+  }
+  .indexGrid {
+    display: block;
+    padding-top: 18px;
+  }
+  .queryrow {
+    margin-bottom: 14px;
+    gap: 8px;
+  }
+  .queryrow .finder input {
+    height: 42px;
+    font-size: 14px;
+  }
+  .queryrow > .mantine-Button-root {
+    height: 42px;
+    font-size: 13px;
+    padding-inline: 9px;
+  }
+  .indexGrid .resultHead {
+    gap: 5px;
+  }
+  .resultHead h3 {
+    font-size: 17px;
+  }
+  .resultHead .mantine-Select-input {
+    font-size: 13px;
+    padding-inline: 9px 25px;
+  }
+  .resultHead .mantine-Group-root {
+    gap: 6px;
+  }
+  .resultHead .mantine-Button-root {
+    padding-inline: 7px;
+  }
+  .result {
+    padding: 16px 0;
+    gap: 10px;
+  }
+  .result .packageName {
+    font-size: 16px;
+  }
+  .result .rowtools {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-start;
+    gap: 6px;
+  }
+  .result .rowtools .mantine-ActionIcon-root:last-child {
+    margin-left: auto;
+  }
+  .result > .mantine-ThemeIcon-root {
+    width: 38px;
+    height: 38px;
+  }
+  .meta {
+    gap: 7px;
+  }
+  .result .verselect,
+  .kitSide .verselect {
+    max-width: 142px;
+  }
+  .indexDetail {
+    margin-top: 16px;
+  }
+  .portal footer {
+    padding-block: 13px;
+  }
+  .portal footer p {
+    font-size: 11px;
+  }
+  .tree .directory {
+    display: block;
+    min-height: 0;
+    width: calc(100% - 32px);
+  }
+  .tree .directory > aside {
+    display: none;
+  }
+  .tree .directory .folderMain {
+    padding: 17px 0;
+  }
+  .tree .mantine-Table-th:nth-child(2),
+  .tree .mantine-Table-td:nth-child(2) {
+    display: table-cell;
+  }
+  .paths .mantine-Breadcrumbs-separator {
+    margin-inline: 3px;
+  }
+  .tree .mantine-Table-td,
+  .tree .mantine-Table-th {
+    padding-inline: 6px;
+    overflow-wrap: anywhere;
+  }
+  .quick .cmdOption {
+    padding: 10px 6px;
+  }
+  .quick .cmdOption .enter,
+  .quick .cmdHelp {
+    display: none;
+  }
+  .quick .cmdOption .mantine-Highlight-root {
+    font-size: 13px;
+  }
+  .quick .cmdOption .mantine-Code-root {
+    max-width: 87px;
+    overflow-wrap: anywhere;
+    font-size: 11px;
+  }
+  .quick .cmdInput input {
+    height: 53px;
+    padding-inline: 46px;
+    font-size: 16px;
+  }
+  .quick .cmdInput .mantine-Input-section {
+    width: 45px;
+  }
+  .quick .cmdInput input::placeholder {
+    font-size: 14px;
+  }
+  .quick .cmdInput .mantine-Kbd-root {
+    display: none;
+  }
+  .quick .mantine-SegmentedControl-label {
+    padding-inline: 5px;
+  }
+  .quick .commandPicked .mantine-Button-root {
+    font-size: 12px;
+    padding-inline: 10px;
+  }
+  .codewrap,
+  .codebox .mantine-Code-root {
+    font-size: 12px;
+  }
+  .kitSide .codewrap {
+    font-size: 11.5px;
+  }
+}
+@media (max-width: 540px) {
+  .globalHead .brand {
+    font-size: 17px;
+    gap: 6px;
+  }
+  .globalHead .topTools .mantine-ActionIcon-root {
+    width: 31px;
+  }
+  .globalHead .brand .mantine-ThemeIcon-root {
+    width: 30px;
+    height: 30px;
+  }
+  .tree .mantine-Table-table {
+    table-layout: fixed;
+  }
+  .tree .mantine-Table-th:last-child {
+    width: 79px;
+  }
+  .tree .mantine-Table-th:nth-child(2) {
+    width: 68px;
+  }
+  .indexDetail .mantine-Tabs-tab {
+    padding-inline: 10px;
+  }
+  .queryrow .mantine-Button-section {
+    display: none;
+  }
+  .result .rowtools .mantine-Button-root {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 380px) {
+  .wrap,
+  .tree .directory {
+    width: calc(100% - 24px);
+  }
+  .globalHead .topTools .mantine-Button-section[data-position="left"] {
+    display: none;
+  }
+  .resultHead h3 {
+    font-size: 15px;
+  }
+  .indexGrid .resultHead .mantine-Badge-root {
+    padding: 0 5px;
+    font-size: 11px;
+  }
+  .indexGrid .resultHead .mantine-Select-root {
+    max-width: 91px;
+  }
+  .resultHead .mantine-Select-input {
+    font-size: 12px;
+    padding-right: 27px;
+  }
+  .indexGrid .resultHead .mantine-Button-section {
+    display: none;
+  }
+  .result .verselect {
+    max-width: 116px;
+  }
+}

@@ -44,6 +44,7 @@
 | FR-181        | [`core-path-benchmarks.md`](core-path-benchmarks.md)                                     | 核心路径 Go Benchmark 套件       | 开发完成，待用户验收 |
 | FR-182        | [`http-load-harness.md`](http-load-harness.md)                                           | 真实服务 HTTP 压测 harness       | 开发完成，待用户验收 |
 | FR-183        | [`agent-friendly-landing.md`](agent-friendly-landing.md)                                 | 根路径内容协商着陆页与 /llms.txt | 开发完成，待用户验收 |
+| FR-184        | [`public-portal.md`](public-portal.md)                                                   | 公开制品门户与管理入口分离       | 开发完成，待用户验收 |
 
 ## 2.2 0.12.0 规格（已发布）
 
