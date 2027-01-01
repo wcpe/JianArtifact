@@ -1423,19 +1423,19 @@ export const handlers = [
     if (!groupByPackage) {
       return HttpResponse.json(base);
     }
-    const { packages, scanned } = store.searchPackages(
+    const { packages, scanned, packageTotal } = store.searchPackages(
       url.searchParams.get("q") ?? "",
       readableRepositories,
+      url.searchParams,
     );
     return HttpResponse.json({
       ...base,
-      packageTotal: packages.length,
+      total: scanned,
+      packageTotal,
       packages,
+      memberPageSize: 100,
       aggregation: { scanned, truncated: false },
-      // package 模式下 appliedOrder **恒为 relevance**：包序只由相关度比较器决定，
-      // 请求里的 sort 键只影响文件级 items（order=relevance 时连 sort 都不生效，
-      // items 固定 path asc）。与后端一致，见 docs/API.md 的 appliedOrder 说明。
-      appliedOrder: "relevance",
+      appliedOrder: url.searchParams.get("sort") ? order : "relevance",
     });
   }),
 

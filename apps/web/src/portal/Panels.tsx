@@ -14,6 +14,7 @@ import {
   Kbd,
   Modal,
   Paper,
+  Pagination,
   ScrollArea,
   SegmentedControl,
   Select,
@@ -61,10 +62,10 @@ export function Quick({ close }: Panel) {
     [chosen, setChoice] = useState(""),
     [selected, setVersion] = useState("");
   const input = useRef<HTMLInputElement>(null);
-  const result = useResults(q);
-  const list = (result.data?.rows ?? [])
-    .filter((a) => fmt === "all" || a.kind === fmt)
-    .slice(0, 30);
+  const [page, setPage] = useState(1);
+  const result = useResults(q, { page, pageSize: 12, kind: fmt === "all" ? undefined : fmt });
+  const list = result.data?.rows ?? [];
+  const pages = Math.ceil((result.data?.total ?? 0) / 12);
   const a = list.find((x) => x.id === chosen);
   const combo = useCombobox({
     opened: !a,
@@ -131,12 +132,14 @@ export function Quick({ close }: Panel) {
               ref={input}
               onChange={(e) => {
                 setChoice("");
+                setPage(1);
                 setQuery(e.currentTarget.value);
               }}
               onPaste={(e) => {
                 const d = parseDependency(e.clipboardData.getData("text"));
                 if (d) {
                   e.preventDefault();
+                  setPage(1);
                   setQuery(d.q);
                   setFormat("all");
                   setChoice("");
@@ -149,6 +152,7 @@ export function Quick({ close }: Panel) {
                   <CloseButton
                     aria-label={t("clear")}
                     onClick={() => {
+                      setPage(1);
                       setQuery("");
                       again();
                     }}
@@ -175,6 +179,7 @@ export function Quick({ close }: Panel) {
                   ]}
                   value={fmt}
                   onChange={(s) => {
+                    setPage(1);
                     setFormat(s);
                     input.current?.focus();
                   }}
@@ -222,6 +227,19 @@ export function Quick({ close }: Panel) {
                   ))}
                 </Combobox.Options>
               </ScrollArea.Autosize>
+              {pages > 1 && (
+                <Pagination
+                  size="xs"
+                  my="sm"
+                  mx="md"
+                  total={pages}
+                  value={page}
+                  onChange={(n) => {
+                    setPage(n);
+                    input.current?.focus();
+                  }}
+                />
+              )}
             </>
           )}
         </Combobox>

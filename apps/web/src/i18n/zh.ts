@@ -1,6 +1,8 @@
 // 中文文案资源（默认语言）。键名按领域分组，供 react-i18next 消费。
 export const zh = {
   portal: {
+    firstPage: "返回第一页",
+    memberPage: "包内文件页",
     home: "制品索引",
     console: "管理面板",
     browse: "仓库浏览",
