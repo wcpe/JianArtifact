@@ -799,3 +799,76 @@
     max-width: 116px;
   }
 }
+
+/* 条件、仓库路径和接入代码均可能带有不可分词的长标识。 */
+.portal .facet {
+  color: var(--mut);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.portal .activeFilter,
+.portal .paths > *,
+.portal .mantine-Accordion-panel,
+.portal .mantine-Accordion-content,
+.portal .mantine-Code-root,
+.portal .rowtools,
+.portal .frow,
+.portal .packageName {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.portal .paths {
+  flex-wrap: wrap;
+}
+.portal .paths a {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.portal .codebox pre,
+.kitSide .codewrap {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.portal .activeFilter {
+  height: auto;
+  min-height: 30px;
+  max-width: 100%;
+  padding-block: 4px;
+}
+.portal .activeFilter .mantine-Button-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+.portal .rowtools .mantine-ActionIcon-root:focus-visible,
+.portal a:focus-visible {
+  outline: 2px solid var(--mantine-color-blue-7);
+  outline-offset: 2px;
+}
+.portal .packageName {
+  scroll-margin-top: 120px;
+}
+@media (max-width: 800px) {
+  .portal .finder input {
+    font-size: 16px;
+  }
+  .portal .result .mantine-ActionIcon-root,
+  .portal .frow .mantine-ActionIcon-root {
+    min-width: 32px;
+    min-height: 34px;
+  }
+  .portal .toolswitch {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  .portal .conditions {
+    gap: 6px;
+  }
+  .portal .activeFilter {
+    min-height: 32px;
+  }
+  .portal .wraptext {
+    min-width: 0;
+  }
+}

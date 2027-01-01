@@ -5,9 +5,85 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/src/assets/favicon.svg" />
     <title>JianArtifact</title>
+    <script>
+      // 生产首页在下载应用时并行预取两个无凭据的响应。只允许当前文档首次使用。
+      if ("%MODE%" === "production" && location.pathname === "/") {
+        const queue = new Map();
+        for (const path of ["/api/v1/status", "/api/v1/public/repositories"]) {
+          const controller = new AbortController();
+          const request = fetch(path, {
+            credentials: "omit",
+            cache: "no-store",
+            signal: controller.signal,
+          }).catch(() => null);
+          queue.set(path, { controller, request });
+        }
+        window.portalStartup = queue;
+        setTimeout(() => {
+          for (const entry of queue.values()) entry.controller.abort();
+          queue.clear();
+        }, 15000);
+      }
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- 入口资源到达前允许输入。这里只包含静态表单，不嵌入任何仓库或用户信息。 -->
+      <div hidden id="portal-start">
+        <div
+          style="
+            border-bottom: 1px solid #e3e9f1;
+            padding: 20px 6%;
+            font: 700 21px system-ui;
+            color: #172238;
+          "
+        >
+          JianArtifact
+        </div>
+        <form
+          role="search"
+          action="/search"
+          style="max-width: 950px; margin: 28px auto; padding: 0 16px"
+        >
+          <input
+            id="initial-query"
+            type="search"
+            name="q"
+            autocomplete="off"
+            placeholder="搜索包名、完整坐标或文件路径"
+            aria-label="搜索制品"
+            style="
+              box-sizing: border-box;
+              width: 100%;
+              font: 16px system-ui;
+              border: 1px solid #cdd6e2;
+              border-radius: 10px;
+              padding: 12px 16px;
+            "
+          />
+        </form>
+      </div>
+      <script>
+        if (location.pathname === "/" && !location.search) {
+          document.getElementById("portal-start").hidden = false;
+          const input = document.getElementById("initial-query");
+          // 依赖片段应在本地解析，不能把多行配置直接写入 URL。
+          input.form.addEventListener("submit", (e) => e.preventDefault());
+          input.addEventListener("paste", (e) => {
+            const raw = e.clipboardData?.getData("text") ?? "";
+            if (/\n|^\s*(?:<|npm |pnpm |yarn |implementation)/.test(raw)) {
+              e.preventDefault();
+              input.dataset.dependency = raw;
+            }
+          });
+          input.addEventListener("input", () => delete input.dataset.dependency);
+          if (navigator.language.startsWith("en")) {
+            input.placeholder = "Search packages, coordinates or file paths";
+            input.setAttribute("aria-label", input.placeholder);
+          }
+        }
+      </script>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

@@ -123,6 +123,18 @@ func packageOrder(q SearchAggregateQuery) string {
 	return order + ", coordinate ASC, kind ASC, owner ASC"
 }
 
+// 仅门户的单词查询使用该层级。版本精度仍是第一排序键，跨仓合并的旧接口保持原排序。
+// 参数在 CTE 内绑定，包含 SQL 通配符的文件名也按字面值比较。
+func (p catalogPlan) portalRank() string {
+	name := "CASE WHEN " + p.kind + "='maven' THEN substr(" + p.coordinate + ",instr(" + p.coordinate + ",':')+1) WHEN " + p.kind + "='npm' THEN substr(" + p.coordinate + ",instr(" + p.coordinate + ",'/')+1) ELSE '' END"
+	return `,MAX(CASE
+ WHEN lower(` + p.version + `)=term THEN 5
+ WHEN lower(` + name + `)=term OR (` + p.kind + `!='file' AND lower(` + p.coordinate + `)=term) THEN 4
+ WHEN lower(path)=term OR substr(lower(path),-length(term)-1)='/'||term THEN 3
+ WHEN instr(lower(` + name + `),term)=1 OR instr(lower(path),term)=1 THEN 2
+ ELSE 1 END) AS match_rank`
+}
+
 func (p catalogPlan) heads(ctx context.Context, tx *sqlx.Tx, q SearchAggregateQuery, o CatalogOptions) ([]PackageHead, error) {
 	where, args := p.filters(q.Filter, q.RepoIDs, o)
 	score := "X'00'"
@@ -146,13 +158,22 @@ func (p catalogPlan) heads(ctx context.Context, tx *sqlx.Tx, q SearchAggregateQu
 	case "size":
 		extra = ",sum(size) AS bytes"
 	}
+	order := packageOrder(q)
+	with, join := "", ""
+	if o.BySource && q.Sort == "" && len(q.Filter.IncludeTerms) == 1 {
+		with = "query_term(term) AS (SELECT lower(?)), "
+		join = " CROSS JOIN query_term"
+		extra = p.portalRank()
+		args = append([]any{q.Filter.IncludeTerms[0]}, args...)
+		order = strings.Replace(order, "score DESC,", "score DESC, match_rank DESC,", 1)
+	}
 	// 窗口函数只处理已经聚合后的包，计数不依赖本页命中的成员数。
-	stmt := `WITH groups AS MATERIALIZED (
+	stmt := "WITH " + with + `groups AS MATERIALIZED (
  SELECT ` + p.kind + ` AS kind,` + p.coordinate + ` AS coordinate,` + p.owner + ` AS owner, COUNT(*) AS files,
  COUNT(DISTINCT lower(` + p.version + `)) AS versions,MAX(updated_at) AS latest,` + score + " AS score" + extra + `
- FROM ` + p.source(q, o) + ` WHERE ` + where + ` GROUP BY 1,2,3
+ FROM ` + p.source(q, o) + join + ` WHERE ` + where + ` GROUP BY 1,2,3
  ), counts AS (SELECT COUNT(*) AS packages, coalesce(sum(files),0) AS total FROM groups),
- page AS (SELECT * FROM groups ORDER BY ` + packageOrder(q) + ` LIMIT ? OFFSET ?)
+ page AS (SELECT * FROM groups ORDER BY ` + order + ` LIMIT ? OFFSET ?)
  SELECT kind,coordinate,owner,files,versions,latest,score,packages,total FROM page CROSS JOIN counts
  UNION ALL SELECT '','',0,0,0,'',X'00',packages,total FROM counts WHERE NOT EXISTS (SELECT 1 FROM page)`
 	var heads []PackageHead

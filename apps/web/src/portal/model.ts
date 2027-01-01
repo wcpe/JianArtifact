@@ -217,12 +217,80 @@ export function groupHits(
     return !grouped.has(JSON.stringify([a.repo, parts.slice(0, -2).join(".") + ":" + artifact]));
   });
   for (const a of rows)
-    if (a.kind === "npm") a.versions.sort((l, r) => r.localeCompare(l, "en", { numeric: true }));
+    if (a.kind !== "file") a.versions.sort((l, r) => compareVersions(r, l, a.kind === "npm"));
   return rows;
+}
+// 版本号各段按数值比较，预发布标记单独排序。npm 构建元数据不参与优先级。
+export function compareVersions(left: string, right: string, npm = false) {
+  const tokens = (s: string) => {
+    if (!npm) return s.toLowerCase().match(/\d+|[a-z]+/g) ?? [];
+    const precedence = s.split("+")[0]!;
+    const dash = precedence.indexOf("-");
+    return dash < 0
+      ? precedence.split(".")
+      : [...precedence.slice(0, dash).split("."), ...precedence.slice(dash + 1).split(".")];
+  };
+  const a = tokens(left),
+    b = tokens(right);
+  const weight = (s: string) => {
+    if (npm) return 0;
+    const ranks: Record<string, number> = {
+      alpha: -5,
+      a: -5,
+      beta: -4,
+      b: -4,
+      milestone: -3,
+      m: -3,
+      rc: -2,
+      cr: -2,
+      snapshot: -1,
+      ga: 0,
+      final: 0,
+      release: 0,
+      sp: 1,
+    };
+    return Object.hasOwn(ranks, s) ? ranks[s]! : 2;
+  };
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i],
+      y = b[i];
+    if (x === y) continue;
+    if (x == null || y == null) {
+      const rest = x ?? y!,
+        sign = x == null ? -1 : 1;
+      if (npm) return sign * (i === 3 ? -1 : 1);
+      const n = /^\d+$/.test(rest) ? Number(rest) : weight(rest);
+      if (!n) continue;
+      return sign * n;
+    }
+    const xn = /^\d+$/.test(x),
+      yn = /^\d+$/.test(y);
+    if (xn && yn) {
+      const order = x.length - y.length || x.localeCompare(y);
+      if (order) return order;
+    } else if (xn !== yn) return xn === npm ? -1 : 1;
+    else if (weight(x) !== weight(y)) return weight(x) - weight(y);
+    else if (npm || weight(x) === 2) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+export function channel(v: string) {
+  if (/(?:-SNAPSHOT|-\d{8}\.\d{6}-\d+)$/i.test(v)) return "snapshot";
+  return /(?:^|[.-])(?:alpha|beta|rc|cr|preview|milestone|m|dev|ea|pre|a|b)\d*(?:[.-]|$)/i.test(v)
+    ? "candidate"
+    : "release";
+}
+export function primaryFile(a: Artifact, v: string) {
+  return a.files[v]?.find(
+    (f) =>
+      a.kind === "file" ||
+      ["jar", "war", "tgz"].includes(f.fileKind) ||
+      /\.(aar|ear)$/i.test(f.name),
+  );
 }
 export function chooseFile(a: Artifact, v: string) {
   const files = a.files[v]!;
-  return files.find((f) => ["jar", "war", "tgz"].includes(f.fileKind)) ?? files[0]!;
+  return primaryFile(a, v) ?? files[0]!;
 }
 export function filterSnapshots(rows: Artifact[]) {
   return rows.flatMap((a) => {

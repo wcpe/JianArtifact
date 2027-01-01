@@ -17,7 +17,7 @@ const DevMockConsole = lazy(() =>
   import("./mocks/DevMockConsole").then((m) => ({ default: m.DevMockConsole })),
 );
 
-const Portal = lazy(() => import("./portal/Portal"));
+import Portal from "./portal/Portal";
 const Admin = lazy(() => import("./app/Admin"));
 
 export function App({ admin = false }: { admin?: boolean } = {}) {

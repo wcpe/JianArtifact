@@ -1,10 +1,11 @@
+import { useClipboard } from "@mantine/hooks";
 import { useState, useMemo } from "react";
 import {
   ActionIcon,
   Anchor,
   Button,
   Code,
-  CopyButton,
+  Textarea,
   Drawer,
   Group,
   Loader,
@@ -47,6 +48,7 @@ import {
   buildSnippet,
   coordinate,
   parseDependency,
+  primaryFile,
   repoUrl,
   safePath,
   tools,
@@ -111,29 +113,60 @@ export function Copy({
   primary?: boolean;
 }) {
   const t = useLabels();
+  const clipboard = useClipboard({ timeout: 1400 });
+  const [manual, setManual] = useState<string>();
+  const text = clipboard.copied ? t("copied") : (label ?? t("copy"));
+  const copy = async () => {
+    try {
+      await clipboard.copy(value);
+    } catch {
+      setManual(value);
+    }
+  };
   return (
-    <CopyButton key={value} value={value} timeout={1600}>
-      {({ copied, copy }) => {
-        const text = copied ? t("copied") : (label ?? t("copy"));
-        const i = copied ? <IconCheck size={16} /> : <IconCopy size={16} />;
-        return tiny ? (
-          <Tooltip label={text}>
-            <ActionIcon
-              variant="subtle"
-              color={copied ? "teal" : "gray"}
-              aria-label={text}
-              onClick={copy}
-            >
-              {i}
-            </ActionIcon>
-          </Tooltip>
-        ) : (
-          <Button size="xs" variant={primary ? "filled" : "light"} leftSection={i} onClick={copy}>
-            {text}
-          </Button>
-        );
-      }}
-    </CopyButton>
+    <>
+      {tiny ? (
+        <Tooltip label={text}>
+          <ActionIcon
+            variant="subtle"
+            color={clipboard.copied ? "teal" : "gray"}
+            aria-label={text}
+            onClick={() => void copy()}
+          >
+            {clipboard.copied ? <IconCheck size={16} /> : <IconCopy size={16} />}
+          </ActionIcon>
+        </Tooltip>
+      ) : (
+        <Button
+          size="xs"
+          variant={primary ? "filled" : "default"}
+          leftSection={<IconCopy size={15} />}
+          onClick={() => void copy()}
+        >
+          {text}
+        </Button>
+      )}
+      <Modal
+        opened={!!manual || !!clipboard.error}
+        onClose={() => {
+          setManual(undefined);
+          clipboard.reset();
+        }}
+        title={t("copyFallback")}
+        centered
+      >
+        <Textarea
+          data-autofocus
+          aria-label={t("copy")}
+          readOnly
+          autosize
+          minRows={2}
+          maxRows={9}
+          value={manual ?? value}
+          onFocus={(e) => e.currentTarget.select()}
+        />
+      </Modal>
+    </>
   );
 }
 export function Download({
@@ -255,7 +288,7 @@ export function Snippets({ a, v }: Item) {
     t = useLabels();
   return (
     <Stack gap={12}>
-      {v ? (
+      {v && primaryFile(a, v) ? (
         <>
           <SegmentedControl
             data={tools(a)}
@@ -267,7 +300,7 @@ export function Snippets({ a, v }: Item) {
           <CodeBox text={buildSnippet(a, v, tool(a))} />
         </>
       ) : (
-        <Text size="sm">{t("onlyText")}</Text>
+        <Text size="sm">{t(v ? "primaryMissing" : "onlyText")}</Text>
       )}
       <Address value={v ? repoUrl(a.fmt, a.repo) : buildSnippet(a, v, tool(a))} />
     </Stack>
@@ -341,27 +374,50 @@ export function FileRows({ a, v }: Item) {
     { showFile } = usePortal();
   return (
     <div>
-      {a.files[v]?.map((f) => {
-        const open = () => showFile({ repo: a.repo, path: f.path });
+      {(["mainFile", "extras", "checksums"] as const).map((group) => {
+        const files = a.files[v]?.filter(
+          (f) =>
+            (f === primaryFile(a, v)
+              ? "mainFile"
+              : f.fileKind === "checksum" || /\.(?:md5|sha\d+|asc)$/i.test(f.name)
+                ? "checksums"
+                : "extras") === group,
+        );
+        if (!files?.length) return null;
         return (
-          <Group key={f.path} className="frow" wrap="nowrap" gap="xs">
-            <Anchor
-              component="button"
-              ta="left"
-              className="flex1 wraptext"
-              size="sm"
-              onClick={open}
-            >
-              {f.name}
-            </Anchor>
-            <Text size="xs" c="dimmed">
-              {formatBytes(f.size)}
+          <div key={group}>
+            <Text mt="xs" size="xs" fw={600}>
+              {t(group)}
             </Text>
-            <ActionIcon variant="subtle" color="gray" aria-label={t("fileHash")} onClick={open}>
-              <IconHash size={16} />
-            </ActionIcon>
-            <Download url={assetUrl(a.fmt, a.repo, f.path)} name={f.name} tiny />
-          </Group>
+            {files.map((f) => {
+              const open = () => showFile({ repo: a.repo, path: f.path });
+              return (
+                <Group key={f.path} className="frow" wrap="nowrap" gap="xs">
+                  <Anchor
+                    component="button"
+                    ta="left"
+                    className="flex1 wraptext"
+                    size="sm"
+                    onClick={open}
+                  >
+                    {f.name}
+                  </Anchor>
+                  <Text size="xs" c="dimmed">
+                    {formatBytes(f.size)}
+                  </Text>
+                  <ActionIcon
+                    variant="subtle"
+                    color="gray"
+                    aria-label={t("fileHash")}
+                    onClick={open}
+                  >
+                    <IconHash size={16} />
+                  </ActionIcon>
+                  <Download url={assetUrl(a.fmt, a.repo, f.path)} name={f.name} tiny />
+                </Group>
+              );
+            })}
+          </div>
         );
       })}
     </div>

@@ -115,6 +115,26 @@ interface RequestOptions {
 /** 默认请求超时：15 秒。 */
 const DEFAULT_TIMEOUT_MS = 15_000;
 
+declare global {
+  interface Window {
+    portalStartup?: Map<string, { controller: AbortController; request: Promise<Response | null> }>;
+  }
+}
+
+// 不经过持久缓存；预取只为同源匿名 GET 服务，解析、超时、取消和权限检查共用请求层。
+async function takeStartup(url: string, signal: AbortSignal) {
+  const queue = window.portalStartup;
+  const item = queue?.get(url);
+  if (!item) return null;
+  queue?.delete(url);
+  const cancel = () => item.controller.abort();
+  if (signal.aborted) cancel();
+  else signal.addEventListener("abort", cancel, { once: true });
+  const response = await item.request;
+  if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+  return response;
+}
+
 function buildUrl(path: string, query?: RequestOptions["query"]): string {
   const url = `/api/v1${path}`;
   if (!query) {
@@ -260,15 +280,23 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   try {
     let response: Response;
     try {
-      response = await fetch(requestUrl, {
-        method,
-        headers,
-        body: payload,
-        ...(options.anonymous ? { credentials: "omit" as const, cache: "no-store" as const } : {}),
-        // 把内部控制器交给 fetch，abort 才会真正中断网络请求；
-        // 只 abort 而不传 signal 时，超时/取消都只是「前端不再等待」，请求仍在后端跑。
-        signal: controller.signal,
-      });
+      const startup =
+        options.anonymous && method === "GET" && typeof window !== "undefined"
+          ? await takeStartup(requestUrl, controller.signal)
+          : null;
+      response =
+        startup ??
+        (await fetch(requestUrl, {
+          method,
+          headers,
+          body: payload,
+          ...(options.anonymous
+            ? { credentials: "omit" as const, cache: "no-store" as const }
+            : {}),
+          // 把内部控制器交给 fetch，abort 才会真正中断网络请求；
+          // 只 abort 而不传 signal 时，超时/取消都只是「前端不再等待」，请求仍在后端跑。
+          signal: controller.signal,
+        }));
     } catch (e) {
       if (signal?.aborted || isAbortError(e)) {
         throw abortedError(timedOut);

@@ -131,3 +131,31 @@ func TestCatalogHeadsFollowOverwriteTimestampsDeletionAndRebuild(t *testing.T) {
 	}
 	check(1, "aa.txt")
 }
+
+func TestPortalRelevanceBeforePagination(t *testing.T) {
+	assets, _, id := searchIndexFixture(t)
+	if _, err := assets.DB().Exec("UPDATE repository SET format='maven' WHERE id=?", id); err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{"com/example/tool/1.0/tool-1.0.jar", "com/example/docs/1.0/tool", "com/example/toolkit/1.0/toolkit-1.0.jar", "com/toolkit/other/1.0/other-1.0.jar"}
+	for i, path := range paths {
+		ts := []string{"2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"}[i]
+		if err := assets.UpsertWithTime(id, path, "h", 1, "text/plain", "", "", ts, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, ready := range []bool{false, true} {
+		if ready {
+			if err := NewSearchIndexStateRepo(assets.DB()).MarkCompleted(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, path := range paths {
+			q := SearchAggregateQuery{Limit: 1, Offset: i, RepoIDs: []int64{id}, FacetIDs: []int64{id}, Filter: SearchFilter{IncludeTerms: []string{"tool"}, UseFullTextIndex: ready}}
+			page, err := assets.SearchCatalog(context.Background(), q, CatalogOptions{BySource: true})
+			if err != nil || page.PackageTotal != 4 || len(page.Heads) != 1 || len(page.Heads[0].Members) != 1 || page.Heads[0].Members[0].Path != path {
+				t.Fatalf("ready=%v 第 %d 页应为 %s，实际 %+v %v", ready, i+1, path, page, err)
+			}
+		}
+	}
+}

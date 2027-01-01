@@ -44,6 +44,7 @@ import {
   assetUrl,
   buildSnippet,
   chooseFile,
+  primaryFile,
   parseDependency,
   tools,
   batch,
@@ -103,7 +104,7 @@ export function Quick({ close }: Panel) {
       [
         "mod+Enter",
         () => {
-          if (a) cb.copy(buildSnippet(a, v, tool(a)));
+          if (a && primaryFile(a, v)) cb.copy(buildSnippet(a, v, tool(a)));
         },
       ],
     ],
@@ -281,10 +282,20 @@ export function Quick({ close }: Panel) {
                 >
                   {t("detail")}
                 </Button>
-                <Add a={a} v={v} />
-                <Download url={assetUrl(a.fmt, a.repo, f.path)} name={f.name} />
+                {primaryFile(a, v) && <Add a={a} v={v} />}
+                {primaryFile(a, v) && (
+                  <Download url={assetUrl(a.fmt, a.repo, f.path)} name={f.name} />
+                )}
               </Group>
             </Group>
+            {cb.error && (
+              <Textarea
+                readOnly
+                label={t("copyFallback")}
+                onFocus={(e) => e.currentTarget.select()}
+                value={buildSnippet(a, v, tool(a))}
+              />
+            )}
             {cb.copied && (
               <Text c="teal.3" size="sm">
                 {t("copied")}
