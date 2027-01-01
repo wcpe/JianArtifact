@@ -235,17 +235,11 @@ func (h *PypiHandler) LegacyUpload(c *gin.Context) {
 			}
 		}
 	}
-	pf, err := h.metadata.PublishPyPIWithAudit(repo, project, version, upload.filename, upload.fields["requires_python"], upload.fields["yanked"], body, h.nativeOperationAudit(c, "pypi.publish", repo))
+	_, err = h.metadata.PublishPyPIWithAudit(repo, project, version, upload.filename, upload.fields["requires_python"], upload.fields["yanked"], body, h.nativeOperationAudit(c, "pypi.publish", repo), bindAdmission(c.Request.Context(), h.admission, candP, candRow))
 	if err != nil {
 		h.auditRejected(c, "pypi.publish", repo, artifactPath, publishRejectionDetail(err))
 		writePublishErr(c, err)
 		return
-	}
-	if candRow.OperationID != "" {
-		if _, err := h.admission.MarkPublished(c.Request.Context(), candP, candRow, pf.AssetID); err != nil {
-			auth.WriteError(c, http.StatusServiceUnavailable, "admission_unavailable", "候选发布状态回写失败")
-			return
-		}
 	}
 	settle(true, upload.size)
 	c.Header("Content-Type", "text/plain; charset=utf-8")

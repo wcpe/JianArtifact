@@ -20,6 +20,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
+	"github.com/wcpe/jianartifact/apps/server/internal/contentscan"
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
@@ -900,6 +901,7 @@ func cleanArtifactPath(raw string) string {
 
 // admissionService 提交托管 Raw 写入到私有候选准入管线。
 type admissionService interface {
+	BindCommit(context.Context, *auth.Principal, repository.AdmissionCandidateRow) domain.AdmissionCommit
 	IntakeCandidate(ctx context.Context, principal *auth.Principal, repositoryID int64, canonicalPath, contentType string, body io.Reader) (repository.AdmissionCandidateRow, error)
 	PromoteBytes(ctx context.Context, row repository.AdmissionCandidateRow) (io.ReadCloser, int64, error)
 	WithPublishCandidate(ctx context.Context, row repository.AdmissionCandidateRow) context.Context
@@ -913,7 +915,15 @@ func (h *RawHandler) SetAdmission(a *domain.AdmissionService) { h.admission = a 
 
 // writeAdmissionPutErr 把准入失败映射为 Raw 封套错误；任何情况下不返回发布成功。
 func writeAdmissionPutErr(c *gin.Context, err error) {
+	var review *domain.ReviewRequired
+	if errors.As(err, &review) {
+		c.Header("X-Admission-Operation-ID", review.OperationID)
+		auth.WriteError(c, http.StatusConflict, "pending_review", "制品待人工审核，尚未发布")
+		return
+	}
 	switch {
+	case errors.Is(err, contentscan.ErrBlocked):
+		auth.WriteError(c, http.StatusServiceUnavailable, "scan_environment_blocked", "无法在受限扫描进程中完成检测")
 	case errors.Is(err, domain.ErrAdmissionIntegrityRejected):
 		auth.WriteError(c, http.StatusUnprocessableEntity, "admission_rejected", "内容未通过完整性裁定，已拒绝")
 	case errors.Is(err, domain.ErrAdmissionUnauthenticated):
@@ -936,4 +946,12 @@ func writeAdmissionPutErr(c *gin.Context, err error) {
 		}
 		auth.WriteError(c, http.StatusServiceUnavailable, "admission_unavailable", "候选处理暂不可确认")
 	}
+}
+
+// bindAdmission 只在注册了准入管线且完成接收时提供完成钩子。
+func bindAdmission(ctx context.Context, s admissionService, p *auth.Principal, row repository.AdmissionCandidateRow) domain.AdmissionCommit {
+	if s == nil || row.OperationID == "" {
+		return nil
+	}
+	return s.BindCommit(ctx, p, row)
 }

@@ -21,15 +21,15 @@ func (s *CargoService) ImportMigrationAsset(asset MigrationAsset) (int64, error)
 		return 0, fmt.Errorf("%w: Cargo 迁移制品内容不能为空", ErrValidation)
 	}
 	if name, version, ok := cargoMigrationCratePath(asset.SourcePath); ok {
-		return s.importMigrationCrate(asset.Repository, name, version, asset.Body, asset.SourceModified)
+		return s.importMigrationCrate(asset.Repository, name, version, asset.Body, asset.SourceModified, asset.Commit)
 	}
 	if name, ok := cargoMigrationIndexName(asset.SourcePath); ok {
-		return s.importMigrationIndex(asset.Repository, name, asset.Body)
+		return s.importMigrationIndex(asset.Repository, name, asset.Body, asset.Commit)
 	}
 	return 0, fmt.Errorf("%w: Cargo 迁移路径不受支持", ErrValidation)
 }
 
-func (s *CargoService) importMigrationCrate(repo, name, version string, body io.Reader, sourceModified time.Time) (int64, error) {
+func (s *CargoService) importMigrationCrate(repo, name, version string, body io.Reader, sourceModified time.Time, hook AdmissionCommit) (int64, error) {
 	file, size, err := spoolMigrationCargo(body)
 	if err != nil {
 		return 0, err
@@ -42,14 +42,14 @@ func (s *CargoService) importMigrationCrate(repo, name, version string, body io.
 	if err != nil {
 		return 0, err
 	}
-	res, err := s.publishCargo(context.Background(), repo, frame, nil, sourceModified, true, nil)
+	res, err := s.publishCargo(context.Background(), repo, frame, nil, sourceModified, true, nil, hook)
 	if err != nil {
 		return 0, err
 	}
 	return res.AssetID, nil
 }
 
-func (s *CargoService) importMigrationIndex(repo, name string, body io.Reader) (int64, error) {
+func (s *CargoService) importMigrationIndex(repo, name string, body io.Reader, hook AdmissionCommit) (int64, error) {
 	data, err := io.ReadAll(io.LimitReader(body, cargoMaxMetadataBytes+1))
 	if err != nil || len(data) > cargoMaxMetadataBytes {
 		return 0, fmt.Errorf("%w: Cargo 索引内容非法", ErrValidation)
@@ -68,7 +68,7 @@ func (s *CargoService) importMigrationIndex(repo, name string, body io.Reader) (
 	asset.Path = cargoHostedIndexAssetPath(name)
 	// 迁移导入属管理员批量操作：显式豁免仓库存储配额。
 	markQuotaExempt(asset)
-	_, err = s.assets.PublishAssets(repo, []*repository.Asset{asset})
+	_, err = s.assets.publishAssets(repo, []*repository.Asset{asset}, commitCandidate([]AdmissionCommit{hook}, asset), nil)
 	if err != nil {
 		return 0, s.assets.cleanupFailedWrite(asset.BlobHash, err)
 	}

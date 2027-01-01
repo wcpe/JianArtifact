@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -31,13 +32,14 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/auditctx"
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
 	"github.com/wcpe/jianartifact/apps/server/internal/config"
+	"github.com/wcpe/jianartifact/apps/server/internal/contentscan"
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
 	"github.com/wcpe/jianartifact/apps/server/internal/formats"
 	"github.com/wcpe/jianartifact/apps/server/internal/httpserver"
 	"github.com/wcpe/jianartifact/apps/server/internal/protocol"
+	"github.com/wcpe/jianartifact/apps/server/internal/recovery"
 	"github.com/wcpe/jianartifact/apps/server/internal/scheduler"
 	"github.com/wcpe/jianartifact/apps/server/web"
-	"github.com/wcpe/jianartifact/apps/server/internal/recovery"
 )
 
 // version 由构建时注入（-ldflags "-X main.version=..."）；默认与 VERSION 文件一致。
@@ -53,6 +55,14 @@ func main() {
 		return
 	}
 	switch args[0] {
+	case "scan-worker":
+		if len(args) != 2 {
+			os.Exit(2)
+		}
+		size, e := strconv.ParseInt(args[1], 10, 64)
+		if e != nil || contentscan.Worker(os.Stdin, os.Stdout, size) != nil {
+			os.Exit(1)
+		}
 	case "run", "serve":
 		if err := run(); err != nil {
 			fmt.Fprintln(os.Stderr, "启动失败：", err)
@@ -105,6 +115,7 @@ func usage(w io.Writer) {
   status             打印运行时状态（服务在跑）或离线静态信息
   admin reset        重置 / 创建管理员账号与口令（离线直连 SQLite）
                      [--username <名>] [--password <口令>]
+  admin recovery     停机转移凭证（init / challenge / seal / rebuild，seal 将永久封存当前源）
   admin backfill-checksums
                      回填历史资产缺失的 sha1/md5（从 blob 流式计算并写库）
                      [--batch <N>] [--all]
@@ -115,7 +126,6 @@ func usage(w io.Writer) {
   admin emit-asset-times
                      为全部资产重新登记带创建/更新时间的资产变更记录
   backup create      生成节点备份包（SQLite 一致性快照 + 内容寻址 blob）
-  admin recovery     停机转移凭证（init / challenge / seal / rebuild，seal 将永久封存当前源）
                      [--mode hot|frozen] [--label <备注>] [--base <基线包标识>]
                      frozen 假定本地写入已停止；运行中请改用 Web 的冻结窗口
                      --base 以该基线包生成增量差包（只含新增 blob 与新 db）
@@ -456,16 +466,6 @@ func run() error {
 		return fmt.Errorf("加载内嵌前端资源：%w", err)
 	}
 
-	handler := newApplicationHandler(cfg, svc, assets)
-	ingressCtx, stopIngress := context.WithCancel(context.Background())
-	defer stopIngress()
-	baseIngress := func(net.Listener) context.Context { return ingressCtx }
-	httpServer := &http.Server{Addr: cfg.HTTPAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, BaseContext: baseIngress}
-	var tlsServer *http.Server
-	if cfg.TLSAddr != "" {
-		tlsServer, err = buildTLSServer(cfg, handler)
-		if err != nil {
-			return fmt.Errorf("配置了 %s 但 TLS 启动失败：%w", config.EnvTLSAddr, err)
 	gate, err := svc.incidentSvc.RecoveryGateStatus(context.Background())
 	if err != nil {
 		return fmt.Errorf("读取恢复隔离状态：%w", err)
@@ -482,6 +482,16 @@ func run() error {
 		cfg.HTTPAddr = "127.0.0.1:0"
 		cfg.TLSAddr = ""
 	}
+	handler := newApplicationHandler(cfg, svc, assets)
+	ingressCtx, stopIngress := context.WithCancel(context.Background())
+	defer stopIngress()
+	baseIngress := func(net.Listener) context.Context { return ingressCtx }
+	httpServer := &http.Server{Addr: cfg.HTTPAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, BaseContext: baseIngress}
+	var tlsServer *http.Server
+	if cfg.TLSAddr != "" {
+		tlsServer, err = buildTLSServer(cfg, handler)
+		if err != nil {
+			return fmt.Errorf("配置了 %s 但 TLS 启动失败：%w", config.EnvTLSAddr, err)
 		}
 		tlsServer.BaseContext = baseIngress
 	}

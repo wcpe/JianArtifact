@@ -304,7 +304,22 @@ func writeCargoErr(c *gin.Context, err error, message string) {
 }
 
 func cargoStatus(err error) int {
+	var review *domain.ReviewRequired
+	if errors.As(err, &review) {
+		return http.StatusConflict
+	}
 	switch {
+	case errors.Is(err, domain.ErrAdmissionUnavailable):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, domain.ErrAdmissionIntegrityRejected):
+		return http.StatusUnprocessableEntity
+	case errors.Is(err, domain.ErrAdmissionForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, domain.ErrAdmissionUnauthenticated):
+		return http.StatusUnauthorized
+	case errors.Is(err, domain.ErrAdmissionLimit):
+		return http.StatusTooManyRequests
+
 	case errors.Is(err, domain.ErrPublishPathDenied):
 		return http.StatusForbidden
 	case errors.Is(err, domain.ErrImmutableRelease), errors.Is(err, domain.ErrConflict):
@@ -325,7 +340,22 @@ func cargoStatus(err error) int {
 }
 
 func cargoCode(err error) string {
+	var review *domain.ReviewRequired
+	if errors.As(err, &review) {
+		return "pending_review"
+	}
 	switch {
+	case errors.Is(err, domain.ErrAdmissionUnavailable):
+		return "admission_unavailable"
+	case errors.Is(err, domain.ErrAdmissionIntegrityRejected):
+		return "admission_rejected"
+	case errors.Is(err, domain.ErrAdmissionForbidden):
+		return "admission_forbidden"
+	case errors.Is(err, domain.ErrAdmissionUnauthenticated):
+		return "unauthenticated"
+	case errors.Is(err, domain.ErrAdmissionLimit):
+		return "admission_limit"
+
 	case errors.Is(err, domain.ErrPublishPathDenied):
 		return "publish_path_denied"
 	case errors.Is(err, domain.ErrImmutableRelease):

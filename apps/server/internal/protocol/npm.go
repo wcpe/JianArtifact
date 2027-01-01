@@ -20,8 +20,8 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/jmoiron/sqlx"
 	"io"
-	"log"
 	"net/http"
 	"path"
 	"strconv"
@@ -466,7 +466,24 @@ func (h *NpmHandler) publish(c *gin.Context, repoName, pkg string) {
 	}
 	packument.Path = pkg
 	planned = append(planned, packument)
-	if _, err := h.assets.PublishAssets(repoName, planned); err != nil {
+	var hook repository.MutationCompletionHook
+	if len(candRows) > 0 {
+		hook = func(tx *sqlx.Tx) error {
+			for i, row := range candRows {
+				if err := h.admission.BindCommit(c.Request.Context(), candPrincipals[i], row)(planned[i])(tx); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	var commitErr error
+	if hook == nil {
+		_, commitErr = h.assets.PublishAssets(repoName, planned)
+	} else {
+		_, commitErr = h.assets.PublishAssetsWithCommitHook(repoName, planned, hook)
+	}
+	if err := commitErr; err != nil {
 		h.auditRejected(c, "npm.publish", repoName, pkg, publishRejectionDetail(err))
 		writeAssetErr(c, err)
 		return
@@ -474,19 +491,6 @@ func (h *NpmHandler) publish(c *gin.Context, repoName, pkg string) {
 	published = true
 	for _, settle := range settles {
 		settle(true)
-	}
-	// 整批已提交：各 tarball 候选同事务标 published 并记录资产号。
-	for i, row := range candRows {
-		var assetID int64
-		for _, a := range planned {
-			if a.Path == row.CanonicalPath {
-				assetID = a.ID
-				break
-			}
-		}
-		if _, markErr := h.admission.MarkPublished(c.Request.Context(), candPrincipals[i], row, assetID); markErr != nil {
-			log.Printf("准入候选提升后标记失败（operation=%s）：%v", row.OperationID, markErr)
-		}
 	}
 	for _, item := range attachments {
 		h.auditPublish(c, "npm.publish", repoName, pkg+"/-/"+item.name, int64(len(item.body)))

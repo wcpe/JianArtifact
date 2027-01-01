@@ -111,7 +111,7 @@ func (s *CargoService) PublishViaAdmission(ctx context.Context, principal *auth.
 // created_at/updated_at 固定为源端时间（在线迁移保留源时间戳）。
 // 索引资产是既有索引与新版本行合并后的衍生内容，保持本地时间语义。
 // quotaExempt 为 true 时本次写入在提交点豁免仓库存储配额（仅迁移导入）。
-func (s *CargoService) publishCargo(ctx context.Context, repoName string, r io.Reader, guard CargoPublishGuard, sourceModified time.Time, quotaExempt bool, admissionPrincipal *auth.Principal) (*CargoPublishResult, error) {
+func (s *CargoService) publishCargo(ctx context.Context, repoName string, r io.Reader, guard CargoPublishGuard, sourceModified time.Time, quotaExempt bool, admissionPrincipal *auth.Principal, migration ...AdmissionCommit) (*CargoPublishResult, error) {
 	repo, err := s.repos.Get(repoName)
 	if err != nil {
 		return nil, err
@@ -207,14 +207,14 @@ func (s *CargoService) publishCargo(ctx context.Context, repoName string, r io.R
 		markQuotaExempt(crateAsset)
 		markQuotaExempt(indexAsset)
 	}
-	if _, err := s.assets.PublishAssets(repoName, []*repository.Asset{crateAsset, indexAsset}); err != nil {
+	hook := commitCandidate(migration, crateAsset)
+	if candRow.OperationID != "" {
+		hook = s.admission.BindCommit(ctx, admissionPrincipal, candRow)(crateAsset)
+	}
+	if _, err := s.assets.publishAssets(repoName, []*repository.Asset{crateAsset, indexAsset}, hook, nil); err != nil {
 		return nil, s.assets.cleanupFailedWrite(indexAsset.BlobHash, s.assets.cleanupFailedWrite(crateAsset.BlobHash, err))
 	}
-	if candRow.OperationID != "" {
-		if _, markErr := s.admission.MarkPublished(ctx, admissionPrincipal, candRow, crateAsset.ID); markErr != nil {
-			return nil, markErr
-		}
-	}
+
 	settle(true)
 	return &CargoPublishResult{Name: name, Version: version, Checksum: checksum, Path: cratePath, Size: int64(crateLen), AssetID: crateAsset.ID}, nil
 }

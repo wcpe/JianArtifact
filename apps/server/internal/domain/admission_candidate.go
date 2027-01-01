@@ -24,6 +24,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
 	"github.com/wcpe/jianartifact/apps/server/internal/blobstore"
 	"github.com/wcpe/jianartifact/apps/server/internal/config"
+	"github.com/wcpe/jianartifact/apps/server/internal/contentscan"
 	"github.com/wcpe/jianartifact/apps/server/internal/persistence"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
@@ -37,9 +38,9 @@ const (
 	admissionMaxTotalPendingBytes int64 = 32 << 30
 	// 安全治理 扫描任务：内置完整性检测版本号与租约。
 	admissionScanEngine        = "builtin-integrity"
-	admissionScanEngineVersion = "1"
-	admissionScanRulesVersion  = "1"
-	admissionScanParserProfile = "generic/1"
+	admissionScanEngineVersion = "3"
+	admissionScanRulesVersion  = "3"
+	admissionScanParserProfile = "generic-archive/3"
 	admissionScanLease         = 60 * time.Second
 )
 
@@ -131,6 +132,7 @@ func (l *admissionPendingCountLimits) effective() admissionPendingCountLimits {
 
 // AdmissionService 登记和追踪私有候选；批准后把字节提升为公开资产。
 type AdmissionService struct {
+	scanner      contentscan.Runner
 	rows         *repository.AdmissionCandidateRepo
 	jobs         *repository.AdmissionScanJobRepo
 	confirmKey   []byte
@@ -157,6 +159,9 @@ type AdmissionService struct {
 	stuckTimeoutSeconds int64
 }
 
+// SetScanRunner 在装配期指定子进程执行器，未指定时使用系统硬隔离。
+func (s *AdmissionService) SetScanRunner(run contentscan.Runner) { s.scanner = run }
+
 // SetAssetService 注入提升发布所需的资产服务（在首个请求前调用）。
 func (s *AdmissionService) SetAssetService(assets *AssetService) { s.assets = assets }
 
@@ -166,7 +171,8 @@ func NewAdmissionService(db *persistence.DB, blobs *blobstore.Store, users *repo
 		panic(err)
 	}
 	svc := &AdmissionService{
-		rows: repository.NewAdmissionCandidateRepo(db), jobs: repository.NewAdmissionScanJobRepo(),
+		scanner: contentscan.RunIsolated,
+		rows:    repository.NewAdmissionCandidateRepo(db), jobs: repository.NewAdmissionScanJobRepo(),
 		confirmKey: ck, users: users, repos: repos, events: repository.NewSecurityEventRepo(db),
 		blobs: blobs, freeze: freeze, bootID: rand.Text(),
 		intake:              make(chan struct{}, config.DefaultAdmissionIntakeConcurrency),
@@ -479,13 +485,29 @@ func (s *AdmissionService) Status(ctx context.Context, principal *auth.Principal
 			}, s.commitWhenWritable)
 			return AdmissionStatus{}, ErrAdmissionUnavailable
 		}
+		var evidence contentscan.Evidence
 		verifyErr := s.blobs.VerifyRegisteredPrivateCandidate(ctx, row.ObjectKey, *row.BlobHash, *row.SizeBytes)
+		if verifyErr == nil {
+			rc, size, e := s.blobs.OpenRegisteredPrivateCandidate(ctx, row.ObjectKey)
+			if e != nil {
+				verifyErr = e
+			} else {
+				evidence, verifyErr = contentscan.Analyze(ctx, rc, size, *row.BlobHash, s.scanner)
+				_ = rc.Close()
+				if errors.Is(verifyErr, contentscan.ErrInvalid) {
+					verifyErr = blobstore.ErrPrivateCandidateIntegrity
+				}
+			}
+		}
 		<-s.verification
 		// 完成事务：租约代次栅栏 + 事实追加 + 候选转态。
 		verdict, integrity, errCode := "approved", "passed", ""
 		switch {
 		case errors.Is(verifyErr, blobstore.ErrPrivateCandidateIntegrity):
 			verdict, integrity, errCode = "rejected", "failed", admissionIntegrityFailed
+		case errors.Is(verifyErr, contentscan.ErrReview):
+			verdict = "pending_review"
+			verifyErr = nil
 		case verifyErr != nil:
 			verdict, integrity = "", "unknown" // 可重试故障退回 queued
 		case time.Now().Unix() >= row.ExpiresUnix:
@@ -506,18 +528,30 @@ func (s *AdmissionService) Status(ctx context.Context, principal *auth.Principal
 				if fv == "" {
 					fv = "rejected"
 				}
+				findings := "[]"
+				if len(evidence.Rules) > 0 {
+					raw, err := json.Marshal(evidence.Rules)
+					if err != nil {
+						return err
+					}
+					findings = string(raw)
+				}
 				if e = s.jobs.InsertFactTx(ctx, tx, repository.AdmissionScanFactRow{
 					JobID: job.JobID, Ordinal: factOrdinal + 1, LeaseGeneration: job.LeaseGeneration,
 					ObjectDigest: *row.BlobHash, CoverageRequired: 1,
 					CoverageCompleted: completed, CoverageMissing: missing, Integrity: integrity,
-					Verdict: fv, Findings: "[]", WorkerID: workerID, ObservedAtUnix: time.Now().UTC().Unix(),
+					Verdict: fv, Findings: findings, WorkerID: workerID, ObservedAtUnix: time.Now().UTC().Unix(),
 				}); e != nil {
 					return e
 				}
 			}
 			if verdict == "" {
 				// 可重试故障或到期：退回队列（到期由下方候选转态处理）。
-				ok, e := s.jobs.RequeueTx(ctx, tx, job.JobID, job.LeaseGeneration, time.Now().UTC(), "retryable", time.Now().UTC())
+				reason := "retryable"
+				if errors.Is(verifyErr, contentscan.ErrBlocked) {
+					reason = "scan_environment_blocked"
+				}
+				ok, e := s.jobs.RequeueTx(ctx, tx, job.JobID, job.LeaseGeneration, time.Now().UTC(), reason, time.Now().UTC())
 				if e != nil {
 					return e
 				}
@@ -540,6 +574,9 @@ func (s *AdmissionService) Status(ctx context.Context, principal *auth.Principal
 			outcome, e = s.transitionStatusTx(ctx, tx, principal, row, "awaiting_review", "")
 			return e
 		}, s.commitWhenWritable)
+		if werr == nil && errors.Is(verifyErr, contentscan.ErrBlocked) {
+			return AdmissionStatus{}, errors.Join(ErrAdmissionUnavailable, contentscan.ErrBlocked)
+		}
 		if werr != nil {
 			if verifyErr != nil && !errors.Is(verifyErr, blobstore.ErrPrivateCandidateIntegrity) {
 				return AdmissionStatus{}, ErrAdmissionUnavailable
@@ -679,42 +716,6 @@ func (s *AdmissionService) transitionStatusTx(ctx context.Context, tx *sqlx.Tx, 
 	}
 	if err := s.rows.TransitionTx(ctx, tx, row, state, code); err != nil {
 		return AdmissionStatus{}, err
-	}
-	row.State, row.ErrorCode, row.TargetVersion = state, code, row.TargetVersion+1
-	return admissionStatus(row), nil
-}
-
-// transitionStatusAdmin 与 transitionStatus 同构，但按操作号取行（管理员可处置他人候选）。
-func (s *AdmissionService) transitionStatusAdmin(ctx context.Context, row repository.AdmissionCandidateRow, state, code string) (AdmissionStatus, error) {
-	err := s.rows.Write(ctx, func(tx *sqlx.Tx) error {
-		current, err := s.rows.GetAnyTx(ctx, tx, row.OperationID)
-		if err != nil {
-			return err
-		}
-		if current.RepositoryID != row.RepositoryID || current.TargetVersion != row.TargetVersion || current.State != row.State {
-			return repository.ErrNotFound
-		}
-		return s.rows.TransitionTx(ctx, tx, row, state, code)
-	}, s.commitWhenWritable)
-	if errors.Is(err, repository.ErrAdmissionCommitUnknown) || errors.Is(err, repository.ErrNotFound) {
-		var observed repository.AdmissionCandidateRow
-		readErr := s.rows.Read(ctx, func(tx *sqlx.Tx) error {
-			r, err := s.rows.GetAnyTx(ctx, tx, row.OperationID)
-			if err == nil {
-				observed = r
-			}
-			return err
-		})
-		if readErr != nil {
-			return AdmissionStatus{}, admissionServiceError(readErr)
-		}
-		if observed.State == state && observed.ErrorCode == code && observed.TargetVersion == row.TargetVersion+1 {
-			return admissionStatus(observed), nil
-		}
-		return AdmissionStatus{}, ErrAdmissionUnavailable
-	}
-	if err != nil {
-		return AdmissionStatus{}, admissionServiceError(err)
 	}
 	row.State, row.ErrorCode, row.TargetVersion = state, code, row.TargetVersion+1
 	return admissionStatus(row), nil
@@ -930,35 +931,26 @@ func (s *AdmissionService) Decide(ctx context.Context, p *auth.Principal, operat
 	if err != nil {
 		return AdmissionStatus{}, err
 	}
-	consumed := false
-	err = s.rows.Write(ctx, func(tx *sqlx.Tx) error {
-		ok, e := s.jobs.ConsumeConfirmationTx(ctx, tx, tokenID, time.Now().UTC())
-		if e != nil {
-			return e
-		}
-		consumed = ok
-		return nil
-	}, s.commitWhenWritable)
-	if err != nil {
-		return AdmissionStatus{}, admissionServiceError(err)
-	}
-	if !consumed {
-		return AdmissionStatus{}, ErrConfirmationStale // 重放
-	}
 	if action == "reject" {
-		return s.transitionStatusAdmin(ctx, row, "rejected", "manual_reject")
+		err = s.rows.Write(ctx, func(tx *sqlx.Tx) error {
+			if e := s.consumeDecisionTx(ctx, tx, p, row, tokenID, false); e != nil {
+				return e
+			}
+			return s.rows.TransitionTx(ctx, tx, row, "rejected", "manual_reject")
+		}, s.commitWhenWritable)
+		if err != nil {
+			return AdmissionStatus{}, err
+		}
+		row.State = "rejected"
+		row.ErrorCode = "manual_reject"
+		row.TargetVersion++
+		return admissionStatus(row), nil
 	}
-	// 提升前业务复核：候选必须仍处送审态且未过期，原发起人须仍持目标仓发布权——
-	// 确认令牌只复核令牌要素，不替代提升点的授权与时效裁决。
-	if row.State != "awaiting_review" || (row.ExpiresUnix > 0 && row.ExpiresUnix <= time.Now().Unix()) {
-		return AdmissionStatus{}, ErrConfirmationStale
+	if s.assets == nil {
+		return AdmissionStatus{}, ErrAdmissionUnavailable
 	}
 	if err := s.recheckInitiatorPublish(ctx, row); err != nil {
 		return AdmissionStatus{}, err
-	}
-	// approve：隔离区外先做字节搬运（私有→内容寻址活动存储），再同事务标 published。
-	if s.assets == nil {
-		return AdmissionStatus{}, ErrAdmissionUnavailable
 	}
 	if err := s.blobs.VerifyRegisteredPrivateCandidate(ctx, row.ObjectKey, *row.BlobHash, *row.SizeBytes); err != nil {
 		return AdmissionStatus{}, admissionServiceError(err)
@@ -972,12 +964,33 @@ func (s *AdmissionService) Decide(ctx context.Context, p *auth.Principal, operat
 	if err != nil {
 		return AdmissionStatus{}, ErrAdmissionUnavailable
 	}
-	asset, err := s.assets.Put(repo.Name, row.CanonicalPath, io.LimitReader(rc, size), row.ContentType)
+	// 不能将需要协议专用索引或清单的包当作裸文件人工提升。
+	if repo.Format != "raw" && repo.Format != "maven" {
+		return AdmissionStatus{}, ErrAdmissionDecisionRejected
+	}
+	asset, err := s.assets.PutWithCommitHook(repo.Name, row.CanonicalPath, io.LimitReader(rc, size), row.ContentType, func(a *repository.Asset) repository.MutationCompletionHook {
+		return func(tx *sqlx.Tx) error {
+			if a.RepositoryID != row.RepositoryID || a.Size != *row.SizeBytes || a.BlobHash != *row.BlobHash || a.Path != row.CanonicalPath {
+				return ErrConfirmationStale
+			}
+			if e := s.consumeDecisionTx(ctx, tx, p, row, tokenID, true); e != nil {
+				return e
+			}
+			id, e := s.rows.PublishedAssetIDTx(ctx, tx, *a, repo.Format)
+			if e != nil {
+				return e
+			}
+			row.PublishedAssetID = &id
+			return s.rows.TransitionTx(ctx, tx, row, "published", "")
+		}
+	})
 	if err != nil {
-		return AdmissionStatus{}, admissionServiceError(err)
+		return AdmissionStatus{}, err
 	}
 	row.PublishedAssetID = &asset.ID
-	return s.transitionStatusAdmin(ctx, row, "published", "")
+	row.State = "published"
+	row.TargetVersion++
+	return admissionStatus(row), nil
 }
 
 // recheckInitiatorPublish 提升点复核：原发起人当前必须仍是活动账号且持目标仓
@@ -1164,6 +1177,14 @@ func (s *AdmissionService) IntakeCandidate(ctx context.Context, principal *auth.
 	if row.State != status.State || row.TargetVersion != status.TargetVersion || row.BootID != s.bootID {
 		return repository.AdmissionCandidateRow{}, ErrAdmissionUnavailable
 	}
+	if err = s.requireAutomatic(ctx, row); err != nil {
+		// 只有明确待人工审核的记录占用私有配额，损坏或无有效回执时关闭本次已确认的版本。
+		var review *ReviewRequired
+		if !errors.As(err, &review) {
+			abort(status)
+		}
+		return repository.AdmissionCandidateRow{}, err
+	}
 	return row, nil
 }
 
@@ -1177,6 +1198,9 @@ func (s *AdmissionService) IntakeInternalCandidate(ctx context.Context, principa
 func (s *AdmissionService) PromoteBytes(ctx context.Context, row repository.AdmissionCandidateRow) (io.ReadCloser, int64, error) {
 	if row.State != "awaiting_review" || row.BlobHash == nil || row.SizeBytes == nil {
 		return nil, 0, ErrAdmissionUnavailable
+	}
+	if err := s.requireAutomatic(ctx, row); err != nil {
+		return nil, 0, err
 	}
 	if err := s.blobs.VerifyRegisteredPrivateCandidate(ctx, row.ObjectKey, *row.BlobHash, *row.SizeBytes); err != nil {
 		return nil, 0, ErrAdmissionUnavailable
