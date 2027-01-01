@@ -76,17 +76,17 @@ func NewStore(root string) *Store {
 // 写入过程：临时文件 + 边写边算哈希（sha256/sha1/md5 三路并行）-> 命中已有内容则去重丢弃 -> 否则原子 rename 落盘。
 // sha256 仍为内容寻址键，sha1/md5 供 asset 表登记，均在写入时一次算完，不在读路径现算。
 func (s *Store) Put(r io.Reader) (hash, sha1sum, md5sum string, size int64, err error) {
-	return s.put(r, false)
+	return s.put(r, false, "")
 }
 
 // PutStaged 将内容流式写入活动存储，并在内容对活动视图可见前登记暂存保护。
 // 调用方必须在资产引用成功落库或明确放弃该内容后调用 ReleaseStaged；GC 会跳过
 // 仍受保护的 hash，避免“blob 已落盘但元数据尚未提交”期间被删除。
 func (s *Store) PutStaged(r io.Reader) (hash, sha1sum, md5sum string, size int64, err error) {
-	return s.put(r, true)
+	return s.put(r, true, "")
 }
 
-func (s *Store) put(r io.Reader, staged bool) (hash, sha1sum, md5sum string, size int64, err error) {
+func (s *Store) put(r io.Reader, staged bool, expected string) (hash, sha1sum, md5sum string, size int64, err error) {
 	tmpDir := filepath.Join(s.root, tmpDirName)
 	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
 		return "", "", "", 0, fmt.Errorf("创建临时目录：%w", err)
@@ -116,6 +116,9 @@ func (s *Store) put(r io.Reader, staged bool) (hash, sha1sum, md5sum string, siz
 	}
 
 	hash = hex.EncodeToString(sha256Hasher.Sum(nil))
+	if expected != "" && expected != hash {
+		return "", "", "", 0, errCorrupt
+	}
 	sha1sum = hex.EncodeToString(sha1Hasher.Sum(nil))
 	md5sum = hex.EncodeToString(md5Hasher.Sum(nil))
 	if staged {

@@ -1183,6 +1183,30 @@ func storageBackend() (string, error) {
 	return backend, nil
 }
 
+// OfflineStorage 拒绝猜测实例，避免为校验生成密钥、目录或空数据库。
+func OfflineStorage() (*Config, error) {
+	raw := strings.TrimSpace(os.Getenv(EnvDataDir))
+	if raw == "" {
+		return nil, fmt.Errorf("请显式指定 JIAN_DATA_DIR")
+	}
+	dir, err := absDataDir(raw)
+	if err != nil {
+		return nil, err
+	}
+	dbPath := filepath.Join(dir, dbFileName)
+	if info, e := os.Lstat(dbPath); e != nil || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("数据目录内没有可用的实例数据库")
+	}
+	backend, err := storageBackend()
+	if err != nil {
+		return nil, err
+	}
+	return &Config{DataDir: dir, DBPath: dbPath, BlobDir: filepath.Join(dir, blobDirName),
+		BlobBackend: backend,
+		S3:          s3Config(),
+	}, nil
+}
+
 // S3Config 通过运行环境注入，不写入数据库或运维输出。
 type S3Config struct {
 	Endpoint, Region, Bucket, Prefix string

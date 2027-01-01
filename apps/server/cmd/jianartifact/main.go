@@ -89,6 +89,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "探活失败：", err)
 			os.Exit(1)
 		}
+	case "storage", "integrity":
+		if err := offlineStorage(args); err != nil {
+			fmt.Fprintln(os.Stderr, "存储操作失败：", err)
+			os.Exit(1)
+		}
 	case "mirror":
 		if err := mirror.Run(args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, "镜像操作失败：", err)
@@ -154,6 +159,8 @@ func usage(w io.Writer) {
                      交互终端下目标非空会二次确认，--yes 跳过；无 TTY 时
                      --overwrite 即视为已确认。导入后需重启服务方可生效。
   healthcheck        对本地 /readyz 探活，供容器健康检查
+  storage migrate --from local|s3 --to s3|local [--apply]  停机迁移（默认预演）
+  integrity verify [--backend local|s3]  离线全量校验
   mirror fetch|verify|sync  预取、离线验证及同步锁文件制品包（JIAN_TOKEN）
   query repos|ls|find|get|usage|api
                      远程查询远端实例（内容类型校验：收到前端页面立即非零退出）

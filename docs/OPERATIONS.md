@@ -324,6 +324,21 @@
 2. 将整个包目录转运到隔离区，使用独立可信渠道核对清单本身，运行 `jianartifact mirror verify --dir ./bundle`。此命令无需网络和令牌。
 3. 改用目标写入令牌，运行 `jianartifact mirror sync --dir ./bundle --base https://target.example/repository/hosted`。先验证全部内容，再逐项上传。中途失败已有写入会保留，重跑仍受目标重复发布策略约束。命令不跟随重定向，不传递来源凭据。
 
+#### 停机校验与存储迁移
+
+先停止写入、创建一致性备份并停止服务，显式设置 `JIAN_DATA_DIR` 与对应 S3 环境变量。命令持有节点独占锁，拒绝在恢复、隔离或存在未完成资产事务时继续。以本地迁出为例，按顺序运行以下命令。
+
+```sh
+jianartifact integrity verify --backend local
+jianartifact storage migrate --from local --to s3
+jianartifact storage migrate --from local --to s3 --apply
+jianartifact integrity verify --backend s3
+```
+
+校验逐项核对在用、可恢复回收站和仍有实体内容的证据保全引用，并遍历所有活动对象。JSON 输出包括检查数 Checked、缺失 Missing、损坏 Corrupt、孤儿 Orphans、不可读 Unreadable 与目标冲突 Conflicts。孤儿保留并参与复制。缺失、损坏、读取异常或冲突导致非零退出。
+
+迁移默认预演，列出待复制数量 Pending。执行前全量核对，执行后复读目标，已匹配 Matched 的对象可跳过。确认目标校验通过后，手动设置 `JIAN_BLOB_BACKEND=s3` 再启动并抽查下载。迁移不改配置、不删源、不搬迁本地数据库或私有候选。反向操作对调 local 和 s3；切换后如有写入，须再次停机反向同步并复验后再回退。
+
 ### 1.2 节点搬迁（替代原主备复制）
 
 节点搬迁的唯一手段是**一致性备份包**：旧实例生成包 → 传输 → 新实例导入 → 重启替换 → 校验。没有节点角色、配对仪式、水位或复制凭据。操作步骤见 §3.2（包格式与生成）、§3.3（Cutover 顺序）、§5.2（备份）与 §5.3（导入）。
