@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # JianArtifact 真实服务 HTTP 压测一键复跑（k6）——Linux / macOS 版（Git Bash 亦可）。
 #
-# 与 scripts/load/run.ps1 同流程、报告字段名与语义等价，但实现不同源；已知差异记录在脚本尾部
-# 与 docs/OPERATIONS.md §8.3（Windows 下请优先用 .ps1）：
+# 各平台共享入口，Windows 下使用 Git Bash。
 #   构建 dev-only 压测 harness → 启动并等待就绪 → 跑 k6 场景 →
 #   期间紧密采样 /metrics（含在途并发峰值）→ 采集桩上游回源计数前后值 →
 #   写出结构化基线报告到 dist/load-reports/<场景>-<时间戳>.json → 收尾清理。
@@ -34,7 +33,7 @@ usage() {
   -d, --duration <时长>    压测时长（默认 30s；singleflight 场景忽略）
   -p, --pool <N>           键池大小 = 预期冷回源次数（默认 32）
       --harness-args <串>  额外透传给 harness 的参数
-      --k6 <路径>          k6 可执行文件（默认取 $K6_BIN，再找 PATH）
+      --k6 <路径>          k6 可执行文件（默认取 ${K6_BIN}，再找 PATH）
       --report-dir <目录>  报告目录（默认 <仓库根>/dist/load-reports）
       --keep-artifacts     保留临时目录（排查用；日志含本次运行的临时令牌）
   -h, --help               显示本帮助
@@ -676,7 +675,7 @@ handshake=""
 for _ in $(seq 1 300); do
   handshake="$(grep -m1 '^{"harness"' "$harness_out" 2>/dev/null || true)"
   if [ -n "$handshake" ]; then break; fi
-  kill -0 "$harness_pid" 2>/dev/null || fail "harness 在打印握手信息前退出，请查看 $harness_err。" 3
+  kill -0 "$harness_pid" 2>/dev/null || fail "harness 在打印握手信息前退出，请查看 ${harness_err}。" 3
   sleep 0.2
 done
 [ -n "$handshake" ] || fail "等待 harness 握手信息超时（60s）。" 3
@@ -696,7 +695,7 @@ fi
 # 握手行落盘一份：stats_field 按单行 JSON 取标量，报告与 k6 环境变量都从这里取播种参数。
 printf '%s\n' "$handshake" >"$temp_dir/handshake.json"
 handshake_file="$temp_dir/handshake.json"
-# 播种参数（与 run.ps1 同源）：必须连同 baseUrl / 令牌一起注入 k6。
+# 播种参数（由 harness 握手提供）：必须连同 baseUrl / 令牌一起注入 k6。
 # 少了它们，lib.js 会退回自己的默认值——改了 harness 的 -small-objects / -big-bytes 等参数时，
 # 场景就会按默认口径跑（读写键池错位），报告数字与实测条件不符。
 seed_hosted="$(stat_string "$handshake_file" hosted)"
@@ -714,7 +713,7 @@ for _ in $(seq 1 150); do
   sleep 0.2
 done
 [ "$code" = "200" ] || fail "等待 $ready_url 就绪超时（30s）。" 3
-echo "    harness 就绪：$base_url（桩上游 $upstream_url，runId $run_id）"
+echo "    harness 就绪：${base_url}（桩上游 ${upstream_url}，runId ${run_id}）"
 
 curl -s -m 5 "$stats_url" >"$temp_dir/stats.before.json" || fail "读取 $stats_url 失败。" 3
 
@@ -728,7 +727,7 @@ k6_args=(run
   -e "VUS=$vus"
   -e "POOL=$pool"
   -e "K6_REPORT_PATH=$k6_report_path")
-# 播种参数逐个注入（与 run.ps1 同源）：取不到的跳过，让 lib.js 用默认值兜底。
+# 播种参数逐个注入（由 harness 握手提供）：取不到的跳过，让 lib.js 用默认值兜底。
 for pair in \
   "HOSTED_REPO:$seed_hosted" \
   "PROXY_REPO:$seed_proxy" \
@@ -746,7 +745,7 @@ done
 if [ -n "$duration" ]; then k6_args+=(-e "DURATION=$duration"); fi
 k6_args+=("$repo_root/scripts/load/scenarios/$scenario.js")
 
-echo "==> 运行 k6 场景 $scenario（VUS=$vus，DURATION=$duration，POOL=$pool）"
+echo "==> 运行 k6 场景 ${scenario}（VUS=${vus}，DURATION=${duration}，POOL=${pool}）"
 k6_started_epoch="$(date +%s)"
 (cd "$repo_root" && "$k6_exe" "${k6_args[@]}") >"$k6_out" 2>"$k6_err" &
 k6_pid=$!
@@ -776,7 +775,7 @@ harness_stopped_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 # 4. 汇总报告
 # ---------------------------------------------------------------------------
 if [ ! -s "$k6_report_path" ]; then
-  fail "k6 未产出结构化结果（$k6_report_path）。" 3
+  fail "k6 未产出结构化结果（${k6_report_path}）。" 3
 fi
 
 stats_before="$temp_dir/stats.before.json"
@@ -1099,7 +1098,7 @@ fi
 # 5. 控制台摘要（中文）：关键数字与判定
 # ---------------------------------------------------------------------------
 echo ""
-echo "==> 基线摘要（$scenario）"
+echo "==> 基线摘要（${scenario}）"
 for metric in $(awk '
     /^  "metrics": \{/ { inmetrics = 1; next }
     inmetrics && /^  \},?$/ { inmetrics = 0 }
@@ -1119,30 +1118,30 @@ for metric in $(awk '
     "$(json_get "$k6_report_path" "metrics.$metric.p95")" \
     "$(json_get "$k6_report_path" "metrics.$metric.p99")"
 done
-echo "    吞吐：$ops_per_sec ops/s，$mb_per_sec MB/s（测量窗口 ${window_seconds}s，来源 $window_source）"
+echo "    吞吐：$ops_per_sec ops/s，$mb_per_sec MB/s（测量窗口 ${window_seconds}s，来源 ${window_source}）"
 echo "    参考口径（k6 全程 ${wall_clock_seconds}s）：$wall_clock_ops_per_sec ops/s"
 echo "    错误率：$error_rate"
-echo "    /metrics 在途并发峰值：$in_flight_peak（采样 $sample_count 次）"
+echo "    /metrics 在途并发峰值：${in_flight_peak}（采样 $sample_count 次）"
 echo "    堆峰值 ${peak_heap} 字节，采样基线 ${base_heap} 字节，增长 $heap_growth 字节"
 echo "    桩上游回源次数：$upstream_fetches"
 while IFS= read -r line; do
   if [ -n "$line" ]; then echo "    判定：$line"; fi
 done <"$verdict_file"
-echo "    收尾：优雅关停请求=$shutdown_requested，等待 ${shutdown_waited_millis}ms，强杀=$shutdown_forced"
+echo "    收尾：优雅关停请求=${shutdown_requested}，等待 ${shutdown_waited_millis}ms，强杀=$shutdown_forced"
 if [ "$failure_count" -gt 0 ]; then
   # 失败取证：k6 的原文已在上方 stderr 里，这里给一条汇总，避免被压测输出淹没。
   echo "    失败取证：$failure_count 条（status / path / 次数 / 响应体片段）"
   cat "$temp_dir/failures.summary" 2>/dev/null || true
 fi
 if [ "$json_self_check_ok" -eq 1 ]; then
-  echo "    JSON 自检通过（$json_validator）：$(basename "$final_report_path")"
+  echo "    JSON 自检通过（${json_validator}）：$(basename "$final_report_path")"
 fi
 echo "==> 报告：$final_report_path"
 if [ "$exit_code" -ne 0 ]; then
-  echo "k6 退出码 $exit_code：请查看上方 k6 输出。" >&2
+  echo "k6 退出码 ${exit_code}：请查看上方 k6 输出。" >&2
 fi
 if [ "$json_self_check_ok" -eq 0 ] && [ -n "$json_validator" ]; then
-  echo "错误：报告不是合法 JSON（自检工具 $json_validator）：$final_report_path" >&2
+  echo "错误：报告不是合法 JSON（自检工具 ${json_validator}）：$final_report_path" >&2
   exit 5
 fi
 if [ "$wrapper_exit" -eq 4 ]; then

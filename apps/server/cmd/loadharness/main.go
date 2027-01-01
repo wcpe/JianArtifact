@@ -73,7 +73,7 @@ import (
 // 不冒充任何发布版本号。
 const harnessVersion = "loadharness"
 
-// 构建来源标识：由包装脚本在构建时经 -ldflags 注入（scripts/load/run.ps1 / run.sh 传
+// 构建来源标识：由包装脚本在构建时经 -ldflags 注入（scripts/load/run.sh 传
 // -X main.buildCommit=... -X main.buildBranch=... -X main.buildDirty=...）。
 // 缺省值是 "unknown" 而不是空串：手工 go build 时不注入也照常工作，
 // 同时报告与自检端点上一眼能看出「这份二进制没有来源标识」，而不是被读成「没有脏改动」。
