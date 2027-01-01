@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T17:01:04.759Z",
+  "generatedAt": "2027-01-01T14:27:58.232Z",
   "go": [
     {
       "name": "github.com/apapsch/go-jsonmerge/v2",
@@ -30,6 +30,12 @@
       "version": "v0.5.0",
       "license": "Apache-2.0",
       "author": "bytedance"
+    },
+    {
+      "name": "github.com/cespare/xxhash/v2",
+      "version": "v2.3.0",
+      "license": "MIT",
+      "author": "cespare"
     },
     {
       "name": "github.com/cloudwego/base64x",
@@ -152,9 +158,21 @@
       "author": "json-iterator"
     },
     {
+      "name": "github.com/klauspost/compress",
+      "version": "v1.20.2",
+      "license": "Apache-2.0",
+      "author": "klauspost"
+    },
+    {
       "name": "github.com/klauspost/cpuid/v2",
-      "version": "v2.3.0",
+      "version": "v2.4.0",
       "license": "MIT",
+      "author": "klauspost"
+    },
+    {
+      "name": "github.com/klauspost/crc32",
+      "version": "v1.3.0",
+      "license": "BSD-3-Clause",
       "author": "klauspost"
     },
     {
@@ -174,6 +192,24 @@
       "version": "v0.0.24",
       "license": "MIT",
       "author": "mattn"
+    },
+    {
+      "name": "github.com/minio/crc64nvme",
+      "version": "v1.1.1",
+      "license": "Apache-2.0",
+      "author": "minio"
+    },
+    {
+      "name": "github.com/minio/md5-simd",
+      "version": "v1.1.2",
+      "license": "Apache-2.0",
+      "author": "minio"
+    },
+    {
+      "name": "github.com/minio/minio-go/v7",
+      "version": "v7.4.1",
+      "license": "Apache-2.0",
+      "author": "minio"
     },
     {
       "name": "github.com/modern-go/concurrent",
@@ -201,9 +237,15 @@
     },
     {
       "name": "github.com/pelletier/go-toml/v2",
-      "version": "v2.2.4",
+      "version": "v2.4.3",
       "license": "MIT",
       "author": "pelletier"
+    },
+    {
+      "name": "github.com/philhofer/fwd",
+      "version": "v1.2.0",
+      "license": "MIT",
+      "author": "philhofer"
     },
     {
       "name": "github.com/quic-go/qpack",
@@ -224,6 +266,18 @@
       "author": "remyoudompheng"
     },
     {
+      "name": "github.com/rs/xid",
+      "version": "v1.6.0",
+      "license": "MIT",
+      "author": "rs"
+    },
+    {
+      "name": "github.com/tinylib/msgp",
+      "version": "v1.6.4",
+      "license": "MIT",
+      "author": "tinylib"
+    },
+    {
       "name": "github.com/twitchyliquid64/golang-asm",
       "version": "v0.15.1",
       "license": "BSD-3-Clause",
@@ -242,10 +296,22 @@
       "author": "vjeantet"
     },
     {
+      "name": "github.com/zeebo/xxh3",
+      "version": "v1.1.0",
+      "license": "BSD-2-Clause",
+      "author": "zeebo"
+    },
+    {
       "name": "go.mongodb.org/mongo-driver/v2",
       "version": "v2.5.0",
       "license": "Apache-2.0",
       "author": "mongo-driver"
+    },
+    {
+      "name": "go.yaml.in/yaml/v3",
+      "version": "v3.0.5",
+      "license": "MIT",
+      "author": "yaml"
     },
     {
       "name": "golang.org/x/arch",
@@ -297,9 +363,15 @@
     },
     {
       "name": "google.golang.org/protobuf",
-      "version": "v1.36.10",
+      "version": "v1.36.12",
       "license": "BSD-3-Clause",
       "author": "protobuf"
+    },
+    {
+      "name": "gopkg.in/ini.v1",
+      "version": "v1.67.3",
+      "license": "Apache-2.0",
+      "author": "ini.v1"
     },
     {
       "name": "modernc.org/libc",

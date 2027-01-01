@@ -80,7 +80,13 @@ func (s *StorageHealthService) Snapshot() (StorageHealth, error) {
 					return nil
 				}
 				health.OrphanBlobs++
-				if info, statErr := os.Stat(s.blobPath(blobRoot, hash)); statErr == nil {
+				if store, ok := s.blobs.(interface{ Size(string) (int64, error) }); ok {
+					size, err := store.Size(hash)
+					if err != nil {
+						return err
+					}
+					health.OrphanBlobBytes += size
+				} else if info, statErr := os.Stat(s.blobPath(blobRoot, hash)); statErr == nil {
 					health.OrphanBlobBytes += info.Size()
 				}
 				return nil

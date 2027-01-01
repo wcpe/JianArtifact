@@ -31,6 +31,7 @@ import (
 
 // appServices 汇集装配后的持久化连接、领域服务与鉴权依赖，供 run 及 CLI 子命令复用。
 type appServices struct {
+	blobs                *blobstore.Store
 	db                   *persistence.DB
 	mihomoBinAPIEnabled  bool // 部署期授权（JIAN_MIHOMO_BIN_API）：是否开放经设置 API 写入 mihomo 路径
 	users                *repository.UserRepo
@@ -127,8 +128,26 @@ func withStaleWorkDirCleanup() serviceOption {
 	return func(o *serviceOptions) { o.staleWorkDirGC = true }
 }
 
+func configuredStore(cfg *config.Config, backend string) (*blobstore.Store, error) {
+	switch backend {
+	case "", "local":
+		return blobstore.NewStore(cfg.BlobDir), nil
+	case "s3":
+		return blobstore.NewS3Store(cfg.BlobDir, blobstore.S3Options{
+			Endpoint: cfg.S3.Endpoint, Bucket: cfg.S3.Bucket, Prefix: cfg.S3.Prefix,
+			Region: cfg.S3.Region, AccessKey: cfg.S3.AccessKey, SecretKey: cfg.S3.SecretKey,
+		})
+	default:
+		return nil, fmt.Errorf("未知存储后端")
+	}
+}
+
 func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, error) {
 	// 服务与离线维护共用源端封存边界，避免停机签发后再改动旧时代账号。
+	blobs, err := configuredStore(cfg, cfg.BlobBackend)
+	if err != nil {
+		return nil, err
+	}
 	if err := recovery.New(cfg.DataDir).CheckSource(); err != nil {
 		return nil, err
 	}
@@ -169,7 +188,7 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	migrationTaskRepo := repository.NewMigrationTaskRepo(db)
 
 	jwtMgr := auth.NewJWTManager(cfg.JWTSecret)
-	blobs := blobstore.NewStore(cfg.BlobDir)
+
 	upstreamClient := upstream.NewClient(cfg.UpstreamTimeout)
 	settingRepo := repository.NewSettingRepo(db)
 	settingSvc := domain.NewSettingService(settingRepo)
@@ -257,7 +276,7 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	outboundProxySvc.SetBusinessWriteGate(freeze)
 	// 导入编排（校验 → 合并 blob → 暂存 db → 写 restore.pending）；
 	// 真正的数据库替换由启动期 ApplyPendingRestore 在 persistence.Open 之前完成。
-	restoreSvc := domain.NewRestoreService(db, cfg.DataDir, cfg.DBPath, cfg.BlobDir)
+	restoreSvc := domain.NewRestoreServiceWithStore(db, cfg.DataDir, cfg.DBPath, blobs)
 	// 复制退役后节点不再是 standby，启动恢复走本地资产操作恢复路径。
 	if err := assetSvc.RecoverMutationIntents(); err != nil {
 		_ = db.Close()
@@ -724,6 +743,7 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	registerAdmissionReapJob(schedulerSvc, time.Minute, admissionSvc.ReapStale)
 
 	return &appServices{
+		blobs:                blobs,
 		db:                   db,
 		mihomoBinAPIEnabled:  cfg.MihomoBinAPIEnabled,
 		users:                userRepo,

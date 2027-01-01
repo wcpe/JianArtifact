@@ -253,6 +253,8 @@ const (
 
 // Config 是解析后的运行配置。路径均为绝对化后的结果，便于日志与探错一致。
 type Config struct {
+	BlobBackend            string
+	S3                     S3Config
 	DataDir                string          // 数据根目录（SQLite 与 blob 存放）
 	HTTPAddr               string          // HTTP 监听地址
 	SourcePolicy           auditctx.Policy // 服务端显式可信代理策略；零值不信任转发头
@@ -432,6 +434,10 @@ func Load() (*Config, error) {
 	if resolved.EnvFileContent != "" {
 		applyEnvFileDefaults(resolved.EnvFileContent)
 	}
+	backend, err := storageBackend()
+	if err != nil {
+		return nil, err
+	}
 	sourcePolicy, err := loadSourcePolicy()
 	if err != nil {
 		return nil, err
@@ -488,6 +494,8 @@ func Load() (*Config, error) {
 		SourcePolicy:                     sourcePolicy,
 		DBPath:                           filepath.Join(absData, dbFileName),
 		BlobDir:                          blobDir,
+		BlobBackend:                      backend,
+		S3:                               s3Config(),
 		JWTSecret:                        secret,
 		MigrationCredentialKey:           migrationCredentialKey,
 		MfaFactorKey:                     mfaFactorKey,
@@ -1161,4 +1169,30 @@ func loadOrCreateNamedKey(dataDir, envName, fileName, label string) ([]byte, err
 	}
 	fmt.Fprintf(os.Stderr, "警告：未设置 %s，已在 %s 生成并持久化随机%s密钥；生产环境建议显式配置。\n", envName, keyPath, label)
 	return key, nil
+}
+
+func storageBackend() (string, error) {
+	backend := strings.TrimSpace(os.Getenv("JIAN_BLOB_BACKEND"))
+	if backend == "" {
+		backend = "local"
+	}
+	if backend != "local" && backend != "s3" {
+		return "", fmt.Errorf("JIAN_BLOB_BACKEND 仅支持 local 或 s3")
+	}
+
+	return backend, nil
+}
+
+// S3Config 通过运行环境注入，不写入数据库或运维输出。
+type S3Config struct {
+	Endpoint, Region, Bucket, Prefix string
+	AccessKey, SecretKey             string
+}
+
+func s3Config() S3Config {
+	return S3Config{
+		Endpoint: os.Getenv("JIAN_S3_ENDPOINT"), Bucket: os.Getenv("JIAN_S3_BUCKET"),
+		Prefix: os.Getenv("JIAN_S3_PREFIX"), Region: os.Getenv("JIAN_S3_REGION"),
+		AccessKey: os.Getenv("JIAN_S3_ACCESS_KEY"), SecretKey: os.Getenv("JIAN_S3_SECRET_KEY"),
+	}
 }

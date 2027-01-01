@@ -229,7 +229,7 @@ func blobWritableCheck(blobDir string) httpserver.ReadinessCheck {
 // newApplicationHandler 按启动期格式集合构造完整 HTTP 服务。
 // 未启用格式不构造其专属 handler，也不注册其原生协议路由。
 func newApplicationHandler(cfg *config.Config, svc *appServices, assets fs.FS) http.Handler {
-	checks := []func() error{svc.db.Ping, blobWritableCheck(cfg.BlobDir)}
+	checks := []func() error{svc.db.Ping, blobWritableCheck(cfg.BlobDir), svc.blobs.Probe}
 	// 允许访问的域名白名单（后台设置，节点本地；空列表不限制）。
 	allowedHosts := func() []string { return svc.settingSvc.AllowedHostsList() }
 	// 回源 Token 校验（后台「设置-安全防护」；节点本地，运行时生效）。
@@ -299,6 +299,7 @@ func newApplicationHandler(cfg *config.Config, svc *appServices, assets fs.FS) h
 		httpserver.WithIngressGate(&svc.ingressGate),
 		httpserver.WithReadinessCheck(svc.db.Ping),
 		httpserver.WithReadinessCheck(blobWritableCheck(cfg.BlobDir)),
+		httpserver.WithReadinessCheck(svc.blobs.Probe),
 		httpserver.WithWriteFreeze(svc.freeze.State),                              // 运行时写入冻结窗口（未冻结时中间件为空操作）
 		httpserver.WithIncidentWriteLockGate(apiHandlers.IncidentWriteLockGate()), // 事故写锁入口裁决
 		httpserver.WithHandlers(apiHandlers),
