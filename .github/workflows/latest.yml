@@ -11,27 +11,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  dispatch-release:
-    runs-on: ubuntu-latest
+  release:
+    # 调用方限定令牌权限上限，具体的写权限由发布任务分别申请。
     permissions:
-      actions: write
-      contents: read
-    steps:
-      - name: 触发发布流水线并等待完成
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TARGET_SHA: ${{ github.sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
-            -f channel=latest \
-            -f ref="$TARGET_SHA"
-          run_id=""
-          for _ in $(seq 1 30); do
-            run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-            [[ -n "$run_id" ]] && break
-            sleep 2
-          done
-          [[ -n "$run_id" ]] || { echo "未找到 latest 发布运行" >&2; exit 1; }
-          gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --exit-status
+      contents: write
+      packages: write
+    uses: ./.github/workflows/release.yml
+    with:
+      channel: latest
+      ref: ${{ github.sha }}

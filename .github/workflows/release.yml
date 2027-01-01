@@ -2,7 +2,11 @@
 name: Release
 
 on:
-  workflow_dispatch:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+  workflow_call:
     inputs:
       ref:
         description: "要发布的分支、tag 或 commit SHA"
@@ -21,15 +25,13 @@ on:
         required: false
         type: string
 
-
 concurrency:
   # 同 ref 串行，避免预览版资产互相覆盖打架
-  group: release-${{ github.workflow }}-${{ github.ref }}
+  group: release-${{ inputs.channel == 'latest' && 'latest' || inputs.channel == 'dev' && 'dev' || github.ref }}
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 env:
   REGISTRY: ghcr.io
@@ -41,6 +43,7 @@ env:
 # 测试分片与 ci.yml 同矩阵。
 jobs:
   fr-numbers:
+    needs: resolve-meta
     name: 规范门禁
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -48,11 +51,13 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.resolve-meta.outputs.target_sha }}
+          persist-credentials: false
       - name: 需求编号不得进入代码
         run: bash scripts/check-fr-numbers.sh
 
   frontend:
+    needs: resolve-meta
     name: 前端质量门
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -60,7 +65,8 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.resolve-meta.outputs.target_sha }}
+          persist-credentials: false
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
       - name: 安装 Node.js
@@ -98,6 +104,7 @@ jobs:
           key: slow-history-${{ github.run_id }}-${{ github.run_attempt }}
 
   build-dist:
+    needs: resolve-meta
     name: 构建前端产物
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -105,7 +112,8 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.resolve-meta.outputs.target_sha }}
+          persist-credentials: false
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
       - name: 安装 Node.js
@@ -127,14 +135,15 @@ jobs:
 
   go-static:
     name: 后端静态检查
-    needs: build-dist
+    needs: [resolve-meta, build-dist]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.resolve-meta.outputs.target_sha }}
+          persist-credentials: false
       - name: 安装 Go
         id: setup-go
         uses: actions/setup-go@v7
@@ -167,7 +176,7 @@ jobs:
   # 目前 4 片（api / repository / domain / 其余），最慢分片决定后端测试墙上时间。
   go-test:
     name: 后端测试（${{ matrix.shard }}）
-    needs: build-dist
+    needs: [resolve-meta, build-dist]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -178,7 +187,8 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.resolve-meta.outputs.target_sha }}
+          persist-credentials: false
       - name: 安装 Go
         uses: actions/setup-go@v7
         with:
@@ -202,10 +212,10 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
+  # 仅在这里解析可移动的分支名。质量门、制品与镜像都检出同一个提交。
   resolve-meta:
     name: 解析版本元数据
     runs-on: ubuntu-latest
-    needs: [fr-numbers, frontend, build-dist, go-static, go-test]
     outputs:
       channel: ${{ steps.meta.outputs.channel }}
       is_preview: ${{ steps.meta.outputs.is_preview }}
@@ -220,7 +230,8 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
           fetch-depth: 0
 
       - name: 计算版本与发布目标
@@ -244,6 +255,8 @@ jobs:
           echo "target_sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
 
           if [[ "$CHANNEL" == "latest" ]]; then
+            [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$TARGET_SHA" == "$GITHUB_SHA" ]] || exit 1
+            [[ "$BASE" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
             VER="${BASE}-latest.${SHORT_SHA}"
             echo "channel=latest" >> "$GITHUB_OUTPUT"
             echo "is_preview=true" >> "$GITHUB_OUTPUT"
@@ -252,13 +265,13 @@ jobs:
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
             echo "release_name=最新预览版 (latest)" >> "$GITHUB_OUTPUT"
             echo "make_latest=false" >> "$GITHUB_OUTPUT"
-          elif [[ "$CHANNEL" == "dev" ]]; then
+          elif [[ "$CHANNEL" == "dev" && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             if [[ -z "$MANUAL_VERSION" ]]; then
               echo "dev 频道必须通过 workflow_dispatch 输入 version。" >&2
               exit 1
             fi
-            if [[ ! "$MANUAL_VERSION" =~ ^[0-9A-Za-z._+\-]+$ ]]; then
-              echo "dev version 只允许字母、数字、点、下划线、加号和连字符。" >&2
+            if [[ ! "$MANUAL_VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
+              echo "dev version 须以字母或数字开头，只允许字母、数字、点、下划线和连字符。" >&2
               exit 1
             fi
             if [[ -n "$PR_NUMBER" && ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
@@ -273,6 +286,14 @@ jobs:
               RELEASE_TAG="dev-${MANUAL_VERSION}"
               RELEASE_NAME="开发预览版 (${MANUAL_VERSION})"
             fi
+            if [[ ${#RELEASE_TAG} -gt 128 || "$RELEASE_TAG" == dev-preview ]] || ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
+              echo "快照标签无效、超长或与保留的 dev-preview 冲突。" >&2
+              exit 1
+            fi
+            if existing="$(git rev-parse --verify --quiet "refs/tags/$RELEASE_TAG^{commit}")" && [[ "$existing" != "$TARGET_SHA" ]]; then
+              echo "此快照版本已用于其他提交，请更换版本号。" >&2
+              exit 1
+            fi
             echo "channel=dev" >> "$GITHUB_OUTPUT"
             echo "is_preview=true" >> "$GITHUB_OUTPUT"
             echo "version=$VER" >> "$GITHUB_OUTPUT"
@@ -280,7 +301,7 @@ jobs:
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
             echo "release_name=$RELEASE_NAME" >> "$GITHUB_OUTPUT"
             echo "make_latest=false" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]]; then
             TAG="${GITHUB_REF_NAME}"
             VER="${TAG#v}"
             if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$VER" != "$BASE" ]]; then
@@ -304,13 +325,14 @@ jobs:
   build-assets:
     name: 构建发布资产
     runs-on: ubuntu-latest
-    needs: resolve-meta
+    needs: [resolve-meta, fr-numbers, frontend, build-dist, go-static, go-test]
     timeout-minutes: 40
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.resolve-meta.outputs.target_sha }}
+          persist-credentials: false
 
       - name: 安装 pnpm
         uses: pnpm/action-setup@v6
@@ -395,15 +417,19 @@ jobs:
           fi
 
   docker:
+    permissions:
+      contents: read
+      packages: write
     name: 构建并推送镜像
     runs-on: ubuntu-latest
-    needs: resolve-meta
+    needs: [resolve-meta, fr-numbers, frontend, build-dist, go-static, go-test]
     timeout-minutes: 40
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: ${{ needs.resolve-meta.outputs.target_sha }}
+          persist-credentials: false
 
       - name: 登录 GHCR
         uses: docker/login-action@v4
@@ -418,11 +444,14 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ needs.resolve-meta.outputs.image_name }}
           tags: |
-            type=raw,value=${{ needs.resolve-meta.outputs.version }}
+            type=raw,value=${{ needs.resolve-meta.outputs.version }},enable=${{ needs.resolve-meta.outputs.channel != 'dev' }}
+            type=raw,value=${{ needs.resolve-meta.outputs.release_tag }},enable=${{ needs.resolve-meta.outputs.channel == 'dev' }}
             type=raw,value=latest-preview,enable=${{ needs.resolve-meta.outputs.channel == 'latest' }}
-            type=raw,value=dev,enable=${{ needs.resolve-meta.outputs.channel == 'dev' }}
+            type=raw,value=dev,enable=${{ needs.resolve-meta.outputs.channel == 'dev' && !inputs.pr_number }}
             type=raw,value=latest,enable=${{ needs.resolve-meta.outputs.channel == 'stable' }}
-            type=sha,prefix=sha-,format=short
+            type=sha,prefix=sha-,format=short,enable=${{ needs.resolve-meta.outputs.channel != 'dev' }}
+          labels: |
+            org.opencontainers.image.revision=${{ needs.resolve-meta.outputs.target_sha }}
 
       - name: 设置 Buildx
         uses: docker/setup-buildx-action@v4
@@ -441,6 +470,8 @@ jobs:
           cache-to: type=gha,mode=max
 
   github-release:
+    permissions:
+      contents: write
     name: 发布 GitHub Release
     runs-on: ubuntu-latest
     needs: [resolve-meta, build-assets, arm64-native-smoke, docker]
@@ -454,15 +485,15 @@ jobs:
           # 预览版需 force-push tag，使用默认 GITHUB_TOKEN 即可（contents:write）
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: 预览版：将频道 tag 指向当前提交
-        if: needs.resolve-meta.outputs.is_preview == 'true'
+      - name: 更新 main 的滚动预览标签
+        if: needs.resolve-meta.outputs.channel == 'latest'
         shell: bash
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -f "${{ needs.resolve-meta.outputs.release_tag }}" "${{ needs.resolve-meta.outputs.target_sha }}"
-          git push -f origin "refs/tags/${{ needs.resolve-meta.outputs.release_tag }}"
+          git tag -f latest HEAD
+          git push -f origin refs/tags/latest
 
       - name: 下载资产
         uses: actions/download-artifact@v8
@@ -495,10 +526,10 @@ jobs:
               echo "- **镜像**："
               if [[ "$CHANNEL" == "latest" ]]; then
                 echo "  - \`${IMAGE}:latest-preview\`"
+                echo "  - \`${IMAGE}:${VER}\`"
               else
-                echo "  - \`${IMAGE}:dev\`"
+                echo "  - \`${IMAGE}:${{ needs.resolve-meta.outputs.release_tag }}\`"
               fi
-              echo "  - \`${IMAGE}:${VER}\`"
               echo ""
               echo "> 非正式版本，API / 存储布局可能随时变化；生产请使用正式 \`vX.Y.Z\` 发布物。"
             else
@@ -550,49 +581,26 @@ jobs:
           files: |
             dist/release/*
           fail_on_unmatched_files: true
-          # 预览版固定 tag，允许覆盖已有 Release 资产
+          # latest 复用同一 Release，dev 和 PR 按版本使用独立标签。
           overwrite_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: 预览版清理旧 Release 资产
-        if: needs.resolve-meta.outputs.is_preview == 'true'
+
+      - name: 仅清理 latest 的历史快照
+        if: needs.resolve-meta.outputs.channel == 'latest'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ needs.resolve-meta.outputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
-          declare -A keep=()
-          while IFS= read -r -d '' file; do
-            keep["$(basename "$file")"]=1
-          done < <(find dist/release -maxdepth 1 -type f -print0)
-
-          if ! release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" --jq '.id' 2>&1)"; then
-            if [[ "$release_id" == *"404"* || "$release_id" == *"not found"* ]]; then
-              echo "预览 Release 尚不存在，跳过旧资产清理。"
-              exit 0
-            fi
-            echo "$release_id" >&2
-            exit 1
-          fi
-
-          while :; do
-            asset_list="$(mktemp)"
-            stale=0
-            gh api "repos/${GITHUB_REPOSITORY}/releases/${release_id}/assets?per_page=100" \
-              --jq '.[] | [.id, .name] | @tsv' > "$asset_list"
-            while IFS=$'\t' read -r asset_id asset_name; do
-              [[ -n "$asset_id" && -n "$asset_name" ]] || continue
-              case "$asset_name" in
-                jianartifact-*-dev.*|SHA256SUMS)
-                  if [[ -z "${keep[$asset_name]+present}" ]]; then
-                    stale=1
-                    echo "删除旧预览资产：$asset_name"
-                    gh api --silent --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}"
-                  fi
-                  ;;
-              esac
-            done < "$asset_list"
-            rm -f "$asset_list"
-            [[ "$stale" == 1 ]] || break
-          done
+          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/latest" --jq 'select(.prerelease and .tag_name == "latest") | .id')"
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          # 先获取完整列表，避免删除过程中分页偏移。同名校验清单由上传步骤覆盖。
+          snapshot="$RUNNER_TEMP/latest-assets.tsv"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" \
+            --jq '.[] | [.id, .name] | @tsv' > "$snapshot"
+          while IFS=$'\t' read -r id name; do
+            [[ "$name" =~ ^jianartifact-[0-9.]+-latest\.[0-9a-f]+-((linux|darwin)-(amd64|arm64)|windows-amd64\.exe)$ ]] || continue
+            [[ -f "dist/release/$name" ]] && continue
+            gh api --silent --method DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
+          done < "$snapshot"
