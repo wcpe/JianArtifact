@@ -39,7 +39,10 @@ export interface LanguageControl {
  * 路由变化时，只要用户没有显式选择过，就按新路径重算默认语言。
  */
 export function useLanguage(): LanguageControl {
-  const { pathname } = useLocation();
+  const { pathname: relative } = useLocation();
+  const pathname = /^\/admin(?:\/|$)/.test(window.location.pathname)
+    ? "/admin" + relative
+    : relative;
   const [explicit, setExplicit] = useState(() => readStoredLanguage() !== null);
   const [language, setLanguageState] = useState<Language>(() => resolveLanguage({ pathname }));
 

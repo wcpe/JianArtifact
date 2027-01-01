@@ -149,11 +149,11 @@ function parseNpm(path: string): Coordinates | null {
     // 包根本身不是文件行，按未版本化处理（实际不会出现在搜索结果里）。
     return { kind: "npm", coordinate, version: "" };
   }
-  if (!scoped && rest[0] === "-") {
+  if (rest[0] === "-") {
     // tarball：`pkg/-/pkg-<version>.tgz`，剥离前缀与后缀。
     const name = rest.at(-1) ?? "";
     const bare = name.replace(/\.tgz$/i, "");
-    const prefix = `${coordinate}-`;
+    const prefix = `${segments[nameSegments - 1]}-`;
     const version = bare.startsWith(prefix) ? bare.slice(prefix.length) : "";
     return { kind: "npm", coordinate, version };
   }
@@ -246,13 +246,19 @@ function toFile(match: MockSearchMatch): MockSearchPackageFile {
 export function buildSearchPackages(
   matches: readonly MockSearchMatch[],
   terms: readonly string[],
+  bySource = false,
 ): MockSearchPackage[] {
   const grouped = new Map<string, MockSearchPackage>();
 
   for (const match of matches) {
     const coordinates = parseCoordinates(match);
     const file = toFile(match);
-    const key = `${coordinates.kind}:${coordinates.coordinate}`;
+    if (bySource && coordinates.kind === "file") coordinates.coordinate = match.path;
+    const key = JSON.stringify([
+      coordinates.kind,
+      coordinates.coordinate,
+      bySource ? match.repository : "",
+    ]);
     let pkg = grouped.get(key);
     if (!pkg) {
       pkg = {

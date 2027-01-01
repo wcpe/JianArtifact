@@ -100,10 +100,12 @@ export function setToken(token: string | null): void {
 }
 
 interface RequestOptions {
+  /** 公开门户始终以匿名身份请求，不带管理令牌，也不因匿名关闭注销管理会话。 */
+  anonymous?: boolean;
   method?: string;
   body?: unknown;
   /** 查询参数（值为 undefined 时跳过）。 */
-  query?: Record<string, string | number | undefined>;
+  query?: Record<string, string | number | string[] | undefined>;
   /** 可选中止信号（超时 / 用户取消）。 */
   signal?: AbortSignal;
   /** 超时毫秒数；默认 15s，防止请求挂起导致页面“无感卡死”。 */
@@ -120,7 +122,9 @@ function buildUrl(path: string, query?: RequestOptions["query"]): string {
   }
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
-    if (value !== undefined) {
+    if (Array.isArray(value)) {
+      for (const item of value) params.append(key, item);
+    } else if (value !== undefined) {
       params.set(key, String(value));
     }
   }
@@ -225,7 +229,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   const { method = "GET", body, query, signal, timeoutMs = DEFAULT_TIMEOUT_MS } = options;
   const requestUrl = buildUrl(path, query);
   const headers: Record<string, string> = devMockHeaders(requestUrl);
-  const token = getToken();
+  const token = options.anonymous ? null : getToken();
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
@@ -260,6 +264,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
         method,
         headers,
         body: payload,
+        ...(options.anonymous ? { credentials: "omit" as const, cache: "no-store" as const } : {}),
         // 把内部控制器交给 fetch，abort 才会真正中断网络请求；
         // 只 abort 而不传 signal 时，超时/取消都只是「前端不再等待」，请求仍在后端跑。
         signal: controller.signal,
@@ -272,7 +277,11 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     }
     if (!response.ok) {
       const apiErr = await parseError(response);
-      if (response.status === 401 && apiErr.code !== "invalid_auth_challenge") {
+      if (
+        !options.anonymous &&
+        response.status === 401 &&
+        apiErr.code !== "invalid_auth_challenge"
+      ) {
         emitAuthExpired();
       }
       throw apiErr;

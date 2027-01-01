@@ -1,6 +1,4 @@
-// 路由表：自举为公开路由，其余业务页由 AppLayout 包裹。
-// 删除整页登录，未登录访问受保护页弹登录模态框（取消回仓库列表）；
-// /login 与 catch-all 统一落 /repositories（不分登录态）。
+// /admin 子应用由 Admin 统一要求登录，内部路径相对于 BrowserRouter 的 basename。
 // 页面组件全部 React.lazy 按路由分割 chunk；AppLayout 保持静态，
 // 页内懒加载挂到 AppLayout 内的 Suspense（布局不闪），/setup 等布局外路由由此处兜底。
 import { Navigate, Route, Routes, useLocation, useNavigate, useParams } from "react-router-dom";
@@ -113,9 +111,9 @@ export function AppRoutes() {
         <Route path="/login" element={<Navigate to="/repositories" replace />} />
         {/* /p/:name 公开链接别名：重定向到内嵌布局的仓库详情页 */}
         <Route path="/p/:name" element={<PublicRedirect />} />
-        {/* 所有业务路由在 AppLayout 内（含未登录的公开仓库浏览） */}
+        {/* 后台业务页面共用原布局 */}
         <Route element={<AppLayout />}>
-          {/* 公开路由（未登录可访问； 匿名可直接看仓库列表） */}
+          {/* 已登录用户的仓库和搜索页面 */}
           <Route path="/repositories" element={<RepositoriesPage />} />
           <Route path="/repositories/:name" element={<RepositoryDetailPage />} />
           <Route path="/search" element={<SearchPage />} />

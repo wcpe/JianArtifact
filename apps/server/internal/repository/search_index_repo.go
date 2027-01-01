@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/jmoiron/sqlx"
+	"github.com/wcpe/jianartifact/apps/server/internal/catalog"
 )
 
 // 本文件维护 asset.path 的 FTS5 派生索引（asset_path_fts，见迁移 0049 与 ADR-0030）。
@@ -67,17 +68,47 @@ import (
 // 对已入索引的同一 rowid 重复插入是幂等无害的：实测同一 rowid 重复写入不会产生第二条命中，
 // 这正是后台回填与在线写入交叠时需要的语义（同一行可能被写两次）。
 func searchIndexInsert(ext sqlx.Ext, rowid int64, path string) error {
-	_, err := ext.Exec(`INSERT INTO asset_path_fts(rowid, path) VALUES (?, ?)`, rowid, path)
+	// 回填的读取与写入之间目录可能已移动或删除。以写事务内的当前行判定，禁止复活旧记录。
+	var row struct {
+		Repo   int64 `db:"repository_id"`
+		Format string
+		Path   string
+	}
+	err := sqlx.Get(ext, &row, `SELECT a.repository_id,r.format,a.path FROM asset a JOIN repository r ON r.id=a.repository_id WHERE a.id=?`, rowid)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if row.Path != path {
+		return nil
+	}
+	key := catalog.ParseCoordinates(row.Format, path)
+	if !key.HasPackage() {
+		key.Coordinate = path
+	}
+	if _, err := ext.Exec(`INSERT INTO asset_package(asset_id,repo_id,kind,coordinate,version) VALUES(?,?,?,?,?)
+ ON CONFLICT(asset_id) DO UPDATE SET repo_id=excluded.repo_id,kind=excluded.kind,coordinate=excluded.coordinate,version=excluded.version`, rowid, row.Repo, key.Kind, key.Coordinate, key.Version); err != nil {
+		return err
+	}
+	if err := refreshPackageHeads(ext, rowid, rowid, 0); err != nil {
+		return err
+	}
+	return insertFTS(ext, rowid, path)
+}
+
+func insertFTS(ext sqlx.Ext, rowid int64, path string) error {
+	_, err := ext.Exec(`INSERT INTO asset_path_fts(rowid,path) VALUES(?,?)`, rowid, path)
 	return err
 }
 
-// searchIndexDelete 从全文索引移除某 rowid 的条目；对从未入索引的行也安全。
-//
-// path 必须是该资产行**当前**的 path（且调用时 asset 行仍在库中）：external content 表要靠
-// 内容行确定要移除哪些词。实现上先插一次再移除——未入索引的行因此变成「刚入索引又移除」，
-// 避免 FTS5 在「内容行在、索引行不在」时报 267（见文件头第 2 条）。
+// searchIndexDelete 先确保 FTS 行存在，再发删除命令。结构化投影由 asset 外键级联删除。
 func searchIndexDelete(ext sqlx.Ext, rowid int64, path string) error {
-	if err := searchIndexInsert(ext, rowid, path); err != nil {
+	if err := refreshPackageHeads(ext, rowid, rowid, rowid); err != nil {
+		return err
+	}
+	if err := insertFTS(ext, rowid, path); err != nil {
 		return err
 	}
 	_, err := ext.Exec(`DELETE FROM asset_path_fts WHERE rowid = ?`, rowid)
@@ -109,6 +140,12 @@ func searchIndexDelete(ext sqlx.Ext, rowid int64, path string) error {
 //     堵在忙等待里，正是迁移 0049 与规格 §3.2 明确拒绝的形态。因此重建走「delete-all 清空
 //     （瞬时）+ 水位归零 + 分批回填」，靠回填的分批让出保证在线可用。
 func searchIndexClearAll(ext sqlx.Ext) error {
+	if _, err := ext.Exec("DELETE FROM asset_package_head"); err != nil {
+		return err
+	}
+	if _, err := ext.Exec("DELETE FROM asset_package"); err != nil {
+		return err
+	}
 	_, err := ext.Exec(`INSERT INTO asset_path_fts(asset_path_fts) VALUES('delete-all')`)
 	return err
 }

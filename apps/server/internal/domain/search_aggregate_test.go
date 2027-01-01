@@ -386,11 +386,11 @@ func TestSearchAggregateResponseIsInternallyConsistent(t *testing.T) {
 			for _, p := range out.Packages {
 				packageFiles += p.FileCount
 			}
-			if packageFiles != out.Total {
+			if tc.offset == 0 && tc.limit >= out.PackageTotal && packageFiles != out.Total {
 				t.Fatalf("各包 fileCount 之和 = %d，期望等于 total=%d（包视图不得丢行或重复计数）",
 					packageFiles, out.Total)
 			}
-			if out.PackageTotal != len(out.Packages) {
+			if min(tc.limit, max(0, out.PackageTotal-tc.offset)) != len(out.Packages) {
 				t.Fatalf("packageTotal = %d 与 packages 长度 %d 不一致", out.PackageTotal, len(out.Packages))
 			}
 			// 分页条目必须是聚合扫描结果的子集：出现了不在任何包里的条目，就说明
@@ -425,9 +425,9 @@ func TestSearchAggregateResponseIsInternallyConsistent(t *testing.T) {
 	}
 }
 
-// TestSearchAggregateTruncatesAtBudget 钉住扫描预算（规格 §3.7）：
-// 超过 maxAggregateRows 时 truncated=true、各计数变下界，而 total 仍是精确 COUNT(*)。
-func TestSearchAggregateTruncatesAtBudget(t *testing.T) {
+// TestSearchAggregateBeyondOldWindow 验证包成员数与分页边界。
+// 旧窗口之外还要能取到独立的包；单个大包按成员页展开。
+func TestSearchAggregateBeyondOldWindow(t *testing.T) {
 	svc, repos, _, _, _, _, _, db := newSearchSvcEnvWithDB(t)
 	repoID, err := repos.Create("agg-bulk", "maven", "hosted", "public", "")
 	if err != nil {
@@ -435,7 +435,7 @@ func TestSearchAggregateTruncatesAtBudget(t *testing.T) {
 	}
 	// 直接批量 INSERT 而不走 Upsert：本次只验证聚合预算，FTS 索引未就绪
 	// （search_index_state.completed_at 为 NULL）时搜索走 LIKE 路径，不读索引。
-	const bulk = 5001 // maxAggregateRows + 1
+	const bulk = 5001
 	tx, err := db.Beginx()
 	if err != nil {
 		t.Fatalf("开启事务：%v", err)
@@ -460,19 +460,36 @@ func TestSearchAggregateTruncatesAtBudget(t *testing.T) {
 	if err != nil {
 		t.Fatalf("聚合搜索失败：%v", err)
 	}
-	if out.Total != bulk {
-		t.Fatalf("total = %d，期望 %d（不因聚合截断而失真）", out.Total, bulk)
+	if out.Total != bulk || out.Aggregation.Truncated || out.Aggregation.Scanned != bulk || out.PackageTotal != 1 || len(out.Packages) != 1 || out.Packages[0].FileCount != bulk {
+		t.Fatalf("大包计数不完整：%d %+v", out.Total, out.Aggregation)
 	}
-	if !out.Aggregation.Truncated {
-		t.Fatal("超过扫描预算时必须标记 truncated")
+	if len(out.Packages[0].Versions[0].Files) > 200 {
+		t.Fatal("单包不应一次返回全部文件")
 	}
-	if out.Aggregation.Scanned != 5000 {
-		t.Fatalf("scanned = %d，期望 5000（maxAggregateRows）", out.Aggregation.Scanned)
+	if err := repository.NewAssetRepo(db).Upsert(repoID, "bulk/zzz/2.0/zzz-2.0.jar", "h", 1, "text/plain", "s", "m"); err != nil {
+		t.Fatal(err)
 	}
-	if len(out.Packages) != 1 {
-		t.Fatalf("包节点数 = %d，期望 1", len(out.Packages))
+	seen := map[string]bool{}
+	for page := 0; page < 3; page++ {
+		x, err := svc.SearchAggregate(context.Background(), "bulk", "", 0, true, "name", "asc", domain.SearchGroupByPackage, 1, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if x.Total != bulk+1 || x.PackageTotal != 2 || x.Aggregation.Truncated {
+			t.Fatalf("page %d，total=%d packages=%d meta=%+v", page, x.Total, x.PackageTotal, x.Aggregation)
+		}
+		if page == 2 {
+			if len(x.Packages) != 0 {
+				t.Fatal("越界返回了其他页")
+			}
+			continue
+		}
+		if len(x.Packages) != 1 || seen[x.Packages[0].Coordinate] {
+			t.Fatalf("第 %d 页重复或页长错误", page)
+		}
+		seen[x.Packages[0].Coordinate] = true
 	}
-	if got := out.Packages[0].FileCount; got != 5000 {
-		t.Fatalf("截断后 fileCount = %d，期望 5000（total 的下界）", got)
+	if !seen["bulk:zzz"] {
+		t.Fatal("漏掉了原截断窗口后的包")
 	}
 }
