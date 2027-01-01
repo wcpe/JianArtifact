@@ -36,16 +36,26 @@
 
 ## 2.1 main 合入的后续条目（下一窗口尚未开启）
 
-下一开发窗口尚未由用户确认，以下能力已合入 `main`，完成开发验证，等待用户验收，不预先归入版本号。
+以下能力均已合入 `main`。用户于 2027-01-01 确认 FR-39 补强及 FR-181–FR-183 验收通过。FR-184、FR-185 仍待用户验收。下一开发窗口尚未开启。
 
-| FR            | 规格                                                                                     | 主题                             | 状态                 |
-| ------------- | ---------------------------------------------------------------------------------------- | -------------------------------- | -------------------- |
-| FR-39（补强） | [`protocol-latency-and-in-flight-metrics.md`](protocol-latency-and-in-flight-metrics.md) | 协议请求延迟直方图与在途并发     | 开发完成，待用户验收 |
-| FR-181        | [`core-path-benchmarks.md`](core-path-benchmarks.md)                                     | 核心路径 Go Benchmark 套件       | 开发完成，待用户验收 |
-| FR-182        | [`http-load-harness.md`](http-load-harness.md)                                           | 真实服务 HTTP 压测 harness       | 开发完成，待用户验收 |
-| FR-183        | [`agent-friendly-landing.md`](agent-friendly-landing.md)                                 | 根路径内容协商着陆页与 /llms.txt | 开发完成，待用户验收 |
-| FR-184        | [`public-portal.md`](public-portal.md)                                                   | 公开制品门户与管理入口分离       | 开发完成，待用户验收 |
-| FR-185        | [`package-catalog.md`](package-catalog.md)                                               | 结构化索引与包分页               | 开发完成，待用户验收 |
+| FR            | 规格                                                                                     | 主题                             | 状态                       |
+| ------------- | ---------------------------------------------------------------------------------------- | -------------------------------- | -------------------------- |
+| FR-39（补强） | [`protocol-latency-and-in-flight-metrics.md`](protocol-latency-and-in-flight-metrics.md) | 协议请求延迟直方图与在途并发     | 开发完成，验收通过，待发版 |
+| FR-181        | [`core-path-benchmarks.md`](core-path-benchmarks.md)                                     | 核心路径 Go Benchmark 套件       | 开发完成，验收通过，待发版 |
+| FR-182        | [`http-load-harness.md`](http-load-harness.md)                                           | 真实服务 HTTP 压测 harness       | 开发完成，验收通过，待发版 |
+| FR-183        | [`agent-friendly-landing.md`](agent-friendly-landing.md)                                 | 根路径内容协商着陆页与 /llms.txt | 开发完成，验收通过，待发版 |
+| FR-184        | [`public-portal.md`](public-portal.md)                                                   | 公开制品门户与管理入口分离       | 开发完成，待用户验收       |
+| FR-185        | [`package-catalog.md`](package-catalog.md)                                               | 结构化索引与包分页               | 开发完成，待用户验收       |
+
+### M3 存储与运维（2027-01-01 用户确认验收通过）
+
+| 需求  | 规格                                                                     | 内容                        | 状态                       |
+| ----- | ------------------------------------------------------------------------ | --------------------------- | -------------------------- |
+| FR-37 | [optional-s3-blob-storage.md](optional-s3-blob-storage.md)               | 可选 S3 兼容制品存储        | 开发完成，验收通过，待发版 |
+| FR-45 | [offline-mirror.md](offline-mirror.md)                                   | 离线镜像预取与同步          | 开发完成，验收通过，待发版 |
+| FR-46 | [storage-migration-and-integrity.md](storage-migration-and-integrity.md) | 存储迁移与离线完整性校验    | 开发完成，验收通过，待发版 |
+| FR-47 | [kubernetes-deployment.md](kubernetes-deployment.md)                     | Helm 与 Kubernetes 部署补强 | 开发完成，验收通过，待发版 |
+| FR-48 | [windows-native-release-smoke.md](windows-native-release-smoke.md)       | Windows 发布资产原生验收    | 开发完成，验收通过，待发版 |
 
 ## 2.2 0.12.0 规格（已发布）
 

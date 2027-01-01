@@ -1,6 +1,6 @@
 # 功能规格：真实服务 HTTP 压测 harness 与基线报告
 
-> 状态：开发完成，待用户验收　·　关联 PRD：FR-182　·　分支：feat/http-load-harness　·　依赖：FR-39 补强（延迟与在途并发指标）
+> 状态：开发完成，验收通过，待发版（2027-01-01 用户确认）　·　关联 PRD：FR-182　·　分支：feat/http-load-harness　·　依赖：FR-39 补强（延迟与在途并发指标）
 
 ## 1. 背景与目标
 
@@ -38,7 +38,7 @@
 - [x] 本规格（审核通过后进入实现）
 - [x] harness 命令：进程内装配 + 桩上游 + 播种 + 指标快照（`apps/server/cmd/loadharness`，dev-only）
 - [x] k6 脚本：五个加载场景（hosted 混合读写 / 大文件流式 / proxy 冷热 / 同键单飞 / group 聚合）+ 共享助手；压测期间 `/metrics` 快照由包装脚本采样
-- [x] 一键复跑包装（PowerShell + shell）与报告写出（`dist/load-reports/`，不入库）
+- [x] 一键复跑包装（scripts/load/run.sh）与报告写出（`dist/load-reports/`，不入库）
 - [x] 基线复跑：五个场景实跑并产出报告作为本轮基线证据
 - [x] 文档同步：`docs/OPERATIONS.md`（安装 k6、跑法、报告口径）、`CHANGELOG.md` 未发布段、`docs/specs/README.md`、`docs/PRD.md` FR-182 文案修正与状态
 - [x] 质量门：`make check` 全绿（确认不影响既有测试）

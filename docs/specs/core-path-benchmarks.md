@@ -1,6 +1,6 @@
 # 功能规格：核心路径 Go Benchmark 套件与运行入口
 
-> 状态：开发完成，待用户验收　·　关联 PRD：FR-181　·　分支：feat/core-path-benchmarks
+> 状态：开发完成，验收通过，待发版（2027-01-01 用户确认）　·　关联 PRD：FR-181　·　分支：feat/core-path-benchmarks
 
 ## 1. 背景与目标
 
