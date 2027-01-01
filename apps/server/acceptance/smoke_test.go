@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -16,6 +18,22 @@ import (
 const repos = api + "/repositories"
 
 func TestSmoke(t *testing.T) {
+	if *checksums != "" {
+		if *external || *binary == "" {
+			t.Fatal("发布校验需要独立的 -binary")
+		}
+		exe, err := filepath.Abs(*binary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = verifyReleaseAsset(exe, *checksums); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("已核验 %s，原生平台 %s/%s", filepath.Base(exe), runtime.GOOS, runtime.GOARCH)
+		if err = exec.CommandContext(t.Context(), exe, "help").Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if *binary == "" && !*external {
 		t.Skip("通过 task smoke 验证真实二进制")
 	}

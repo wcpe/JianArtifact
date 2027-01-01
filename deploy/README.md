@@ -64,6 +64,14 @@ kubectl -n jianartifact port-forward service/jianartifact 8080:8080
 
 ## CI 镜像与发布物
 
+发布工作流分别在 Windows amd64 和 Linux arm64 runner 下载同一次构建的资产。两项原生冒烟均通过后才创建 GitHub Release。手动复验时把对应平台的二进制与同一次发布的 `SHA256SUMS` 放在同一目录，在仓库根目录执行以下命令，把占位符替换为绝对路径。
+
+```text
+go test -count=1 -v -timeout=8m ./apps/server/acceptance -run "^TestSmoke$" -args -binary "<本机发布二进制>" -checksums "<校验清单>"
+```
+
+测试先比对文件名和 SHA-256，再执行帮助命令，使用临时数据目录和回环随机端口拉起服务，结束时清理进程及目录。部署后的只读检查另设 `BASE` 后执行 `task server:spotcheck`，保持管理测试账号变量为空。
+
 **生产部署请固定 `ghcr.io/<owner>/jianartifact:X.Y.Z`。** 升级工作流后，`:latest` 跟随 `main` 的最新成功构建，可能包含尚未发布的变更。此前依赖 `:latest` 获取稳定版的环境应在切换前固定版本或镜像摘要。
 
 | 入口                                        | 触发与源码                                       | Git 标签与 GitHub Release                      | GHCR 镜像标签 |
