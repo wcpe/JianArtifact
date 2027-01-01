@@ -245,7 +245,7 @@
 **契约与质量门**
 
 26. openapi ↔ devmock 契约一致；`task gen` / `pnpm gen` 后无未生成差异；中英文案键集一致；
-27. `scripts/check.ps1`（前端 format/lint/typecheck/test/build + Go gofmt/vet/golangci-lint/`go test -race`/govulncheck）全绿。
+27. `make check`（前端 format/lint/typecheck/test/build + Go gofmt/vet/golangci-lint/`go test -race`/govulncheck）全绿。
 
 **实机验收（需用户确认通过，手动步骤）**
 
@@ -253,7 +253,7 @@
 29. 临时把清理间隔调成秒级 → 日志出现"存储治理清理完成：…"（或"部分完成"）且计数与实测动作一致；人为种入终态元数据行、空隔离目录、过期 `tmp/oci-upload` 文件各一轮后被清掉，**有引用的 blob 一个都没被误删**；
 30. `GET /api/v1/maintenance/jobs` 能看到 `blob-gc` 与 `storage-cleanup`；把 `JIAN_STORAGE_CLEANUP_INTERVAL` 设为 0 重启后 `storage-cleanup` **不在清单里**（禁用等价于不注册）；`POST .../run` 返回 202、运行中再触发返回 409、未知名 404、非管理员 403；审计中心能看到 `maintenance.job_run` 与 `repo.cleanup`；
 31. 代理缓存保留实测：某 proxy 仓库设为 1 天后只淘汰超期缓存（每轮不超过上限），设回 0 后不再删除；系统发起的删除**只出现在日志**、不产生审计条目；
-32. 验收后把实例环境档还原为部署基线，并复跑 `scripts/acceptance-spotcheck.py` 抽查全绿。
+32. 验收后把实例环境档还原为部署基线，并复跑 `task spotcheck` 抽查全绿。
 
 ## 7. 风险 / 待定
 

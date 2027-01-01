@@ -214,7 +214,7 @@ if err != nil {
   - [recheck_connection_test.go](../../apps/server/internal/domain/recheck_connection_test.go)：`TestRecheckConnectionFailureToAutoBlocked` 等 4 例
   - [asset_service_resolve_test.go](../../apps/server/internal/domain/asset_service_resolve_test.go)：`TestResolveProxyAutoBlockZeroConnection`、`TestResolveProxyAutoBlockRecovers`、`TestResolveProxyAutoBlockBackoffIncrements`、`TestResolveProxyAutoBlockConcurrent`。**注意**：其中前两条与 `TestResolveGroupFuseSkipsUnreachableMember`、负缓存两例的错误身份断言已随 FIX-1 从「404」改为「502」（连接失败属不可判定、非超时），回归保护的是**阻断状态、窗口内零连接、耗时上界与恢复语义**，不是旧的 404 返回值；本 FR 不得把它们改回 404。
 - **`-race` 通过**：`go test -race ./internal/domain/... ./internal/metrics/...`。
-- **质量门**：`bash scripts/check.sh` 全绿。
+- **质量门**：`task check` 全绿。
 
 ### 5.2 实机验收（需用户确认）
 

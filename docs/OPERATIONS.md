@@ -715,7 +715,7 @@ jianartifact-backup-<packageId>.tar.gz
 2. 备份 SQLite 与 blob。升级到迁移 `0079` 前，同时保留与快照对应的私有候选目录，核对[回滚要求](#6-回滚)。
 3. 停止单实例或使用部署脚本原子切换版本。
 4. 启动并等待 schema 迁移完成。
-5. 检查 `/readyz`、管理员登录、关键仓库读取和制品抽样；可跑 `scripts/acceptance-spotcheck.py` 做一轮契约回归抽查（免认证断言对正式站也适用）。
+5. 检查 `/readyz`、管理员登录、关键仓库读取和制品抽样；可跑 `task spotcheck` 做一轮契约回归抽查（免认证断言对正式站也适用）。
 
 SQLite + blob 是一个数据边界，默认不做滚动多副本升级。
 
@@ -828,7 +828,7 @@ jianartifact backup drill <包标识> --level deep   # 深校验：逐 blob 比�
 
 ### 5.3 从节点备份包导入（恢复 / 搬迁，FR-137）
 
-把一份节点备份包应用到本实例：校验 → 合并 blob → 暂存 db → 写待生效标记 → **重启替换**。导入不修改运行中的 SQLite，只写 `restore-staging/` 与 `restore.pending`；下次启动由 `ApplyPendingRestore` 在 `persistence.Open` 之前先做 `pre-restore-<ts>/` 回滚备份、再原子替换数据库。
+备份导入把 blob 合并进内容库，把 SQLite 暂存于 `restore-staging/`，并写入 `restore.pending`。**未发布版本增加了替换前的停机签名流程**。四种导入通道都需要完成下方的库外核对。仅有备份包时无法解除隔离。
 
 **四条通道**（前三条要求包来自外部，第四条用本机已有的包）：
 
@@ -846,23 +846,57 @@ jianartifact backup drill <包标识> --level deep   # 深校验：逐 blob 比�
 
 状态机 `queued → fetching → staging → pending_restart → done`，失败转 `failed` 并带 `error_code`：`fetch_failed` / `package_oversize` / `sha256_mismatch` / `manifest_invalid` / `target_not_empty`（409）/ `incompatible` / `restore_pending`（409）/ `internal`。
 
-失败处置：任何阶段失败都**不留下待生效标记、不写 `restore.pending`、不留暂存目录**，记录以 `failed` 终态表达错误码；运维按错误码排查——`target_not_empty` 需加 `--overwrite` 或先重启已有 `restore_pending` 的实例；`incompatible` 需先升级本程序；`fetch_failed` 检查来源可达性与 SSRF 策略；`sha256_mismatch` 核对 `expectedSha256` 与来源完整性；`restore_pending` 表示已存在待生效恢复，先重启使其生效或清掉标记。重启后启动日志会打印已应用的恢复，并保留 `pre-restore-<ts>/` 作为回滚退路。
+导入失败时按错误码排查。`target_not_empty` 需核对目标数据并显式确认覆盖，`incompatible` 需升级，`fetch_failed` 需检查来源与 SSRF 边界，`sha256_mismatch` 需核对来源摘要，`restore_pending` 表示已有待生效的导入。
 
 **待生效恢复期间的行为**（`restore.pending` 存在时）：后续导入/上传一律以 **409 `restore_pending`** 拒绝，**不允许叠加第二次恢复**——这是刻意的，避免两次替换互相覆盖。界面会据此把两个导入按钮转橙并可点开说明（含可复制的重启命令），因为它此前只体现在导入记录行的 `pending_restart` 徽章上，徽章滚出视野后就再也看不出"为什么导入一直被拒"。查询该状态的端点：`GET /api/v1/backups/restore-status`（仅管理员，返回 `{pending, packageId?, origin?, stagedAt?}`）。
 
-**标记读不了时服务仍能启动**（实测事故的修复）：若 `restore.pending` 存在但当前进程读不了它（典型成因是用 `sudo` 跑过 CLI 导入、标记属主成了 root），服务**跳过该恢复、打印含 `chown` 修复命令的告警，并正常起服**；标记与暂存目录原样保留，改完属主重启即可完成替换。早期实现把读取失败当致命错误，结果是启动失败 → systemd 重启 → 仍读不了 → 再失败的重启循环，现场只看到全站 502 而看不出真正该做的事。取舍是有意的：待生效恢复是"稍后要应用的一次维护动作"，不是服务提供读服务的前提，不该用可用性去换一个可延后动作。
+#### 库外核对与恢复审核
+
+**先在隔离环境演练。** 下列流程适用于能取得受控源、源目标分离、两端均已升级的搬迁。目录均相对各自的数据目录。两端的 `recovery/` 仅供服务账号读写，不能装进备份包。停机操作保持原服务账号和数据目录，保留源和目标的安全记录。
+
+1. 源端停止服务并排空写入，运行 `jianartifact admin recovery init` 生成签名材料。私钥保留在源端。通过受控通道核对源公钥指纹，将 `recovery/source.pub` 作为目标的 `recovery/trusted.pub`。目标不能从待恢复包中取信任根。
+2. 在源端创建并保留最后一份冻结备份，目标端完成导入暂存。停止目标服务后运行 `jianartifact admin recovery challenge`，将生成的 `recovery/challenge.json` 安全传给源端的同名文件。挑战有效期为 24 小时，须预留审核时间。
+3. 确认目标身份和切换计划后，源端执行 `jianartifact admin recovery seal`。该操作核对源机归档摘要和当前安全状态。**签发成功会永久封存这份源数据目录**，不可重启为写节点或对其他目标再次签发。只可重新传递同一份 `recovery/sealed.json`。将其放到目标 `recovery/transfer.json`。
+4. 启动目标。只有通过核对才会替换数据库。保留 `pre-restore-<ts>/` 作为现场证据。目标在随机回环端口提供受限服务，端口见启动日志。使用当前管理员通过登录和近期 MFA，在 `GET /api/v1/security/recovery` 核对恢复标识，在 `POST /api/v1/security/recovery/report` 提交匹配的标识、`verified` 与挑战中的水位。人工复核后通过 `POST /api/v1/security/recovery/confirm` 确认并消费授权。完成后重启，核对新安全时代、凭据换发和仓库可读性。
+5. 提前准备受控的 MFA 密钥与恢复方案。旧会话、API Token、恢复码、QQ 绑定和未决批准不会随恢复继续使用。若源端失联、签名过期、状态变更或应用中断，保持停机和隔离，保全标记与日志，不删除封存或消费记录。失去可验证的源时转入下方离线重建流程。
+
+#### 无可信源时重新认领
+
+准备全新的数据目录和独立生成的运行密钥，保持原实例和备份只读。以服务账号将 `JIAN_DATA_DIR` 指向新目录，然后在本机停机执行下列命令。
+
+```sh
+jianartifact admin recovery rebuild --archive <完整备份路径> --username <新管理员> --reason <重建原因>
+```
+
+新口令从终端输入，自动化可使用 `--password-stdin` 从标准输入提供单行口令。禁止将口令放进命令行。命令只接受没有旧库、旧恢复材料或已存 blob 的目录，允许启动配置创建的空 `blobs/tmp`。完整包经校验后保存在 `recovery/quarantine/package.tar.gz`。新库仅建立新的本地管理员，匿名访问关闭，不加载旧账号、因子、仓库、制品和 ACL。
+
+启动受限实例，用新管理员在回环入口登记并验证 MFA。核对恢复状态为 `ready_for_review`、检查点为 `missing`、缺口为 `unknown`。人工确认仅解除新库的隔离，不能将旧包上报为 `verified`。确认后重启，仍须逐项审查历史数据并按新的权限和准入规则恢复所需内容。重建不是恢复原包全部业务数据的快捷路径。
+
+#### 归档检测与通知
+
+主进程只做固定头部识别和流式特征检查。ZIP、gzip 和 tar 的结构解析在子进程中执行。检测条目路径、重复、链接、嵌套和实际展开量，读取 npm、JAR、Maven、Cargo、NuGet 和 wheel 的部分清单特征。安装脚本和入口声明作为证据保存，不执行脚本。敏感配置文件名和私钥等材料特征触发待审，事实只存规则名。完整性失败直接拒绝，隔离不可用时不公开。结构检查不能代替漏洞库、签名验证、完整的包语义校验或跨版本差异分析。
+
+- Linux 需要非 root 用户的 systemd 用户管理器、用户命名空间、私有网络和 CPU、内存、进程数资源控制器。仅绑定扫描程序。每个单元上限为 224 MiB、16 个任务、单核 80% 和 20 秒。取消请求时停止该单元。
+- Windows 使用一次性无能力 AppContainer，启动时即加入 Job Object。限制为 224 MiB、单个进程、全机 CPU 的 20% 和 20 秒。完成后删除临时身份。启动受限进程或设置资源限制失败时不降级为普通进程。
+- 安全通知只按原管理员身份和账号代次投递。邮箱变化、QQ 改绑或解绑时旧授权失效。升级前没有收件人映射的记录不再按掩码反查。
 
 ## 6. 回滚
 
 - 回滚到上一个已知良好版本时，systemd 回切 `current`，Compose 回切镜像标签。若新版本执行了不可逆的数据库迁移，必须同时恢复对应的数据备份。
 - **从 `0079` 回退到 `0078`** 时，`deploy.sh` 的自动和手动回滚都只回退二进制，不会撤销数据库迁移，无法保证旧代码能读写新表结构。若升级后已有写入，先停写并核对新增数据，避免恢复旧快照时丢失变更。用升级前的一致性数据库快照和对应的 blob、私有候选文件恢复，再启动旧版并验证读写。
-- 搬迁后回滚：导入时留下的 `pre-restore-<ts>/` 是数据库回滚点；未消费的 `restore.pending` 可在重启前删除以放弃本次恢复。切 DNS 前的旧实例保持冻结即可随时切回，一旦解冻并恢复写入就不再是可回滚的一致点。
+- 搬迁后保留 `pre-restore-<ts>/`、原始归档和库外安全材料。完成封存后不能通过切回旧数据库、移除标记或重启旧实例恢复写入。
 
 ## 7. CI、发布与排障
 
+### 部署后抽查
+
+通过环境变量 `BASE` 指定实例，默认 `http://127.0.0.1:8080`。运行 `task spotcheck` 或 `make spotcheck`。仅提供地址时只读验证 SPA、就绪、版本脱敏及公开仓库。额外提供 `TEST_ADMIN_USER` 和 `TEST_ADMIN_PASSWORD` 会登录并验证版本、用户分页、置顶、主机监控、下载趋势、审计和登出。启用 MFA 时还需当次有效的 `TEST_ADMIN_OTP`。凭据仅通过运行环境传入，不写入命令行或仓库。只提供部分登录信息将报错。
+
+管理员抽查包含置顶配置的原样回写及两个无效请求，须在允许此操作的测试环境执行，期间避免其他管理员并发调整置顶。普通 `go test ./...` 不会主动登录外部实例。空库写入冒烟另见 [贡献指南](CONTRIBUTING.md#质量门与实例验收)。
+
 ### 7.1 质量门与发布
 
-本地质量入口是 Windows 原生 `make check` / `scripts/check.ps1`；应覆盖前端格式、类型、lint、测试、构建、Go vet/lint/race/vuln、契约和静态构建。已发布版本以 `CHANGELOG.md`、远程 tag 和正式 Release 为准。
+本地质量入口是 `task check` 或 `make check`；应覆盖前端格式、类型、lint、测试、构建、Go vet/lint/race/vuln、契约和静态构建。已发布版本以 `CHANGELOG.md`、远程 tag 和正式 Release 为准。
 
 三个入口共用 [publish.yml](../.github/workflows/publish.yml)。在 GitHub Actions 选择工作流后，Release 和 Snapshot 都必须手动填写 `version`，没有默认值。发布前固定一个源码提交，所有质量检查、镜像与二进制使用相同的 SHA。
 
@@ -877,7 +911,7 @@ jianartifact backup drill <包标识> --level deep   # 深校验：逐 blob 比�
 - **启动失败**：检查数据目录权限、SQLite 路径、blob 目录、TLS 证书和必要密钥；不要打印密钥值。
 - **`/readyz` 失败**：检查 SQLite 是否可打开、blob 目录是否可写、磁盘空间和服务用户权限。
 - **业务写入返回 503 `write_frozen`**：实例处于写入冻结窗口（搬迁切换中）。查询 `GET /api/v1/maintenance/freeze` 看 `until`，确认搬迁完成后 `DELETE` 解冻，或等待到期自动解冻。冻结期间读方法、登录、维护命名空间与备份导入/上传放行。
-- **备份包导入未生效**：导入只写暂存与 `restore.pending`，**必须重启服务**才替换数据库；重启前可查看导入记录状态（`pending_restart` 即已就绪）。
+- **备份包导入未生效**。核对待生效标记、库外签名和启动日志，按 §5.3 完成核对。
 - **备份包导入被拒**：按 `error_code` 排查——`target_not_empty` 需 `--overwrite`，`incompatible` 需先升级本程序，`sha256_mismatch` 核对包完整性，`fetch_failed` 检查来源可达性与 SSRF 策略，`restore_pending` 表示已有待生效恢复。
 - **迁移卡住**：检查任务状态、报告和密钥是否保持不变，使用显式恢复，不要把来源凭据或内部地址复制到工单。
 
@@ -885,7 +919,7 @@ jianartifact backup drill <包标识> --level deep   # 深校验：逐 blob 比�
 
 ## 8. 性能压测（k6）
 
-`scripts/load/` 是一条命令可复跑的**真实服务 HTTP 压测装置**（FR-150），用于产出基线证据：并发稳定、大文件与内存解耦、proxy 冷回源 / 热命中、同键并发首拉（single-flight 合并）与 group 聚合读。它**不进质量门禁**、不设阈值，也不承诺跨机数字。
+`scripts/load/` 是一条命令可复跑的**真实服务 HTTP 压测装置**（FR-182），用于产出基线证据：并发稳定、大文件与内存解耦、proxy 冷回源 / 热命中、同键并发首拉（single-flight 合并）与 group 聚合读。它**不进质量门禁**、不设阈值，也不承诺跨机数字。
 
 ### 8.1 安装 k6
 
@@ -899,17 +933,13 @@ jianartifact backup drill <包标识> --level deep   # 深校验：逐 blob 比�
 
 ### 8.2 一条命令复跑
 
-```powershell
-scripts/load/run.ps1 -Scenario hosted-mixed -Vus 16 -Duration 30s
-```
-
 ```bash
 scripts/load/run.sh --scenario hosted-mixed --vus 16 --duration 30s
 ```
 
 包装脚本串起整条链路：采集构建工作区的来源标识（git 短 commit / 分支 / dirty，并注入二进制）→ 构建 dev-only 压测 harness → 启动并等待 `/readyz` → 跑 k6 → 期间紧密采样 `/metrics` → 采集桩上游回源计数前后值 → 写报告（含失败响应体取证与运行时间线）→ 收尾清理（临时数据目录与进程）。
 
-退出码（两个脚本一致）：
+退出码：
 
 | 退出码 | 含义                                                                                                           |
 | ------ | -------------------------------------------------------------------------------------------------------------- |
@@ -920,9 +950,9 @@ scripts/load/run.sh --scenario hosted-mixed --vus 16 --duration 30s
 | 4      | 判定不通过（没有测量样本、错误率缺失或非零，或有 `ok=false` 的判定，包括缺少必验的回源证据）——报告仍会正常写出 |
 | 5      | 报告 JSON 自检失败（写出的报告不是合法 JSON，属装置缺陷；仅 `run.sh`）                                         |
 
-退出码非 0 时报告依然写出：`run.sh` 与 `run.ps1` 都在写盘后做一次 JSON 自检（`run.sh` 依次尝试 `jq` / `python3` / `node`，三者都不可用时明确提示「未校验」；`run.ps1` 用 `ConvertFrom-Json`），坏的报告不会被当成证据。
+报告写出后使用 jq、Python 3 或 Node 进行 JSON 自检。
 
-场景（`-Scenario` / `--scenario`）：
+场景（`--scenario`）：
 
 | 场景                 | 覆盖                                         | 默认并发 |
 | -------------------- | -------------------------------------------- | -------- |
@@ -932,7 +962,7 @@ scripts/load/run.sh --scenario hosted-mixed --vus 16 --duration 30s
 | `proxy-singleflight` | 同键并发首拉（single-flight 合并）           | 16       |
 | `group-read`         | group 聚合读（hosted 成员 + proxy 成员路径） | 16       |
 
-常用参数：`-Vus` / `--vus`、`-Duration` / `--duration`、`-Pool` / `--pool`（键池大小 = 预期冷回源次数）、`-HarnessArgs` / `--harness-args`（额外透传，例如 `-upstream-delay 300ms`）、`-K6` / `--k6`（显式指定 k6 可执行文件）、`-KeepArtifacts` / `--keep-artifacts`（保留临时目录排障）。
+常用参数：`--vus`、`--duration`、`--pool`（键池大小 = 预期冷回源次数）、`--harness-args`（额外透传，例如 `-upstream-delay 300ms`）、`--k6`（显式指定 k6 可执行文件）、`--keep-artifacts`（保留临时目录排障）。
 
 压测装置只允许监听本机回环地址，不支持监听通配地址或对外网卡。
 
@@ -941,7 +971,7 @@ scripts/load/run.sh --scenario hosted-mixed --vus 16 --duration 30s
 报告写到 `dist/load-reports/<场景>-<时间戳>.json`（构建产物目录，不入库），同目录另存一份 k6 原始结构化结果 `*.k6.json`。字段口径：
 
 - **p50 / p95 / p99**：取自 k6 侧自建 Trend（毫秒），**不含预热**——预热固定在 k6 的 `setup()` 内完成，不进入任何自建指标；k6 内建 `http_req_duration` 含预热请求，仅作参考。分位依赖 k6 的 `summaryTrendStats`；若被 `K6_SUMMARY_TREND_STATS` 覆盖导致某项缺席，报告会回退到语义最近的统计量（p50→中位数/均值，p95/p99→最大值）并在 `decisions` 里注明「分位降级」，该值不作为分位结论。
-- **吞吐**：操作数 ÷ **测量窗口**。测量窗口 = `sum(iteration_duration) / VUS`（闭合模型下近似等于负载窗口，取自 k6 报告的 `window.seconds`），**剔除 k6 启动与 `setup()` 预热段**，两个脚本用同一定义。旧口径「k6 进程运行区间」保留为参考：报告里的 `wallClockSeconds`、`throughput.wallClockSeconds` 与 `throughput.wallClockOperationsPerSec` 都是它，含启动与预热，故吞吐会偏低（单飞这类短场景偏差可达数倍），**不可与测量窗口口径混用**。MB/s 按自建字节计数器计算。窗口取不到时退回 `wallClockSeconds` 并在 `throughput.windowSource` 标明 `fallback_wall_clock`。
+- **吞吐**：操作数 ÷ **测量窗口**。测量窗口 = `sum(iteration_duration) / VUS`（闭合模型下近似等于负载窗口，取自 k6 报告的 `window.seconds`），**剔除 k6 启动与 `setup()` 预热段**，脚本用同一定义。旧口径「k6 进程运行区间」保留为参考：报告里的 `wallClockSeconds`、`throughput.wallClockSeconds` 与 `throughput.wallClockOperationsPerSec` 都是它，含启动与预热，故吞吐会偏低（单飞这类短场景偏差可达数倍），**不可与测量窗口口径混用**。MB/s 按自建字节计数器计算。窗口取不到时退回 `wallClockSeconds` 并在 `throughput.windowSource` 标明 `fallback_wall_clock`。
 - **预热口径**：`parameters.warmupPerformed` / `warmupExcluded` / `warmupDetail` 按场景取真值——`hosted-*` 预热读 / 写代表路径，`proxy-cold-hot` 与 `group-read` 只预热 hosted 成员（proxy 成员必须保持冷态），`proxy-singleflight` **刻意不预热**（预热目标键会毁掉被测条件）。
 - **错误率**：自建 Rate（0..1 分数）；另有 `failureStatus` 给出失败请求的状态码区间（本次无失败样本时为 null）。
 - **失败取证（`failures` / `failuresNote`）**：`failureStatus` 只有状态码区间，服务端错误文案会随响应体一起丢掉（一次压测里 1×500 与 1×404 事后无法归因）。现在 k6 侧遇到**非 2xx** 时把响应体头部记成一行结构化日志（`LOADHARNESS_FAILURE|<status>|<path>|<bodySnippet>`，见 `scripts/load/lib.js`），两个包装脚本聚合成 `failures: [{status, path, bodySnippet, count}]`。片段截断到 500 字符并已脱敏：本机绝对路径 → `<本机路径>`、`Bearer` / JWT / `token=` 类赋值 → `<已脱敏>`、反斜杠归一为 `/`、换行折叠成空格、引号与竖线中和；`responseType: "binary"` 的正文按 UTF-8 解码，无正文时为空串。`count` 是三元组**被记录的条数**——k6 侧按 VU 去重（每个 VU 对每种 status+path+片段最多记一条，另设每 VU 8 类上限），因此并发下可能小于真实次数，**真实失败总数以 `failureStatus.count` 与 `errorRate` 为准**。之所以走日志行而不是 k6 报告字段：`handleSummary` 只能读聚合指标，自由文本没有跨 VU 通道（带标签文本不会出现在 `data.metrics` 里，声明 thresholds 也只生成一条按阈值标签集命名的子指标）。
@@ -952,18 +982,6 @@ scripts/load/run.sh --scenario hosted-mixed --vus 16 --duration 30s
 - **`/metrics` 快照**：报告含采样次数、在途并发峰值（`jianartifact_protocol_requests_in_flight`）、协议请求计数（带 `cache_result`）与端到端延迟直方图的累计桶 / `_sum` / `_count`。
 - **收尾**：`artifacts.shutdown` 记录优雅关停是否被请求、实际等待时长与**是否走到强杀**（等待预算 30s，必须大于 harness 自身的 20s 优雅关停预算）。
 - **环境维度**：`GOMAXPROCS`、Go 版本、CPU 型号与逻辑核数、k6 版本、场景参数与冷 / 热阶段说明。
-- **两脚本的已知字段差异**（实现不同源，字段名与语义等价，差异仅下列几项）：
-
-  | 字段                                      | `run.ps1`                                  | `run.sh`                                                                  |
-  | ----------------------------------------- | ------------------------------------------ | ------------------------------------------------------------------------- |
-  | `environment.cpu.model`                   | 读 `Win32_Processor`（非 Windows 为 null） | 恒为 null（不取本机 CPU 型号）                                            |
-  | `environment.cpu.logicalProcessors`       | CPU 逻辑核数（与 `numCpu` 同源）           | 与 `numCpu` 同值                                                          |
-  | `environment.os`                          | .NET `OSVersion` 版本串                    | `uname -srm` 输出                                                         |
-  | `artifacts.harnessStderr`                 | 日志尾部 5 行                              | 日志尾部 3 行（字段名为 `harnessStderrTail`）                             |
-  | `environment.harnessVersion`              | 取握手行 `harness` 字段                    | 固定串 `loadharness`                                                      |
-  | `metricsSnapshot.sampleBatchPerRound`     | 无（每轮抓 1 份）                          | 有（`curl` 一次进程抓 4 份，减少进程开销）                                |
-  | 时间戳格式（`generatedAt`、`timeline.*`） | ISO 8601 含小数秒（`…T19:25:04.1234567Z`） | 秒级（`…T19:25:04Z`）；`harnessStartedAt` 两脚本都取 harness 自报的秒级串 |
-  | 报告 JSON 自检                            | `ConvertFrom-Json`                         | `jq` / `python3` / `node` 中第一个可用者                                  |
 
 ### 8.4 已知限制
 
@@ -974,6 +992,6 @@ scripts/load/run.sh --scenario hosted-mixed --vus 16 --duration 30s
 - 冷分支样本数等于键池大小（默认 32），其 p95 / p99 置信度低于热分支；需要更稳的冷分位请加大键池。
 - 桩上游的正文**按请求路径**派生（同一路径逐字节可复现、不同路径互不相同）：blob 存储是内容寻址的，修复前所有路径共用同一份字节、会被去重压成 1 个 blob，proxy / group 场景的冷回源写盘形态因此不真实。`upstream.payloadBytes` 仍是单一数值（正文长度恒为 `-upstream-bytes`，不随路径浮动），历史报告的这一项可直接比较。
 - `group-read` 的 hosted 成员键按 **hosted 分支自己的序号**轮转，覆盖全部播种键；修复前用场景迭代序号取模，而 hosted 分支只在偶数迭代执行，实际只读到池内偶数下标（64 件制品只覆盖 32 件）。该场景 hosted 分支的计数与延迟分布口径随之变化，与修复前的数字不可直接比较（proxy 成员分支不受影响）。
-- 报告可能包含 harness 日志尾部：两个脚本都用占位符替换本次运行的临时 / 数据目录，并抹掉盘符与家目录前缀；**贴报告时请再去掉环境路径**（例如 CPU 型号、OS 版本串、`goToolchain`、临时目录残留等），不要把本机环境信息带进 PR。
-- `-KeepArtifacts` / `--keep-artifacts` 保留的临时目录里，`harness.stdout.log` **含本次运行的临时令牌**（仅本机临时进程有效），外发或贴日志前请先剔除。
+- 报告可能包含 harness 日志尾部：脚本会用占位符替换本次运行的临时 / 数据目录，并抹掉盘符与家目录前缀；**贴报告时请再去掉环境路径**（例如 CPU 型号、OS 版本串、`goToolchain`、临时目录残留等），不要把本机环境信息带进 PR。
+- `--keep-artifacts` 保留的临时目录里，`harness.stdout.log` **含本次运行的临时令牌**（仅本机临时进程有效），外发或贴日志前请先剔除。
 - 共享机器抖动明显：报告记录环境维度，**不承诺跨机数字**；跨 k6 主版本的数字同样不可直接比较。

@@ -1,12 +1,12 @@
 # 功能规格：真实服务 HTTP 压测 harness 与基线报告
 
-> 状态：开发完成，待用户验收　·　关联 PRD：FR-150　·　分支：feat/http-load-harness　·　依赖：FR-39 补强（延迟与在途并发指标）
+> 状态：开发完成，待用户验收　·　关联 PRD：FR-182　·　分支：feat/http-load-harness　·　依赖：FR-39 补强（延迟与在途并发指标）
 
 ## 1. 背景与目标
 
 仓库没有任何压测设施：NFR-03（并发稳定、single-flight 回源至多一次）与 NFR-04（P95 延迟、缓存命中率基线）没有可复现的测量手段。目标：用 **k6** 驱动、覆盖 Raw 主干（hosted / proxy / group 共用 `AssetService`）的 HTTP 压测 harness，一条命令复跑并产出完整基线报告。
 
-**重要设计修正（相对 PRD 登记稿）**：生产回源客户端（`upstream.NewClient`）按 SSRF 策略**拒绝回环 / 私网地址**，因此「真实二进制 + 本地桩上游」的 proxy 场景在发布二进制上不可能成立，且**不为此放宽生产安全策略**。故 harness 改为：**dev-only 命令**在进程内装配完整协议栈（注入测试专用的 permissive 上游客户端 `upstream.NewTestClient` 与进程内桩上游），k6 对其发起真实 HTTP 负载。hosted-only 场景可选额外对发布二进制复跑（可选，非验收必需）。PRD FR-150 行文案将随之修正。
+**重要设计修正（相对 PRD 登记稿）**：生产回源客户端（`upstream.NewClient`）按 SSRF 策略**拒绝回环 / 私网地址**，因此「真实二进制 + 本地桩上游」的 proxy 场景在发布二进制上不可能成立，且**不为此放宽生产安全策略**。故 harness 改为：**dev-only 命令**在进程内装配完整协议栈（注入测试专用的 permissive 上游客户端 `upstream.NewTestClient` 与进程内桩上游），k6 对其发起真实 HTTP 负载。hosted-only 场景可选额外对发布二进制复跑（可选，非验收必需）。PRD FR-182 按此口径登记。
 
 ## 2. 需求（要什么）
 
@@ -27,11 +27,11 @@
 - **组件**：
   - `apps/server/cmd/loadharness/`（dev-only，不进发布产物）：装配协议栈（复用既有导出构造器与 `internal/httpserver` 的路由挂载），注入 `upstream.NewTestClient`（**测试专用旁路**，代码注释与文档均标注「仅本地压测，不得用于生产部署」），并起进程内桩上游（确定性字节，支持 GET / HEAD 与固定大小）；启动后打印监听地址并常驻。
   - `scripts/load/scenarios/*.js`：k6 场景（每场景一个文件，`lib.js` 共享助手：地址 / 令牌 / 路径约定 / 阈值）。
-  - `scripts/load/run.ps1` + `scripts/load/run.sh`：一键复跑（启动 harness → 等端口就绪 → 跑 k6 → 抓 `/metrics` 前后快照 → 写报告 → 收尾清理，退出码可信）。
+  - `scripts/load/run.sh`：一键复跑（启动 harness → 等端口就绪 → 跑 k6 → 抓 `/metrics` 前后快照 → 写报告 → 收尾清理，退出码可信）。
   - 报告输出到 `dist/load-reports/`（构建产物目录，不入库）。
 - **播种**：harness 进程内直接播种（仓库、ACL、令牌、预制制品），不经管理 API——压测不度量建仓流程，直接播种更确定。
 - **测量区间**：k6 侧消费完整响应体（大文件场景记录字节数）；预热轮次显式剔除并在报告中说明。
-- **与质量门分离**：harness 与 k6 不进入 `scripts/check.*`；k6 版本在 runbook 记录（钉一个主版本）。
+- **与质量门分离**：harness 与 k6 不进入 `task check`；k6 版本在 runbook 记录（钉一个主版本）。
 
 ## 4. 任务拆分
 
@@ -40,9 +40,9 @@
 - [x] k6 脚本：五个加载场景（hosted 混合读写 / 大文件流式 / proxy 冷热 / 同键单飞 / group 聚合）+ 共享助手；压测期间 `/metrics` 快照由包装脚本采样
 - [x] 一键复跑包装（PowerShell + shell）与报告写出（`dist/load-reports/`，不入库）
 - [x] 基线复跑：五个场景实跑并产出报告作为本轮基线证据
-- [x] 文档同步：`docs/OPERATIONS.md`（安装 k6、跑法、报告口径）、`CHANGELOG.md` 未发布段、`docs/specs/README.md`、`docs/PRD.md` FR-150 文案修正与状态
-- [x] 质量门：`scripts/check.ps1` 全绿（确认不影响既有测试）
-- [ ] PR 评审 → squash 合入 main（待用户批准）
+- [x] 文档同步：`docs/OPERATIONS.md`（安装 k6、跑法、报告口径）、`CHANGELOG.md` 未发布段、`docs/specs/README.md`、`docs/PRD.md` FR-182 文案修正与状态
+- [x] 质量门：`make check` 全绿（确认不影响既有测试）
+- [x] 已合入 main
 
 ## 5. 验收标准
 
@@ -52,7 +52,7 @@
 - 大文件场景可证内存与文件大小解耦（峰值内存记录）；
 - 压测期间 `/metrics` 快照可读到在途并发峰值与延迟分布（依赖 FR-39 补强）；
 - 报告作为本轮基线证据随 PR 提供；**数值不写入 PRD / ROADMAP**；
-- 质量门 `scripts/check.ps1` 全绿。
+- 质量门 `make check` 全绿。
 
 ## 6. 风险 / 待定
 

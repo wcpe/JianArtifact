@@ -37,8 +37,8 @@
 - [x] 基准代码：domain 解析 / repository / blobstore / 鉴权（先跑通最小集）
 - [x] 入口：`task bench` + `make bench`；benchstat 调用口径写进 runbook
 - [x] 文档同步：runbook（`docs/CONTRIBUTING.md` 或 `docs/OPERATIONS.md`）、`CHANGELOG.md` 未发布段、`docs/specs/README.md`、`docs/PRD.md` FR-181 登记
-- [x] 质量门：`scripts/check.ps1` 全绿（基准不入门禁，仅确认不影响既有测试）
-- [ ] PR 评审 → squash 合入 main（待用户批准）
+- [x] 质量门：`make check` 全绿（基准不入门禁，仅确认不影响既有测试）
+- [x] 已合入 main
 
 ## 5. 验收标准
 
@@ -46,7 +46,7 @@
 - 测量区间正确：准备段不计入计时（结构上 `b.ResetTimer()` 之后才进入被测调用）；
 - 可对比：同机 `-count=10` 两次运行的结果可经 benchstat 对比（过程证据，不作门禁）；
 - runbook 写清固定口径与已知限制（介质、抖动、不承诺跨机数字）；
-- 质量门 `scripts/check.ps1` 全绿。
+- 质量门 `make check` 全绿。
 
 ## 6. 风险 / 待定
 

@@ -230,7 +230,7 @@ case <-timer.C:   // 3s 内既无响应头也无结论 → 判为不可判定，
 - **无响应上游不拖慢**：一个成员挂起（`<-r.Context().Done()`）、另一个成员快速 404，整体在 **3s 量级**返回，且挂起成员的上游只被请求 1 次。断言的是**耗时上界**；错误身份按 FIX-1 后的语义为该成员的不可判定结果（超时 → 504 一侧），不再要求整体返回 404。对照用例 `TestResolveGroupFast404WithHangingMember`（[asset_service_resolve_test.go](../../apps/server/internal/domain/asset_service_resolve_test.go#L356-L387)）的 <5s 断言进一步收紧。
 - **single-flight 不回退**：N 个并发请求读同一 group 同路径大制品，上游各成员命中计数为 1，所有响应体一致。
 - **既有测试继续通过**：`asset_service_resolve_test.go`（含 `TestResolveGroupOrderedHit`、`TestResolveGroupFast404WithHangingMember`、`TestResolveGroupFuseSkipsUnreachableMember`、`TestResolveGroupParallelHitFromLaterMember`、负缓存三例）与 `proxy_half_open_test.go` 全绿。**注意**：这几条用例的错误身份断言已随 FIX-1 从「404」改为「504/502」，回归保护的是它们的**耗时上界、上游命中次数、阻断状态与恢复语义**，不是旧的 404 返回值；本 FR 不得把它们改回 404。
-- **质量门**：`go test -race ./...` 与 `bash scripts/check.sh` 全绿。
+- **质量门**：`go test -race ./...` 与 `task check` 全绿。
 
 ### 5.2 实机验收（需用户确认）
 

@@ -1,6 +1,6 @@
 # 功能规格：根路径内容协商着陆页与 /llms.txt
 
-> 状态：开发中　·　关联 PRD：FR-183　·　分支：feat/agent-friendly-landing
+> 状态：开发完成，待用户验收　·　关联 PRD：FR-183　·　分支：feat/agent-friendly-landing
 
 ## 1. 背景与目标
 

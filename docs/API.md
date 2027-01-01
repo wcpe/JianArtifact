@@ -377,3 +377,13 @@ Web 把 GB 级备份包按服务端约定的 **8 MiB** 分片顺序上传，落�
 未启用的格式不注册路由，访问返回 404。新增或变更管理接口必须先改 `api/openapi.yaml`，再同步生成物、devmock、本文和 CHANGELOG。
 
 **根路径内容协商与 `/llms.txt`（FR-183）**：`GET /` 按 `Accept` 内容协商——显式 `text/html` / `application/xhtml+xml` 返回 SPA `index.html`，显式 `application/json` 返回 JSON 着陆页（`service` / `anonymousAccess` / `repositories` / `endpoints` / `protocols`，`repositories.items` 与 `GET /api/v1/public/repositories` 同形），其余（`*/*`、`text/plain`、缺失）返回 `text/plain` 着陆页（匿名可读仓库、各格式协议入口模板、常用接口与认证方式，不含版本号）；`GET /llms.txt` 返回 llmstxt.org 约定的 Markdown（`text/plain; charset=utf-8`），与着陆页同源。三者均带 `Cache-Control: no-cache`，根响应另带 `Vary: Accept` 与 `Link`（`</llms.txt>; rel="describedby"`、`</api/v1/public/repositories>; rel="alternate"; type="application/json"`），`HEAD` 与 `GET` 同行为（无体）；全局匿名访问关闭时着陆页与 `/llms.txt` 都不列出任何仓库名。它们由 `internal/httpserver` 直接服务，**不属于 OpenAPI 管理契约**（与上列原生协议端点同理），只作发现入口。
+
+## 恢复与准入的失败行为（未发布增量）
+
+`POST /api/v1/security/recovery/begin` 要求待导入标识匹配。`report` 中的 `verified` 只发起核对。签名或目标不匹配、缺失证明、超前水位及使用过的授权返回 409，旧水位保持隔离。`confirm` 要求近期强认证和相同恢复标识，重复确认返回 409。受限启动时只通过启动日志指示的本机端口执行登录、强认证和恢复审核。
+
+Raw / Maven 发布遇到归档隔离不可用时返回 503 `scan_environment_blocked`，结构检查失败返回 422 `admission_rejected`。两种情况都不得新增公开引用。
+
+风险材料的同步提交返回 `409 pending_review`。使用通用上传错误封套的入口通过 `X-Admission-Operation-ID` 返回关联标识。Cargo、OCI 保留各自的错误格式。提升前会重新核验检测规则和账号权限，旧规则的确认不能继续用于公开。
+
+无源重建不调用 `report` 采信历史检查点。只有新建管理员完成近期 MFA 后才可对本机重建标识调用 `confirm`。成功后旧包依旧隔离。
