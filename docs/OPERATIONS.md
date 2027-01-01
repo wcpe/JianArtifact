@@ -303,6 +303,27 @@
 
 使用兼容路径式访问的未版本化存储，要求强一致性，关闭对象锁和自动过期策略。禁止共享前缀。探针检查本地写入及远端列举能力。上线前上传和下载测试制品，验证摘要、删除及备份恢复。故障时检查区域、权限及网络，保持原后端。数据库、候选、上传暂存及删除回滚快照仍需可写持久卷。
 
+#### 离线镜像
+
+使用按路径读取的源仓库与支持 PUT 的目标 hosted 仓库，例如 Raw。下列 `lock.json` 锁定了内容为 `abc` 的单个对象。路径为仓库内相对路径，不得重复。清单最多 16 MiB。
+
+```json
+{
+  "version": 1,
+  "artifacts": [
+    {
+      "path": "example/a.txt",
+      "size": 3,
+      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+  ]
+}
+```
+
+1. 联网区通过环境变量 `JIAN_TOKEN` 注入源端只读令牌，运行 `jianartifact mirror fetch --lock lock.json --base https://source.example/repository/raw --dir ./bundle`。重复预取会复用已校验的对象，全部成功后才更新目录内的 `mirror.lock.json`。
+2. 将整个包目录转运到隔离区，使用独立可信渠道核对清单本身，运行 `jianartifact mirror verify --dir ./bundle`。此命令无需网络和令牌。
+3. 改用目标写入令牌，运行 `jianartifact mirror sync --dir ./bundle --base https://target.example/repository/hosted`。先验证全部内容，再逐项上传。中途失败已有写入会保留，重跑仍受目标重复发布策略约束。命令不跟随重定向，不传递来源凭据。
+
 ### 1.2 节点搬迁（替代原主备复制）
 
 节点搬迁的唯一手段是**一致性备份包**：旧实例生成包 → 传输 → 新实例导入 → 重启替换 → 校验。没有节点角色、配对仪式、水位或复制凭据。操作步骤见 §3.2（包格式与生成）、§3.3（Cutover 顺序）、§5.2（备份）与 §5.3（导入）。
