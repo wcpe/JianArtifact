@@ -55,10 +55,13 @@ func emitDeliveriesForNotificationTx(ctx context.Context, tx *sqlx.Tx, seq int64
 	for _, e := range emails {
 		d := repository.SecurityNotificationDeliveryRow{
 			DeliveryID: "dlv-" + uuid.NewString(), Seq: seq, Channel: "smtp",
-			TargetMasked: maskEmail(e), State: "pending", Attempts: 0,
+			TargetMasked: maskEmail(e.Email), State: "pending", Attempts: 0,
 			NextRetryUnix: unix, CreatedUnix: unix, UpdatedUnix: unix,
 		}
 		if err := repository.InsertDeliveryTx(ctx, tx, d); err != nil {
+			return err
+		}
+		if err := repository.BindDeliveryTx(ctx, tx, d, e.UserID); err != nil {
 			return err
 		}
 	}
@@ -75,6 +78,9 @@ func emitDeliveriesForNotificationTx(ctx context.Context, tx *sqlx.Tx, seq int64
 		if err := repository.InsertDeliveryTx(ctx, tx, d); err != nil {
 			return err
 		}
+		if err := repository.BindDeliveryTx(ctx, tx, d, b.UserID); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -82,15 +88,6 @@ func emitDeliveriesForNotificationTx(ctx context.Context, tx *sqlx.Tx, seq int64
 // qqMaskedTarget 是 QQ 投递行的脱敏收件表示（仅 user_id 标识，不含 openid）。
 func qqMaskedTarget(userID int64) string {
 	return "qq:u" + strconv.FormatInt(userID, 10)
-}
-
-// qqTargetUserID 从脱敏收件地址还原 user_id；格式非法返回 false。
-func qqTargetUserID(masked string) (int64, bool) {
-	id, err := strconv.ParseInt(strings.TrimPrefix(masked, "qq:u"), 10, 64)
-	if err != nil || id <= 0 || !strings.HasPrefix(masked, "qq:u") {
-		return 0, false
-	}
-	return id, true
 }
 
 // NotificationMailer 是发送单封邮件的注入函数（SMTP 实现在装配层）；
@@ -114,57 +111,31 @@ func (s *SecurityIncidentService) DispatchPendingNotifications(ctx context.Conte
 	if err != nil || len(claimed) == 0 {
 		return 0, err
 	}
-	// 收件地址仅脱敏保存，发送时从当前管理员邮箱列表还原。
-	// 脱敏形式与当前邮箱列表不一致（注销/变更）以 target_gone 失败可视化。
-	var emails []string
-	err = s.repo.Read(ctx, func(tx *sqlx.Tx) error {
-		var e error
-		emails, e = repository.AdminEmailsTx(ctx, tx)
-		return e
-	})
-	if err != nil {
-		return 0, err
-	}
-	realTarget := map[string]string{}
-	for _, e := range emails {
-		realTarget[maskEmail(e)] = e
-	}
-	// QQ：收件地址在每次发送时从绑定表还原（已解绑的地址为 target_gone）。
-	qqOpenid := func(uid int64) string {
-		var openid string
-		if err := s.repo.Read(ctx, func(tx *sqlx.Tx) error {
-			var e error
-			openid, e = repository.QQOpenidByUserTx(ctx, tx, uid)
-			return e
-		}); err != nil {
-			return ""
-		}
-		return openid
-	}
 	done := 0
 	for _, d := range claimed {
 		attempts := d.Attempts + 1
 		var sendErr error
 		permanent := false // 配置导致的永久失败不重试，直接 failed（可视化后停止）
-		target := realTarget[d.TargetMasked]
+		var target string
+		if e := s.repo.Read(ctx, func(tx *sqlx.Tx) error {
+			var resolveErr error
+			target, resolveErr = repository.DeliveryTargetTx(ctx, tx, d)
+			return resolveErr
+		}); e != nil {
+			return done, e
+		}
 		switch {
 		case d.Channel == "qq":
-			uid, ok := qqTargetUserID(d.TargetMasked)
 			switch {
 			case qq == nil:
 				sendErr, permanent = errStr("qq_channel_not_configured"), true
-			case !ok:
+			case target == "":
 				sendErr, permanent = errStr("target_gone"), true
 			default:
-				openid := qqOpenid(uid)
-				if openid == "" {
-					sendErr, permanent = errStr("target_gone"), true
-				} else {
-					actx, cancel := context.WithTimeout(ctx, deliveryAttemptTimeout)
-					title := "[JianArtifact 安全通知] " + notificationTitleOf(ctx, s, d.Seq)
-					sendErr = qq(actx, openid, title, title+"\n\n请在安全控制台（/security）查看。")
-					cancel()
-				}
+				actx, cancel := context.WithTimeout(ctx, deliveryAttemptTimeout)
+				title := "[JianArtifact 安全通知] " + notificationTitleOf(ctx, s, d.Seq)
+				sendErr = qq(actx, target, title, title+"\n\n请在安全控制台（/security）查看。")
+				cancel()
 			}
 		case mailer == nil:
 			sendErr, permanent = errStr("smtp_not_configured"), true

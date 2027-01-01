@@ -135,12 +135,42 @@ func SettleDeliveryTx(ctx context.Context, tx *sqlx.Tx, deliveryID string, ok bo
 	return err
 }
 
-// AdminEmailsTx 列出活跃管理员邮箱（SMTP 投递目标）。
-func AdminEmailsTx(ctx context.Context, tx *sqlx.Tx) ([]string, error) {
-	var emails []string
-	err := tx.SelectContext(ctx, &emails,
-		`SELECT email FROM user WHERE role='admin' AND status='active' AND email<>''`)
-	return emails, err
+// DeliveryRecipient 收件人仅在当前事务中可见，脱敏文本不能用于反查。
+type DeliveryRecipient struct {
+	UserID int64  `db:"user_id"`
+	Email  string `db:"email"`
+}
+
+func AdminEmailsTx(ctx context.Context, tx *sqlx.Tx) ([]DeliveryRecipient, error) {
+	var rows []DeliveryRecipient
+	err := tx.SelectContext(ctx, &rows, "SELECT id AS user_id,email FROM user WHERE role='admin' AND status='active' AND email<>''")
+	return rows, err
+}
+
+// BindDeliveryTx 仅为当前活跃管理员绑定本次投递，原始地址不进入投递表。
+func BindDeliveryTx(ctx context.Context, tx *sqlx.Tx, d SecurityNotificationDeliveryRow, uid int64) error {
+	res, err := tx.ExecContext(ctx, `INSERT INTO security_delivery_recipient(delivery_id,user_id,account_epoch,channel)
+ SELECT ?,id,account_epoch,? FROM user WHERE id=? AND role='admin' AND status='active'`, d.DeliveryID, d.Channel, uid)
+	if err != nil {
+		return err
+	}
+	if n, e := res.RowsAffected(); e != nil || n != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// DeliveryTargetTx 按投递身份、账号代次和当前权限重新解析；历史行、解绑和角色撤销均无目标。
+func DeliveryTargetTx(ctx context.Context, tx *sqlx.Tx, d SecurityNotificationDeliveryRow) (string, error) {
+	var target string
+	err := tx.GetContext(ctx, &target, `SELECT CASE WHEN r.channel='smtp' THEN COALESCE(u.email,'') ELSE COALESCE(q.openid,'') END
+ FROM security_delivery_recipient r JOIN user u ON u.id=r.user_id AND u.account_epoch=r.account_epoch
+ LEFT JOIN security_qq_binding q ON q.user_id=u.id
+ WHERE r.delivery_id=? AND r.channel=? AND u.role='admin' AND u.status='active'`, d.DeliveryID, d.Channel)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return target, err
 }
 
 // InsertDeliveryTx 登记一条投递行。
@@ -197,12 +227,6 @@ func DeleteQQBindingTx(ctx context.Context, tx *sqlx.Tx, userID int64) (bool, er
 	}
 	n, _ := r.RowsAffected()
 	return n > 0, nil
-}
-
-// QQOpenidByUserTx 返回用户绑定 openid（发送期解析真实目标）。
-func QQOpenidByUserTx(ctx context.Context, tx *sqlx.Tx, userID int64) (string, error) {
-	var s string
-	return s, tx.GetContext(ctx, &s, `SELECT openid FROM security_qq_binding WHERE user_id=?`, userID)
 }
 
 // AdminQQBindingsTx 返回活动管理员的 QQ 绑定（user_id,openid）。
