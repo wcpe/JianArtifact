@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import { Link, Route, Routes, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ActionIcon,
@@ -24,8 +24,10 @@ import {
   IconStack2,
 } from "@tabler/icons-react";
 import { listPublicRepositories } from "../api/endpoints";
-import { request } from "../api/client";
+import { request, type ApiError } from "../api/client";
 import type { PublicRepositoryList } from "../api/types";
+import { useLoginModal } from "../auth/LoginModal";
+import { useAuth } from "../auth/AuthContext";
 import { useLanguage } from "../i18n/useLanguage";
 import { nextLanguage, languageLabel } from "../i18n/language";
 import { type Item, type Tool, type Artifact, packageLink } from "./model";
@@ -44,7 +46,28 @@ function SearchRoute() {
     <IndexPage />
   );
 }
-function Site({ list }: { list: PublicRepositoryList }) {
+const initialList: PublicRepositoryList = { items: [], pinnedNames: [], total: 0 };
+function Site({
+  list,
+  pending,
+  refresh,
+  deny,
+}: {
+  list: PublicRepositoryList;
+  pending: boolean;
+  refresh: () => void;
+  deny: (e: ApiError) => void;
+}) {
+  const { user } = useAuth();
+  const { openLogin } = useLoginModal();
+  const [positions] = useState(() => new Map<string, { top: number; focus?: string }>());
+  useEffect(() => {
+    const old = history.scrollRestoration;
+    history.scrollRestoration = "manual";
+    return () => {
+      history.scrollRestoration = old;
+    };
+  }, []);
   const [kit, setKit] = useState<Item[]>([]),
     [prefs, setPrefs] = useState<Record<string, Tool>>({ maven: "Maven", npm: "npm" });
   const [layer, setLayer] = useState(""),
@@ -64,7 +87,8 @@ function Site({ list }: { list: PublicRepositoryList }) {
   const close = () => setLayer("");
   const quick = () => {
     if (layer === "quick") close();
-    else if (!document.querySelector('[role="dialog"]')) setLayer("quick");
+    else if (!layer && !file && !document.querySelector('[role="dialog"]:not(.portalDrawer)'))
+      setLayer("quick");
   };
   useHotkeys([["mod+k", quick]], []);
   useHotkeys([
@@ -82,12 +106,12 @@ function Site({ list }: { list: PublicRepositoryList }) {
   ]);
   const details = (a: Artifact, v: string) => {
     const index = !browsing && !new URLSearchParams(location.search).has("package");
-    void nav(packageLink(a, v), { state: { index } });
-    window.scrollTo(0, 0);
+    void nav(packageLink(a, v), { state: { index, browsing } });
   };
   useEffect(() => {
     close();
     showFile(undefined);
+    if (new URLSearchParams(location.search).has("package")) window.scrollTo(0, 0);
   }, [location.key]);
   useEffect(() => {
     document.title = t(browsing ? "browse" : "home") + " · JianArtifact";
@@ -96,6 +120,10 @@ function Site({ list }: { list: PublicRepositoryList }) {
   return (
     <PublicContext.Provider
       value={{
+        pending,
+        refresh,
+        deny,
+        positions,
         repos: list.items,
         pinned: list.pinnedNames ?? [],
         kit,
@@ -192,17 +220,38 @@ function Site({ list }: { list: PublicRepositoryList }) {
           </div>
         </header>
         <main>
-          <Routes>
-            <Route path="/" element={<IndexPage />} />
-            <Route path="/search" element={<SearchRoute />} />
-            <Route path="/repositories" element={<DirectoryPage />} />
-            <Route path="/repositories/:name" element={<DirectoryPage />} />
-            <Route path="/p/:name" element={<DirectoryPage />} />
-            <Route path="*" element={<State empty={t("missing")} />} />
-          </Routes>
+          {pending && (browsing || new URLSearchParams(location.search).has("package")) ? (
+            <State />
+          ) : (
+            <Routes>
+              <Route path="/" element={<IndexPage />} />
+              <Route path="/search" element={<SearchRoute />} />
+              <Route path="/repositories" element={<DirectoryPage />} />
+              <Route path="/repositories/:name" element={<DirectoryPage />} />
+              <Route path="/p/:name" element={<DirectoryPage />} />
+              <Route path="*" element={<State empty={t("missing")} />} />
+            </Routes>
+          )}
         </main>
         <footer className="wrap">
-          <Text size="xs">{t("publicOnly")}</Text>
+          <Group gap="sm">
+            <Text size="xs">{t("publicOnly")}</Text>
+            {!user ? (
+              <Button size="compact-xs" variant="subtle" onClick={() => openLogin()}>
+                {t("signIn")}
+              </Button>
+            ) : (
+              <Anchor
+                size="xs"
+                href={
+                  "/admin/search?" +
+                  new URLSearchParams({ q: new URLSearchParams(location.search).get("q") ?? "" })
+                }
+              >
+                {t("openScope")}
+              </Anchor>
+            )}
+          </Group>
           <Group>
             <Button
               size="compact-xs"
@@ -232,6 +281,7 @@ function Site({ list }: { list: PublicRepositoryList }) {
         {layer === "quick" && <Quick close={close} />}
       </Modal>
       <Drawer
+        classNames={{ content: "portalDrawer" }}
         opened={layer === "kit" || layer === "guide"}
         onClose={close}
         title={t(layer === "guide" ? "guide" : "kit")}
@@ -249,16 +299,24 @@ function Site({ list }: { list: PublicRepositoryList }) {
 export default function Portal() {
   const t = useLabels();
   const load = useCallback(async (signal: AbortSignal) => {
-    const info = await request<{ bootstrapAllowed: boolean }>("/status", {
-      anonymous: true,
-      signal,
-    });
+    // 即使安装前公开仓库接口拒绝访问，也必须优先完成安装跳转。
+    const [info, response] = await Promise.all([
+      request<{ bootstrapAllowed: boolean }>("/status", {
+        anonymous: true,
+        signal,
+      }),
+      listPublicRepositories(signal).then(
+        (list) => ({ list }),
+        (error: unknown) => ({ error }),
+      ),
+    ]);
     if (signal.aborted) return null;
     if (info.bootstrapAllowed) {
       window.location.replace("/admin/setup");
       return null;
     }
-    const list = await listPublicRepositories(signal);
+    if ("error" in response) throw response.error;
+    const list = response.list;
     const pins = list.pinnedNames ?? [];
     return {
       ...list,
@@ -270,37 +328,66 @@ export default function Portal() {
     };
   }, []);
   const { data, error, retry } = useLoad(load);
+  const [denied, deny] = useState<ApiError>();
+  const [epoch, bump] = useState(0);
+  const revalidate = useRef<() => void>(() => {});
+  const refresh = useCallback(() => revalidate.current(), []);
 
   useEffect(() => {
-    if (!data) return;
+    if (!data || denied) return;
     const signature = (items: PublicRepositoryList) =>
       JSON.stringify(
         items.items.map((r) => [r.id, r.name, r.format]).sort(([a], [b]) => Number(a) - Number(b)),
       );
     const identity = signature(data);
     const c = new AbortController();
-    const refresh = () => {
-      if (document.visibilityState !== "visible") return;
-      void listPublicRepositories(c.signal).then(
-        (latest) => {
-          if (!c.signal.aborted && signature(latest) !== identity) retry();
-        },
-        () => {
-          if (!c.signal.aborted) retry();
-        },
-      );
+    const reset = () => {
+      bump((x) => x + 1);
+      retry();
     };
-    window.addEventListener("pageshow", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    let checking = false;
+    const check = () => {
+      if (checking || document.visibilityState !== "visible") return;
+      checking = true;
+      void listPublicRepositories(c.signal)
+        .then(
+          (latest) => {
+            if (!c.signal.aborted && signature(latest) !== identity) reset();
+          },
+          () => {
+            if (!c.signal.aborted) reset();
+          },
+        )
+        .finally(() => {
+          checking = false;
+        });
+    };
+    revalidate.current = check;
+    const timer = window.setInterval(check, 30000);
+    window.addEventListener("pageshow", check);
+    document.addEventListener("visibilitychange", check);
     return () => {
       c.abort();
-      window.removeEventListener("pageshow", refresh);
-      document.removeEventListener("visibilitychange", refresh);
+      revalidate.current = () => {};
+      window.clearInterval(timer);
+      window.removeEventListener("pageshow", check);
+      document.removeEventListener("visibilitychange", check);
     };
-  }, [data, retry]);
-  if (!data) return <State error={error} retry={retry} />;
-  if (!data.items.length) return <StackEmpty label={t("emptySite")} link={t("access")} />;
-  return <Site list={data} />;
+  }, [data, retry, denied]);
+  if (error || denied)
+    return (
+      <State
+        error={denied ?? error}
+        retry={() => {
+          deny(undefined);
+          retry();
+        }}
+      />
+    );
+  if (data && !data.items.length) return <StackEmpty label={t("emptySite")} link={t("access")} />;
+  return (
+    <Site key={epoch} list={data ?? initialList} pending={!data} refresh={refresh} deny={deny} />
+  );
 }
 function StackEmpty({ label, link }: { label: string; link: string }) {
   return (

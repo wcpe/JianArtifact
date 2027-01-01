@@ -99,6 +99,14 @@ describe("Vite Mock 产物隔离", () => {
   it("生产构建不携带 worker、MSW 或固定开发预览样例，并保留 favicon", async () => {
     await runVite(["build", "--outDir", buildOutput]);
 
+    const html = await readFile(path.join(buildOutput, "index.html"), "utf8");
+    const [head, body] = html.split("</head>");
+    const entry = body!.match(/<link rel="stylesheet"[^>]*href="([^"]+)"/)?.[1];
+    expect(entry).toBeTruthy();
+    expect(head).not.toContain('rel="stylesheet"');
+    expect(head).toContain('rel="preload" as="style"');
+    expect(head).toContain('href="' + entry + '"');
+    expect(body).toMatch(/id="initial-query"[\s\S]*rel="stylesheet"/);
     const files = await listFiles(buildOutput);
     const contents = await Promise.all(files.map((file) => readFile(file, "utf8")));
 

@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
   batch,
+  channel,
+  compareVersions,
+  primaryFile,
   addItem,
   filterSnapshots,
   parseDependency,
@@ -155,5 +158,31 @@ describe("公开门户", () => {
     } finally {
       window.removeEventListener("jianartifact:auth-expired", spy);
     }
+  });
+});
+
+describe("版本顺序与主文件", () => {
+  it("区分候选版、稳定版、时间戳构建和数字段", () => {
+    const vs = ["2.0.0-beta.2", "1.9", "2.0.0-rc1", "1.10", "2.0.0-beta.11", "2.0.0"];
+    expect(vs.sort((a, b) => compareVersions(b, a))).toEqual([
+      "2.0.0",
+      "2.0.0-rc1",
+      "2.0.0-beta.11",
+      "2.0.0-beta.2",
+      "1.10",
+      "1.9",
+    ]);
+    expect(compareVersions("1.0.0", "1.0.0-alpha.10", true)).toBeGreaterThan(0);
+    expect(compareVersions("1.0.0+build.9", "1.0.0+build.1", true)).toBe(0);
+    expect(channel("1.0-20270101.000001-5")).toBe("snapshot");
+  });
+  it("单独的校验文件不是主文件", () => {
+    const f = { ...file("repo", "org/demo/lib/1/lib-1.jar.sha1"), fileKind: "checksum" };
+    const [row] = groupHits(
+      [pack("maven", "org.demo:lib", "1", [f])],
+      new Map([["repo", "maven"]]),
+      "",
+    );
+    expect(primaryFile(row!, "1")).toBeUndefined();
   });
 });

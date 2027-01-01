@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   Anchor,
+  Accordion,
+  Pagination,
   Breadcrumbs,
   Button,
   Code,
@@ -31,12 +33,15 @@ import {
 import { getRepositoryTree, type TreeEntry } from "../api/endpoints";
 import { formatBytes } from "../lib/format";
 import { parseMavenGav } from "../lib/coordinates";
-import { usePortal, useLabels, useDirectory } from "./context";
+import { usePortal, useLabels, useDirectory, useResults } from "./context";
 import { assetUrl, browseLink, repoUrl, safePath } from "./model";
-import { Address, Copy, Download, SearchField, State } from "./Common";
+import { Entry } from "./IndexPage";
+import { Waiting } from "./QueryBox";
+import { type Repository } from "../api/types";
+import { CodeBox, Address, Copy, Download, SearchField, State } from "./Common";
 
 const dirLink = (name: string, path: string) =>
-  browseLink(name) + (path ? "?prefix=" + encodeURIComponent(path) : "");
+  browseLink(name) + "?prefix=" + encodeURIComponent(path);
 const base = (path: string) => path.split("/").at(-1)!;
 const full = (r: string, path: string) => r + "/" + path;
 function treeData(value: string, label: string, children: Map<string, string[]>): TreeNodeData {
@@ -88,7 +93,9 @@ export default function DirectoryPage() {
   const valid = !!repo && (!path || safePath(path)) && (!highlight || safePath(highlight));
   const [keyword, setKeyword] = useState(""),
     [opened, { open, close }] = useDisclosure(false);
-  const result = useDirectory(name, path ? path + "/" : "", valid);
+  const packageView =
+    !!repo && ["maven", "npm"].includes(repo.format) && !params.has("prefix") && !highlight;
+  const result = useDirectory(name, path ? path + "/" : "", valid && !packageView);
   const [dirs, setDirs] = useState<Map<string, string[]>>(new Map());
   const put = (key: string, entry: TreeEntry) =>
     setDirs((old) => {
@@ -130,7 +137,7 @@ export default function DirectoryPage() {
   }, [key, result.data]);
   // 直达深层文件时，沿路径恢复祖先节点，只按需获取用户打开的分支。
   useEffect(() => {
-    if (!valid) return;
+    if (!valid || packageView) return;
     const controller = new AbortController();
     const parents = path.split("/").filter(Boolean);
     const keys = Array.from({ length: parents.length + 1 }, (_, i) =>
@@ -159,7 +166,7 @@ export default function DirectoryPage() {
     }
     void restore();
     return () => controller.abort();
-  }, [name, path, valid]);
+  }, [name, path, valid, packageView]);
   const nodes = useMemo(
     () => repos.map((r) => treeData(full(r.name, ""), r.name, dirs)),
     [repos, dirs],
@@ -235,7 +242,13 @@ export default function DirectoryPage() {
               {t("contents")}
             </Button>
           )}
-          <SearchField folder value={keyword} onChange={setKeyword} />
+          {!packageView ? (
+            <SearchField folder value={keyword} onChange={setKeyword} />
+          ) : (
+            <Title order={3} className="wraptext">
+              {name}
+            </Title>
+          )}
         </Group>
         <Breadcrumbs className="paths" separator={<IconChevronRight size={14} />}>
           <Anchor component={Link} size="sm" to="/repositories">
@@ -258,6 +271,9 @@ export default function DirectoryPage() {
               </Anchor>
             ))}
         </Breadcrumbs>
+        {repo && valid && (
+          <RepoIntro repo={repo} path={highlight || path} query={keyword} packages={packageView} />
+        )}
         {!name ? (
           <Stack mt="xl" gap="xs">
             <Title order={3}>{t("contents")}</Title>
@@ -284,6 +300,8 @@ export default function DirectoryPage() {
           </Stack>
         ) : !valid || !repo ? (
           <State empty={t("missing")} />
+        ) : packageView ? (
+          <RepoPackages key={repo.id} repo={repo} />
         ) : !result.data ? (
           <State error={result.error} retry={result.retry} />
         ) : (
@@ -381,16 +399,120 @@ export default function DirectoryPage() {
                 </Table.Tbody>
               </Table>
               {!folders.length && !files.length && (
-                <State empty={t(keyword ? "empty" : "folderEmpty")} />
+                <State
+                  empty={t(
+                    keyword ? "empty" : repo.type === "hosted" ? "folderEmpty" : "emptyCache",
+                  )}
+                />
               )}
             </Paper>
-            <Address value={repoUrl(repo.format, name)} />
           </Stack>
         )}
       </section>
-      <Drawer opened={opened} onClose={close} size={310}>
+      <Drawer title={t("contents")} opened={opened} onClose={close} size={310}>
         {panel}
       </Drawer>
     </div>
+  );
+}
+
+function RepoIntro({
+  repo,
+  path,
+  query,
+  packages,
+}: {
+  repo: Repository;
+  path: string;
+  query: string;
+  packages: boolean;
+}) {
+  const t = useLabels();
+  const url = repoUrl(repo.format, repo.name);
+  const go = new URLSearchParams({ repository: repo.name });
+  if (query) go.set("q", query);
+  const example =
+    repo.format === "maven"
+      ? 'repositories {\n  maven { url = uri("' + url + '") }\n}'
+      : repo.format === "npm"
+        ? "registry=" + url
+        : url;
+  return (
+    <Stack gap="sm" mt="md">
+      {repo.description && (
+        <Text size="sm" className="wraptext">
+          {repo.description}
+        </Text>
+      )}
+      {repo.type !== "hosted" && (
+        <Text size="sm" c="dimmed">
+          {t("cacheOnly")}
+        </Text>
+      )}
+      <Address value={url} />
+      <Group gap="xs">
+        <Button component={Link} size="xs" to={"/search?" + go} state={{ fromDirectory: true }}>
+          {t("searchRepo")}
+        </Button>
+        {["maven", "npm"].includes(repo.format) && (
+          <Button
+            variant="default"
+            size="xs"
+            component={Link}
+            to={packages ? dirLink(repo.name, "") : browseLink(repo.name)}
+          >
+            {t(packages ? "directoryView" : "packageView")}
+          </Button>
+        )}
+        {path && <Copy label={t("repoPath")} value={path} />}
+      </Group>
+      {path && <Code className="wraptext">{path}</Code>}
+      <Accordion variant="contained" radius="md">
+        <Accordion.Item value="read">
+          <Accordion.Control>{t("repoHelp")}</Accordion.Control>
+          <Accordion.Panel>
+            <CodeBox text={example} />
+          </Accordion.Panel>
+        </Accordion.Item>
+      </Accordion>
+    </Stack>
+  );
+}
+
+function RepoPackages({ repo }: { repo: Repository }) {
+  const [params, set] = useSearchParams();
+  const page = Math.max(1, parseInt(params.get("page") || "1", 10) || 1);
+  const result = useResults("", { repo: repo.name, kind: repo.format, sort: "date", page });
+  const t = useLabels();
+  const [pick, choose] = useState("");
+  if (result.error) return <State error={result.error} retry={result.retry} />;
+  if (!result.data) return <Waiting key={String(result.cancelled) + page} {...result} />;
+  if (!result.data.rows.length)
+    return page > 1 ? (
+      <Button onClick={() => set({})}>{t("firstPage")}</Button>
+    ) : (
+      <State empty={t(repo.type === "hosted" ? "noVisible" : "emptyCache")} />
+    );
+  return (
+    <Stack gap="xs" mt="lg">
+      {result.data.rows.map((a) => (
+        <Entry
+          key={a.id}
+          a={a}
+          q=""
+          pick={pick}
+          select={(v) => choose(JSON.stringify([a.id, v]))}
+        />
+      ))}
+      {result.data.total > 8 && (
+        <Pagination
+          value={page}
+          size="sm"
+          siblings={0}
+          total={Math.ceil(result.data.total / 8)}
+          onChange={(n) => set({ page: String(n) })}
+        />
+      )}
+    </Stack>
   );
 }

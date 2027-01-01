@@ -1,5 +1,11 @@
-import { useState } from "react";
-import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { useState, useLayoutEffect, useRef } from "react";
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+  useNavigationType,
+} from "react-router-dom";
 import { useDisclosure } from "@mantine/hooks";
 import {
   Anchor,
@@ -31,43 +37,58 @@ import {
   IconFilter,
   IconFolder,
   IconPackages,
+  IconX,
 } from "@tabler/icons-react";
 import { formatStamp } from "../lib/format";
 import { usePortal, useLabels, useResults } from "./context";
-import {
-  Add,
-  Copy,
-  Download,
-  FileRows,
-  Mark,
-  SearchField,
-  Snippets,
-  State,
-  Versions,
-} from "./Common";
+import { Add, Copy, Download, FileRows, Mark, Snippets, State, Versions } from "./Common";
 import {
   type Artifact,
   assetUrl,
   browseLink,
   buildSnippet,
   chooseFile,
+  channel,
+  primaryFile,
+  splitCoordinate,
   coordinate,
   packageLink,
   parseDependency,
   short,
 } from "./model";
+import { QueryBox, Waiting } from "./QueryBox";
 import { Paste } from "./Panels";
 
 const pageSize = 8;
-function Entry({ a }: { a: Artifact }) {
+export function Entry({
+  a,
+  q,
+  pick,
+  select,
+}: {
+  a: Artifact;
+  q: string;
+  pick: string;
+  select: (v: string) => void;
+}) {
   const { showFile, tool, details } = usePortal(),
     t = useLabels();
-  const [version, setVersion] = useState("");
-  const v = a.versions.includes(version) ? version : a.versions[0]!;
+  const v = a.versions.find((v) => pick === JSON.stringify([a.id, v])) ?? a.versions[0]!;
+  const term = q.trim().toLowerCase();
+  const reason =
+    splitCoordinate(q) && a.kind !== "file"
+      ? "matchCoord"
+      : term === v.toLowerCase()
+        ? "matchVersion"
+        : a.kind !== "file" && short(a).toLowerCase().includes(term)
+          ? "matchName"
+          : a.files[v]?.some((x) => x.name.toLowerCase().includes(term))
+            ? "matchFile"
+            : "matchPath";
   const f = chooseFile(a, v),
     raw = a.kind === "file";
   return (
-    <article className="result">
+    <article className="result" data-entry={a.id}>
       <Mark a={a} />
       <Stack gap={6} className="flex1">
         <Group gap={9}>
@@ -92,9 +113,14 @@ function Entry({ a }: { a: Artifact }) {
           >
             {a.fmt === "maven" ? "Maven" : a.fmt}
           </Badge>
-          {v.endsWith("-SNAPSHOT") && (
+          {q && (
+            <Text size="xs" c="dimmed">
+              {t(reason)}
+            </Text>
+          )}
+          {v && channel(v) !== "release" && (
             <Badge color="orange" variant="light">
-              {t("snapshot")}
+              {t(channel(v))}
             </Badge>
           )}
         </Group>
@@ -123,8 +149,8 @@ function Entry({ a }: { a: Artifact }) {
         </Group>
       </Stack>
       <Group gap={6} className="rowtools" justify="flex-end">
-        <Versions a={a} v={v} onChange={setVersion} />
-        {raw ? (
+        <Versions a={a} v={v} onChange={select} />
+        {raw || !primaryFile(a, v) ? (
           <Button
             variant="default"
             size="xs"
@@ -139,17 +165,29 @@ function Entry({ a }: { a: Artifact }) {
             value={buildSnippet(a, v, tool(a))}
           />
         )}
-        <Download url={assetUrl(a.fmt, a.repo, f.path)} name={f.name} tiny />
-        <Add a={a} v={v} tiny />
+        {primaryFile(a, v) ? (
+          <Download url={assetUrl(a.fmt, a.repo, f.path)} name={f.name} tiny />
+        ) : (
+          <Button size="xs" variant="subtle" onClick={() => details(a, v)}>
+            {t("files")}
+          </Button>
+        )}
+        {primaryFile(a, v) && <Add a={a} v={v} tiny />}
       </Group>
     </article>
   );
 }
 
 export function IndexPage() {
-  const { small, repos, chooseTool } = usePortal(),
+  const { small, repos, chooseTool, pending, positions } = usePortal(),
     t = useLabels();
   const [params, setParams] = useSearchParams();
+  const loc = useLocation(),
+    navigate = useNavigate(),
+    navigation = useNavigationType();
+  const restored = useRef("");
+  const [undo, setUndo] = useState<string>();
+  const [syntax, toggleSyntax] = useState(false);
   const q = params.get("q") ?? "",
     fmt = params.get("format") ?? "",
     stable = params.get("stable") === "1";
@@ -167,20 +205,47 @@ export function IndexPage() {
     hideSnapshots: stable,
   });
   const formats = [...new Set(repos.map((r) => r.format))].sort();
-  function adjust(patch: Record<string, string | string[]>) {
+  function adjust(patch: Record<string, string | string[]>, reversible = false) {
+    setUndo(reversible ? params.toString() : undefined);
     const next = new URLSearchParams(params);
     next.delete("page");
+    next.delete("picked");
     for (const [key, val] of Object.entries(patch)) {
       next.delete(key);
       for (const v of Array.isArray(val) ? val : [val]) if (v) next.append(key, v);
     }
-    setParams(next, { replace: true });
+    setParams(next, { replace: true, state: loc.state });
   }
-  const reset = () => adjust({ format: "", repository: [], stable: "", sort: "" });
+  const reset = () => adjust({ format: "", repository: [], stable: "", sort: "" }, true);
+  const exact = splitCoordinate(q);
+  const selection = params.get("picked") ?? "";
+  const select = (a: Artifact, v: string) => {
+    const next = new URLSearchParams(params);
+    next.set("picked", JSON.stringify([a.id, v]));
+    setParams(next, { replace: true, state: loc.state });
+  };
   const filtered = !!(fmt || src.length || stable);
   const rows = result.data?.rows ?? [];
   const total = result.data?.total ?? 0;
   const count = Math.ceil(total / pageSize);
+  useLayoutEffect(() => {
+    return () => {
+      const focus = document.activeElement?.closest<HTMLElement>("[data-entry]")?.dataset.entry;
+      if (positions.size >= 40) positions.delete(positions.keys().next().value!);
+      positions.set(loc.key, { top: window.scrollY, focus });
+    };
+  }, [loc.key, positions]);
+  useLayoutEffect(() => {
+    if (!result.data || navigation !== "POP" || restored.current === loc.key) return;
+    const pos = positions.get(loc.key);
+    if (!pos) return;
+    restored.current = loc.key;
+    const link = Array.from(document.querySelectorAll<HTMLElement>("[data-entry]"))
+      .find((el) => el.dataset.entry === pos.focus)
+      ?.querySelector<HTMLElement>(".packageName");
+    link?.focus({ preventScroll: true });
+    window.scrollTo(0, pos.top);
+  }, [loc.key, navigation, positions, result.data]);
   const chooser = (
     <Stack gap={22}>
       <Group justify="space-between">
@@ -216,8 +281,25 @@ export function IndexPage() {
         <Text className="sideTitle">{t("repo")}</Text>
         <Checkbox.Group value={src} onChange={(vals) => adjust({ repository: vals })}>
           <Stack gap={14} mt={14} className="repoChecks">
+            <Text size="xs" c="dimmed">
+              {t("facetFiles")}
+            </Text>
             {repos.map((r) => (
-              <Checkbox key={r.name} value={r.name} label={r.name} size="sm" />
+              <Checkbox
+                key={r.name}
+                value={r.name}
+                label={
+                  <span className="wraptext">
+                    {r.name}{" "}
+                    {result.data && (
+                      <span className="facet" title={t("facetFiles")}>
+                        · {result.data.facets.find((f) => f.repository === r.name)?.count ?? 0}
+                      </span>
+                    )}
+                  </span>
+                }
+                size="sm"
+              />
             ))}
           </Stack>
         </Checkbox.Group>
@@ -240,13 +322,23 @@ export function IndexPage() {
     <div className="wrap indexGrid">
       {!small && <aside>{chooser}</aside>}
       <section className="min0">
+        {loc.state?.fromDirectory && (
+          <Button variant="subtle" size="xs" mb="sm" onClick={() => void navigate(-1)}>
+            {t("returnRepo")}
+          </Button>
+        )}
         <div className="queryrow">
-          <SearchField
+          <QueryBox
             value={q}
+            rows={rows}
+            submit={() => {
+              if (result.error || result.cancelled) result.retry();
+            }}
             onChange={(s) => adjust({ q: s })}
-            onPaste={(text, tool) => {
+            onSource={(name) => adjust({ repository: [...new Set([...src, name])], q: "" })}
+            paste={(text, tool) => {
               chooseTool(tool);
-              setParams({ q: text });
+              adjust({ q: text });
             }}
           />
           <Button
@@ -258,6 +350,69 @@ export function IndexPage() {
             {t("paste")}
           </Button>
         </div>
+        <Group gap="xs" mb="sm" className="conditions">
+          {[
+            ...(fmt ? [{ label: fmt, remove: () => adjust({ format: "" }, true) }] : []),
+            ...src.map((r) => ({
+              label: r,
+              remove: () => adjust({ repository: src.filter((x) => x !== r) }, true),
+            })),
+            ...(stable ? [{ label: t("hide"), remove: () => adjust({ stable: "" }, true) }] : []),
+          ].map((chip, i) => (
+            <Button
+              key={i}
+              size="compact-sm"
+              className="activeFilter"
+              variant="light"
+              aria-label={t("removeFilter") + " " + chip.label}
+              rightSection={<IconX size={13} />}
+              onClick={chip.remove}
+            >
+              {chip.label}
+            </Button>
+          ))}
+          {undo !== undefined && (
+            <Button
+              size="compact-xs"
+              variant="light"
+              onClick={() => {
+                setParams(undo, { replace: true, state: loc.state });
+                setUndo(undefined);
+              }}
+            >
+              {t("undo")}
+            </Button>
+          )}
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            onClick={() => toggleSyntax(!syntax)}
+            aria-expanded={syntax}
+          >
+            {t("syntax")}
+          </Button>
+          {q && (
+            <Copy
+              tiny
+              value={
+                window.location.origin +
+                loc.pathname +
+                "?" +
+                new URLSearchParams(
+                  [...params].filter(([k]) =>
+                    ["q", "repository", "format", "stable", "sort", "page", "picked"].includes(k),
+                  ),
+                )
+              }
+              label={t("queryLink")}
+            />
+          )}
+        </Group>
+        {syntax && (
+          <Text size="sm" className="wraptext" mb="sm">
+            {t("syntaxHint")}
+          </Text>
+        )}
         <Group justify="space-between" gap="sm" className="resultHead">
           <Group gap={9}>
             <Title order={3}>{t(q ? "results" : "public")}</Title>
@@ -295,16 +450,50 @@ export function IndexPage() {
             />
           </Group>
         </Group>
-        {!result.data ? (
+        <Text size="xs" c="dimmed" mb="xs" role="status">
+          {result.data && t("total", { count: total })} {q && sort === "match" && t("whySort")}{" "}
+          {result.data?.literal && rows.length > 0 ? t("fileFallback") : ""}
+        </Text>
+        {result.data?.truncated && <Text role="alert">{t("limited")}</Text>}
+        {pending || result.error ? (
           <State error={result.error} retry={result.retry} />
+        ) : !result.data ? (
+          <Waiting
+            key={loc.search + String(result.cancelled)}
+            cancel={result.cancel}
+            cancelled={result.cancelled}
+            retry={result.retry}
+          />
         ) : !rows.length && page > 1 ? (
           <Button mt="lg" onClick={() => adjust({ page: "1" })}>
             {t("firstPage")}
           </Button>
         ) : !rows.length ? (
-          <CenterEmpty reset={filtered ? reset : () => adjust({ q: "" })} filtered={filtered} />
+          <Stack align="center" py={42} role="status">
+            <Text>{t("empty")}</Text>
+            <Text size="sm" c="dimmed">
+              {t(fmt && !formats.some((f) => f === fmt) ? "formatUnavailable" : "onlyCached")}
+            </Text>
+            <Group justify="center">
+              {exact?.version && (
+                <Button onClick={() => adjust({ q: exact.name }, true)}>{t("allVersions")}</Button>
+              )}
+              {filtered && (
+                <Button variant="default" onClick={reset}>
+                  {t("clearFilter")}
+                </Button>
+              )}
+              {q && (
+                <Button variant="default" onClick={() => adjust({ q: "" }, true)}>
+                  {t("clearQuery")}
+                </Button>
+              )}
+            </Group>
+          </Stack>
         ) : (
-          rows.map((a) => <Entry key={a.id} a={a} />)
+          rows.map((a) => (
+            <Entry key={a.id} a={a} q={q} pick={selection} select={(v) => select(a, v)} />
+          ))
         )}
         {count > 1 && (
           <Group mt={22} justify="space-between">
@@ -334,32 +523,24 @@ export function IndexPage() {
           const d = parseDependency(text);
           if (d) {
             chooseTool(d.tool);
-            setParams({ q: d.q });
+            adjust({ q: d.q });
           }
         }}
       />
     </div>
   );
 }
-function CenterEmpty({ filtered, reset }: { filtered: boolean; reset: () => void }) {
-  const t = useLabels();
-  return (
-    <Stack align="center" py={48}>
-      <Text c="dimmed">{t("empty")}</Text>
-      <Button variant="default" onClick={reset}>
-        {t(filtered ? "clearFilter" : "reset")}
-      </Button>
-    </Stack>
-  );
-}
 export function PackagePage() {
-  const { small } = usePortal(),
+  const { small, repos } = usePortal(),
     t = useLabels(),
     [params, set] = useSearchParams(),
     loc = useLocation(),
     navigate = useNavigate();
   const name = params.get("package") || "",
-    repo = params.get("repo") || "",
+    requestedRepo = params.get("repo") || "",
+    repo =
+      repos.find((r) => r.name === requestedRepo || r.aliases?.includes(requestedRepo))?.name ??
+      requestedRepo,
     kind = params.get("kind");
   const memberPage = Math.max(1, Number(params.get("members")) || 1);
   const res = useResults("", {
@@ -395,13 +576,13 @@ export function PackagePage() {
       component="button"
       size="sm"
       onClick={() => {
-        if (loc.state?.index) void navigate(-1);
+        if (loc.state?.index || loc.state?.browsing) void navigate(-1);
         else void navigate("/");
       }}
     >
       <Group gap={6}>
         <IconArrowLeft size={16} />
-        {t("back")}
+        {t(loc.state?.browsing ? "returnRepo" : "back")}
       </Group>
     </Anchor>
   );
@@ -409,6 +590,11 @@ export function PackagePage() {
     return (
       <Stack className="wrap" pt="lg">
         {back}
+        {requested && res.data?.rows[0] && payload.data && (
+          <Button onClick={() => change(res.data!.rows[0]!.versions[0]!)}>
+            {t("versionGone")}
+          </Button>
+        )}
         <State
           empty={payload.data ? t("missing") : undefined}
           error={payload.error}
@@ -445,17 +631,22 @@ export function PackagePage() {
                 {short(a)}
               </Title>
               <Text size="sm" c="dimmed" className="wraptext">
-                {a.name} · {a.repo}
+                {coordinate(a, v)} · {a.repo} · {t("sourceScope")} {v && " · " + t(channel(v))}
               </Text>
             </div>
           </Group>
           <Group gap="xs">
             <Versions a={a} v={v} onChange={change} />
             {v && <Copy value={coordinate(a, v)} label={t("copyCoord")} />}
-            <Download url={assetUrl(a.fmt, a.repo, f.path)} name={f.name} />
-            <Add a={a} v={v} />
+            <Copy value={window.location.origin + packageLink(a, v)} label={t("share")} />
+            {primaryFile(a, v) && (
+              <>
+                <Download url={assetUrl(a.fmt, a.repo, f.path)} name={f.name} />
+                <Add a={a} v={v} />
+              </>
+            )}
           </Group>
-          <Tabs defaultValue="use" key={a.id}>
+          <Tabs defaultValue="use" key={a.id + v}>
             <Tabs.List mb="md">
               <Tabs.Tab value="use">{t("use")}</Tabs.Tab>
               {v && <Tabs.Tab value="history">{t("history")}</Tabs.Tab>}
