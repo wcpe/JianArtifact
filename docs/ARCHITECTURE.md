@@ -9,7 +9,7 @@ JianArtifact 是自托管、单二进制交付的多格式制品仓库，提供�
 - Raw、Maven、npm、Docker/OCI、Cargo、PyPI、Go modules、NuGet 等制品托管、代理和聚合；
 - 管理端、原生协议端点、用户/仓库/ACL 和 API Token；
 - Nexus OSS 在线 REST、离线目录和离线包迁移；
-- SQLite 元数据、文件系统 blob、单实例部署，以及以一致性备份包为单位的备份与搬迁。
+- SQLite 元数据、默认本地或可选 S3 blob、单实例部署，以及以一致性备份包为单位的备份与搬迁。
 
 它不是 CI/CD 平台、代码托管平台、制品构建器或公共 SaaS。
 
@@ -28,7 +28,7 @@ JianArtifact 单进程
    ├── 管理 REST + 内嵌 Web
    ├── Raw/Maven/npm/OCI/Cargo/PyPI/Go/NuGet 协议
    ├── SQLite 元数据
-   └── 文件系统内容寻址 blob
+   └── 内容寻址 blob（默认文件系统，可选 S3）
 ```
 
 一个实例就是一个完整的数据边界：所有业务写入都落在本地 SQLite 与 blob 目录，不存在节点角色、复制通道或跨实例共享状态。实例之间的数据流动只有一种形式——**一致性备份包的导出与导入**（见 §6），不做实时复制。
@@ -42,7 +42,7 @@ api（HTTP handler / 中间件）
   → protocol（Raw/Maven/npm/OCI/Cargo/PyPI/Go/NuGet）
   → domain（仓库、制品、原子操作与 blob 回收、备份与搬迁、迁移、观测）
   → repository / storage / migration / auth / upstream
-  → persistence（SQLite） + blobstore（文件系统） + archive（备份包格式，纯叶子层）
+  → persistence（SQLite） + blobstore（文件系统或 S3） + archive（备份包格式，纯叶子层）
 
 config 为横切配置层；web 是 go:embed 的前端静态资源。
 ```
@@ -75,7 +75,7 @@ config 为横切配置层；web 是 go:embed 的前端静态资源。
 ## 4. 数据真源与主要模型
 
 - **元数据真源**：纯 Go `modernc.org/sqlite`，WAL、外键和 busy timeout；迁移位于 `apps/server/internal/persistence/migrations/`。
-- **内容真源**：文件系统内容寻址 blob。`asset` 只保存路径、哈希、大小、类型和时间；blob 校验通过、元数据事务提交后才对外可见。
+- **内容真源**：本地文件系统或显式选择的 S3 兼容桶前缀，任一时刻只有一个活动后端。按 [ADR-0036](adr/0036-optional-s3-blob-storage.md) 由 blobstore 统一负责寻址、去重、备份读取、恢复写入与回收。私有候选和临时回滚文件只在本地。S3 删除安排在隔离记录及已校验的完整快照落盘后，提交失败或启动恢复可重新上传。`asset` 只保存路径、哈希、大小、类型和时间；blob 校验通过、元数据事务提交后才对外可见。
 - **身份与权限**：`user`、`api_token`、`revoked_token`、`acl`；口令和令牌只保存哈希/摘要，不保存明文。
 - **仓库与制品**：`repository`、`asset`、格式元数据和发布策略；仓库配置中的私有上游只保存受限逻辑引用，实际凭据运行时读取。
 - **仓库别名**：`repository_alias`（`alias` 主键 → `repository_id`，随仓库 `ON DELETE CASCADE`）让一个仓库拥有多个等价入口名。别名与主名**共享命名空间、全局唯一**；按名解析（`RepoRepo.GetByName`）先查主名、未命中再经别名解析，**返回的始终是主名仓库**，故协议路由与管理端 API 全域都能用别名等价访问。重命名在同一事务内改主名并把旧名登记为别名（旧名不断链）；历史审计与下载计量保留旧名不回填，下载统计在查询层按「主名 ∪ 别名」聚合。语义边界见 [`adr/0028`](adr/0028-repository-alias-and-rename.md)。

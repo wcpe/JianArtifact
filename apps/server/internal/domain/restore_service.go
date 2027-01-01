@@ -131,11 +131,16 @@ type RestoreService struct {
 
 // NewRestoreService 装配恢复导入服务。blob 存储按 blobDir 内部构造（内容寻址、原子落盘）。
 func NewRestoreService(db *persistence.DB, dataDir, dbPath, blobDir string) *RestoreService {
+	return NewRestoreServiceWithStore(db, dataDir, dbPath, blobstore.NewStore(blobDir))
+}
+
+// NewRestoreServiceWithStore 使用服务的活动后端进行备份合并。
+func NewRestoreServiceWithStore(db *persistence.DB, dataDir, dbPath string, blobs *blobstore.Store) *RestoreService {
 	return &RestoreService{
 		db:          db,
 		dataDir:     dataDir,
 		dbPath:      dbPath,
-		blobs:       blobstore.NewStore(blobDir),
+		blobs:       blobs,
 		stagingDir:  filepath.Join(dataDir, restoreStagingDirName),
 		pendingPath: filepath.Join(dataDir, restorePendingFile),
 		now:         func() time.Time { return time.Now().UTC() },
@@ -310,7 +315,12 @@ func (s *RestoreService) Stage(ctx context.Context, req RestoreRequest) (Restore
 			_, _ = io.Copy(io.Discard, rc)
 			return nil
 		}
-		if s.blobs.Exists(ref.Hash) {
+		if ok, err := s.blobs.Has(ref.Hash); err != nil {
+			return err
+		} else if ok {
+			if _, _, err = s.blobs.Checksums(ref.Hash); err != nil {
+				return err
+			}
 			// 已存在于 blobstore（内容寻址去重）：跳过。
 			skipped++
 			_, _ = io.Copy(io.Discard, rc)

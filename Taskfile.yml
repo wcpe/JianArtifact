@@ -30,6 +30,14 @@ tasks:
       - pnpm exec turbo run test:isolation --filter=@jianartifact/web
       - node scripts/watch-slow-tests.mjs
 
+  gate:deployment:
+    desc: 校验 Chart、独立清单和实际 Helm 渲染
+    env:
+      TEST_HELM: "1"
+    cmds:
+      - helm lint deploy/helm --strict
+      - go -C apps/server test -count=1 ./deployment
+
   gate:build-dist:
     desc: 构建 workspace 并生成可供 Go 内嵌的前端产物
     cmds:

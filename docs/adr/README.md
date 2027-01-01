@@ -46,6 +46,7 @@
 | [0033](0033-incident-restrictions-and-recovery-gate.md)           | 持久事故隔离、证据保全与恢复安全闸                                          | 已接受，待分批实现                                                 |
 | [0034](0034-private-candidates-and-publication-admission.md)      | 私有发布候选与事务准入                                                      | 已接受，待分批实现                                                 |
 | [0035](0035-package-catalog.md)                                   | 结构化制品索引与包级分页                                                    | 待评审                                                             |
+| [0036](0036-optional-s3-blob-storage.md)                          | 活动制品可选择独占的 S3 兼容存储                                            | 已接受                                                             |
 
 > **安全增量决策已接受、分批实施**：用户已批准 0031–0034 及 [PRD 安全能力](../PRD.md#461-安全审计人工事故处置与-hosted-发布准入) 的正式规格；FR-165 基础模块开发中，其余已审核待实施。旧 ADR 仅在明确范围部分取代，历史正文保留。决策接受不等于代码全部生效、验收通过或上线；当前能力以 [ARCHITECTURE](../ARCHITECTURE.md) 为准，未接入入口及真实环境验证仍须逐批完成。
 > 模板：状态 / 背景 / 决策 / 理由 / 后果 / 备选方案。

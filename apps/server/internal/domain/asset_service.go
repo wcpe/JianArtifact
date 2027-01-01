@@ -296,7 +296,9 @@ func (s *AssetService) CleanupUnreferencedBlobs() (int, error) {
 		if err := s.mutator.RemoveIfUnreferenced(hash); err != nil {
 			return err
 		}
-		if !s.blobs.Exists(hash) {
+		if ok, err := s.blobs.Has(hash); err != nil {
+			return err
+		} else if !ok {
 			removed++
 		}
 		return nil

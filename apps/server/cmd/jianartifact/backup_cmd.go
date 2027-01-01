@@ -286,7 +286,7 @@ func backupImport(svc *appServices, cfg *config.Config, args []string) error {
 	// --preserve-node-local，目标机自己的节点本地设置才不随来源快照回滚。
 	preserveNodeLocal := flagPresent(args, "--preserve-node-local")
 
-	restore := domain.NewRestoreService(svc.db, cfg.DataDir, cfg.DBPath, cfg.BlobDir)
+	restore := svc.restoreSvc
 
 	// 目标非空需二次确认：仅交互式终端且未显式 --yes 时提问；无 TTY 时 --overwrite 即视为已确认。
 	targetNonEmpty, err := restore.TargetNonEmpty()

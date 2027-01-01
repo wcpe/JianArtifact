@@ -1,6 +1,6 @@
 # 功能规格：根路径内容协商着陆页与 /llms.txt
 
-> 状态：开发完成，待用户验收　·　关联 PRD：FR-183　·　分支：feat/agent-friendly-landing
+> 状态：开发完成，验收通过，待发版（2027-01-01 用户确认）　·　关联 PRD：FR-183　·　分支：feat/agent-friendly-landing
 
 ## 1. 背景与目标
 
@@ -132,11 +132,11 @@ JianArtifact 制品仓库
 
 ## 4. 任务拆分
 
-- [ ] `internal/api`：提取 `publicRepositoryList`；新增 `PublicRepositorySnapshot()`；单元测试（匿名开 / 关、查询失败）
-- [ ] `internal/httpserver`：`landing.go`（Accept 判定 + 三种渲染）与 `mountStatic` 根分支协商、`/llms.txt` 分支、`Vary` / `Link` 头
-- [ ] 测试：Accept 三态、匿名开 / 关不泄漏仓库名、无数据源、查询失败降级、HEAD、`/llms.txt`、404 列表修订
-- [ ] 文档同步：PRD FR-183 行、specs/README 表、ARCHITECTURE、API.md、CHANGELOG 未发布段、FR-178 相关注记
-- [ ] 质量门全绿 + 部署后实机 `curl` 复验（用户确认）
+- [x] `internal/api`：提取 `publicRepositoryList`；新增 `PublicRepositorySnapshot()`；单元测试（匿名开 / 关、查询失败）
+- [x] `internal/httpserver`：`landing.go`（Accept 判定 + 三种渲染）与 `mountStatic` 根分支协商、`/llms.txt` 分支、`Vary` / `Link` 头
+- [x] 测试：Accept 三态、匿名开 / 关不泄漏仓库名、无数据源、查询失败降级、HEAD、`/llms.txt`、404 列表修订
+- [x] 文档同步：PRD FR-183 行、specs/README 表、ARCHITECTURE、API.md、CHANGELOG 未发布段、FR-178 相关注记
+- [x] 质量门全绿 + 部署后实机 `curl` 复验（用户确认）
 
 ## 5. 验收标准
 

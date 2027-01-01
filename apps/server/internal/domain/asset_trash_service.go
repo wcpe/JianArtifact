@@ -90,7 +90,9 @@ func (s *AssetService) RestoreAssetTrash(ids []int64) (AssetTrashRestoreResult, 
 
 		// blob 是否还在：保留期回收或人工清理可能已释放它。
 		// 这种情况不能"恢复出一个指向空洞的资产"，必须如实报告。
-		if !s.blobs.Exists(entry.BlobHash) {
+		if ok, err := s.blobs.Has(entry.BlobHash); err != nil {
+			return result, err
+		} else if !ok {
 			result.Missing = append(result.Missing, AssetTrashConflict{
 				ID: entry.ID, Path: entry.Path, Reason: "内容已不存在（blob 已被回收）",
 			})
@@ -198,7 +200,9 @@ func (s *AssetService) releaseBlobBestEffort(hash string) error {
 		if err := s.mutator.RemoveIfUnreferenced(hash); err != nil {
 			return err
 		}
-		if !s.blobs.Exists(hash) {
+		if ok, err := s.blobs.Has(hash); err != nil {
+			return err
+		} else if !ok {
 			return nil
 		}
 		if i < attempts-1 {

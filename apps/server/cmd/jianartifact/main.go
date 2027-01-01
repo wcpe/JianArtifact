@@ -36,6 +36,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
 	"github.com/wcpe/jianartifact/apps/server/internal/formats"
 	"github.com/wcpe/jianartifact/apps/server/internal/httpserver"
+	"github.com/wcpe/jianartifact/apps/server/internal/mirror"
 	"github.com/wcpe/jianartifact/apps/server/internal/protocol"
 	"github.com/wcpe/jianartifact/apps/server/internal/recovery"
 	"github.com/wcpe/jianartifact/apps/server/internal/scheduler"
@@ -86,6 +87,16 @@ func main() {
 	case "healthcheck":
 		if err := healthcheck(); err != nil {
 			fmt.Fprintln(os.Stderr, "探活失败：", err)
+			os.Exit(1)
+		}
+	case "storage", "integrity":
+		if err := offlineStorage(args); err != nil {
+			fmt.Fprintln(os.Stderr, "存储操作失败：", err)
+			os.Exit(1)
+		}
+	case "mirror":
+		if err := mirror.Run(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "镜像操作失败：", err)
 			os.Exit(1)
 		}
 	case "query":
@@ -148,6 +159,9 @@ func usage(w io.Writer) {
                      交互终端下目标非空会二次确认，--yes 跳过；无 TTY 时
                      --overwrite 即视为已确认。导入后需重启服务方可生效。
   healthcheck        对本地 /readyz 探活，供容器健康检查
+  storage migrate --from local|s3 --to s3|local [--apply]  停机迁移（默认预演）
+  integrity verify [--backend local|s3]  离线全量校验
+  mirror fetch|verify|sync  预取、离线验证及同步锁文件制品包（JIAN_TOKEN）
   query repos|ls|find|get|usage|api
                      远程查询远端实例（内容类型校验：收到前端页面立即非零退出）
                      详见 jianartifact query help
@@ -229,7 +243,7 @@ func blobWritableCheck(blobDir string) httpserver.ReadinessCheck {
 // newApplicationHandler 按启动期格式集合构造完整 HTTP 服务。
 // 未启用格式不构造其专属 handler，也不注册其原生协议路由。
 func newApplicationHandler(cfg *config.Config, svc *appServices, assets fs.FS) http.Handler {
-	checks := []func() error{svc.db.Ping, blobWritableCheck(cfg.BlobDir)}
+	checks := []func() error{svc.db.Ping, blobWritableCheck(cfg.BlobDir), svc.blobs.Probe}
 	// 允许访问的域名白名单（后台设置，节点本地；空列表不限制）。
 	allowedHosts := func() []string { return svc.settingSvc.AllowedHostsList() }
 	// 回源 Token 校验（后台「设置-安全防护」；节点本地，运行时生效）。
@@ -299,6 +313,7 @@ func newApplicationHandler(cfg *config.Config, svc *appServices, assets fs.FS) h
 		httpserver.WithIngressGate(&svc.ingressGate),
 		httpserver.WithReadinessCheck(svc.db.Ping),
 		httpserver.WithReadinessCheck(blobWritableCheck(cfg.BlobDir)),
+		httpserver.WithReadinessCheck(svc.blobs.Probe),
 		httpserver.WithWriteFreeze(svc.freeze.State),                              // 运行时写入冻结窗口（未冻结时中间件为空操作）
 		httpserver.WithIncidentWriteLockGate(apiHandlers.IncidentWriteLockGate()), // 事故写锁入口裁决
 		httpserver.WithHandlers(apiHandlers),

@@ -290,6 +290,55 @@
 - 短于 3 字符的查询词无法走 trigram 索引（自动退回 `LIKE`），`jar` 这类命中率极高的宽泛词可能**不比扫描快**——这类查询靠 `JIAN_SEARCH_TIMEOUT_SECONDS` 兜底。
 - 搜索超时返回 **504 `search_timeout`**，前端应提示可缩小范围后重试。
 
+#### 可选 S3 兼容存储
+
+`JIAN_BLOB_BACKEND` 默认为 `local`。新实例使用 `s3` 时同时注入以下变量。已有数据须先停机迁移并核验，直接改配置会令原有内容不可见。
+
+| 变量                                       | 要求                                                                             |
+| ------------------------------------------ | -------------------------------------------------------------------------------- |
+| `JIAN_S3_ENDPOINT`                         | HTTPS 服务根地址，如 `https://objects.example.com`，只允许回环 IP 使用 HTTP 测试 |
+| `JIAN_S3_REGION`                           | 服务要求的签名区域，如 `us-east-1`                                               |
+| `JIAN_S3_BUCKET`、`JIAN_S3_PREFIX`         | 预建私有桶及单实例独占前缀，如 `artifacts`、`node-a/blobs`，不带首尾斜线         |
+| `JIAN_S3_ACCESS_KEY`、`JIAN_S3_SECRET_KEY` | 通过 Secret 注入，限制为列举该前缀、读写删除及分段上传所需权限                   |
+
+使用兼容路径式访问的未版本化存储，要求强一致性，关闭对象锁和自动过期策略。禁止共享前缀。探针检查本地写入及远端列举能力。上线前上传和下载测试制品，验证摘要、删除及备份恢复。故障时检查区域、权限及网络，保持原后端。数据库、候选、上传暂存及删除回滚快照仍需可写持久卷。
+
+#### 离线镜像
+
+使用按路径读取的源仓库与支持 PUT 的目标 hosted 仓库，例如 Raw。下列 `lock.json` 锁定了内容为 `abc` 的单个对象。路径为仓库内相对路径，不得重复。清单最多 16 MiB。
+
+```json
+{
+  "version": 1,
+  "artifacts": [
+    {
+      "path": "example/a.txt",
+      "size": 3,
+      "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+  ]
+}
+```
+
+1. 联网区通过环境变量 `JIAN_TOKEN` 注入源端只读令牌，运行 `jianartifact mirror fetch --lock lock.json --base https://source.example/repository/raw --dir ./bundle`。重复预取会复用已校验的对象，全部成功后才更新目录内的 `mirror.lock.json`。
+2. 将整个包目录转运到隔离区，使用独立可信渠道核对清单本身，运行 `jianartifact mirror verify --dir ./bundle`。此命令无需网络和令牌。
+3. 改用目标写入令牌，运行 `jianartifact mirror sync --dir ./bundle --base https://target.example/repository/hosted`。先验证全部内容，再逐项上传。中途失败已有写入会保留，重跑仍受目标重复发布策略约束。命令不跟随重定向，不传递来源凭据。
+
+#### 停机校验与存储迁移
+
+先停止写入、创建一致性备份并停止服务，显式设置 `JIAN_DATA_DIR` 与对应 S3 环境变量。命令持有节点独占锁，拒绝在恢复、隔离或存在未完成资产事务时继续。以本地迁出为例，按顺序运行以下命令。
+
+```sh
+jianartifact integrity verify --backend local
+jianartifact storage migrate --from local --to s3
+jianartifact storage migrate --from local --to s3 --apply
+jianartifact integrity verify --backend s3
+```
+
+校验逐项核对在用、可恢复回收站和仍有实体内容的证据保全引用，并遍历所有活动对象。JSON 输出包括检查数 Checked、缺失 Missing、损坏 Corrupt、孤儿 Orphans、不可读 Unreadable 与目标冲突 Conflicts。孤儿保留并参与复制。缺失、损坏、读取异常或冲突导致非零退出。
+
+迁移默认预演，列出待复制数量 Pending。执行前全量核对，执行后复读目标，已匹配 Matched 的对象可跳过。确认目标校验通过后，手动设置 `JIAN_BLOB_BACKEND=s3` 再启动并抽查下载。迁移不改配置、不删源、不搬迁本地数据库或私有候选。反向操作对调 local 和 s3；切换后如有写入，须再次停机反向同步并复验后再回退。
+
 ### 1.2 节点搬迁（替代原主备复制）
 
 节点搬迁的唯一手段是**一致性备份包**：旧实例生成包 → 传输 → 新实例导入 → 重启替换 → 校验。没有节点角色、配对仪式、水位或复制凭据。操作步骤见 §3.2（包格式与生成）、§3.3（Cutover 顺序）、§5.2（备份）与 §5.3（导入）。
