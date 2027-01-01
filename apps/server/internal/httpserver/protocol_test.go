@@ -131,6 +131,7 @@ func newProtocolEnvConfigured(t *testing.T, publicURL string, enabled formats.Se
 		Users:           domain.NewUserService(userRepo),
 		Tokens:          tokenSvc,
 		Repos:           repoSvc,
+		Assets:          assetSvc,
 		AuditLogs:       auditLogs,
 		AuditSourceNode: nodeIdentity.NodeID(),
 		PublicURL:       publicURL,

@@ -10,7 +10,7 @@ package domain
 //     .sha512）、版本级 maven-metadata.xml 及其校验和；SNAPSHOT 还会同时存在字面
 //     `-SNAPSHOT` 与若干 `-<timestamp>-<buildNumber>` 历史构建。命名变体无法穷举，
 //     任何"列出后缀白名单"的做法都迟早漏掉一个新的变体，而漏掉一个文件就会让 metadata、
-//     校验和或同级文件指向不存在的内容。前缀才是可靠的边界。
+//     校验和或同级文件指向不存在的内容。元数据另须确认坐标，目录可能也是嵌套制品根。
 //
 //  2. **预览与执行共用同一套候选计算**。两处各写一遍会漂移成"预览说 8 个、实际删 11 个"，
 //     而这里是删除动作，漂移的代价是删掉用户没看见的东西。实现上 Preview 与 Delete
@@ -332,6 +332,8 @@ func (s *AssetService) planMavenVersion(repo *repository.Repository, coord Maven
 
 	// 分批读取全量：必须读完才能给出准确的 TotalFiles/TotalBytes，
 	// 也才能保证"预览看见的就是会删的"。
+	var index *repository.Asset
+	var hasMetadata, hasVersionFile bool
 	offset := 0
 	for {
 		batch, err := s.assets.ListByRepo(repo.ID, prefix, mavenPlanBatchSize, offset)
@@ -348,6 +350,14 @@ func (s *AssetService) planMavenVersion(repo *repository.Repository, coord Maven
 			// 若路径里还含 `/` 则说明不在本版本目录内，必须跳过。
 			if strings.Contains(filename, "/") {
 				continue
+			}
+			if isMavenMetadataFile(filename) {
+				hasMetadata = true
+				if filename == mavenIndex {
+					index = &asset
+				}
+			} else if mavenFileBelongsToVersion(filename, coord.ArtifactID, coord.Version) {
+				hasVersionFile = true
 			}
 			category, buildID, checksumType := classifyMavenVersionFile(coord.ArtifactID, coord.Version, filename)
 			if isLiteralSnapshotFile(filename, coord.Version) {
@@ -372,6 +382,15 @@ func (s *AssetService) planMavenVersion(repo *repository.Repository, coord Maven
 		}
 	}
 
+	// 预览与执行均在任何分批写入前拒绝跨坐标索引及孤立的校验文件。
+	if hasMetadata {
+		if !hasVersionFile {
+			return nil, ErrLogicalDeleteRequired
+		}
+		if _, err := s.readOwnedMavenMetadata(index, strings.TrimSuffix(dir, "/"+coord.Version), dir); err != nil {
+			return nil, err
+		}
+	}
 	plan.Exists = plan.TotalFiles > 0
 	if !plan.Exists {
 		return plan, nil
