@@ -218,24 +218,19 @@ func TestIncidentRecoveryGateEndToEnd(t *testing.T) {
 		t.Fatalf("缺失检查点闸状态 = %v，期望 isolated+unknown", gate["state"])
 	}
 
-	// 可信且水位齐 → ready_for_review。
-	if code := e.jsonReq(t, http.MethodPost, "/api/v1/security/recovery/report", token,
-		map[string]any{"restoreId": "rst-1", "checkpointStatus": "verified", "verifiedWatermark": 0}, nil); code != http.StatusNoContent {
-		t.Fatalf("可信上报状态码 = %d，期望 204", code)
+	// 报文没有库外封存证明。自报 verified 或超前水位都不能授权。
+	for _, mark := range []int{0, 9999} {
+		if code := e.jsonReq(t, http.MethodPost, "/api/v1/security/recovery/report", token,
+			map[string]any{"restoreId": "rst-1", "checkpointStatus": "verified", "verifiedWatermark": mark}, nil); code != http.StatusConflict {
+			t.Fatalf("缺少封存证明时上报状态码 = %d，期望 409", code)
+		}
 	}
-	if code := e.jsonReq(t, http.MethodGet, "/api/v1/security/recovery", token, nil, &gate); code != http.StatusOK || gate["state"] != "ready_for_review" {
-		t.Fatalf("核对后闸状态 = %v，期望 ready_for_review", gate["state"])
-	}
-
-	// 解闸需近期强认证（安装会话水位新鲜）→ normal；业务写恢复。
 	if code := e.jsonReq(t, http.MethodPost, "/api/v1/security/recovery/confirm", token,
-		map[string]any{"restoreId": "rst-1"}, nil); code != http.StatusNoContent {
-		t.Fatalf("解闸状态码 = %d，期望 204", code)
+		map[string]any{"restoreId": "rst-1"}, nil); code != http.StatusConflict {
+		t.Fatalf("未核验确认状态码 = %d，期望 409", code)
 	}
-	var repo api.Repository
-	if code := e.jsonReq(t, http.MethodPost, "/api/v1/repositories", token,
-		api.CreateRepositoryRequest{Name: "post-restore", Type: "hosted", Format: "raw", Visibility: &vis}, &repo); code != http.StatusCreated {
-		t.Fatalf("解闸后业务写状态码 = %d，期望 201", code)
+	if code := e.jsonReq(t, http.MethodGet, "/api/v1/security/recovery", token, nil, &gate); code != http.StatusOK || gate["state"] != "isolated" {
+		t.Fatalf("无证明必须保持隔离，实际 %v", gate["state"])
 	}
 }
 
