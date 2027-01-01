@@ -5,6 +5,8 @@ import type { Resources } from "./zh";
 
 export const en = {
   portal: {
+    firstPage: "First page",
+    memberPage: "Package files page",
     home: "Package index",
     console: "Console",
     browse: "Browse",

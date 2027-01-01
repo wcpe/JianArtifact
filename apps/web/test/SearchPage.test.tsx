@@ -1,7 +1,7 @@
 // 搜索页（之后的主从双栏）集成测试：
 // - 表达式查询 + 仓库分面钻取条仍然可用；
 // - 请求口径变成 `group_by=package&order=relevance`（默认排序从 updated desc 改为相关度）；
-// - 排序偏好仍由 SEARCH_SORT_KEY 记忆，且切换排序**不再发请求**（前端重排）；
+// - 排序偏好仍由 SEARCH_SORT_KEY 记忆，切换排序重新请求首包页；
 // - 四态（错误 / 空 / 加载 / 备用只读场景）只替换结果区，搜索框始终可用；
 // - 换关键词时旧结果留在原位，不被首载骨架替换（keepPreviousData 语义）。
 import { http, HttpResponse } from "msw";
@@ -173,7 +173,7 @@ describe("制品搜索 Mock", () => {
   });
 });
 
-describe("搜索排序（默认 / 记忆 / 前端重排）", () => {
+describe("搜索排序（默认 / 记忆 / 服务端重排）", () => {
   it("默认按相关度请求包级聚合（group_by=package&order=relevance）", async () => {
     const calls = captureSearch(["com/example/app/1.0.0/app-1.0.0.jar"]);
     renderWithProviders(<SearchPage />, { route: "/search?q=app", authenticated: true });
@@ -182,15 +182,13 @@ describe("搜索排序（默认 / 记忆 / 前端重排）", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].searchParams.get("group_by")).toBe("package");
     expect(calls[0].searchParams.get("order")).toBe("relevance");
-    // 相关度不下推 sort：其它排序键由前端重排。
     expect(calls[0].searchParams.get("sort")).toBeNull();
-    // 包级聚合不分页：后端聚合扫描预算固定、total 是 COUNT(*)，分页参数换不出新内容，
-    // 只会多打一次全量聚合，因此**不得**带上（页面也没有分页入口）。
-    expect(calls[0].searchParams.get("page")).toBeNull();
-    expect(calls[0].searchParams.get("page_size")).toBeNull();
+    expect(calls[0].searchParams.get("page")).toBe("1");
+    expect(calls[0].searchParams.get("page_size")).toBe("20");
+    expect(calls[0].searchParams.get("member_page")).toBe("1");
   });
 
-  it("切换排序写入 localStorage，但不产生新的搜索请求", async () => {
+  it("切换排序写入 localStorage，并按服务端包序重新请求", async () => {
     const user = userEvent.setup();
     const calls = captureSearch([
       "com/example/app/1.0.0/app-1.0.0.jar",
@@ -211,21 +209,22 @@ describe("搜索排序（默认 / 记忆 / 前端重排）", () => {
         order: "asc",
       });
     });
-    // 前端重排：不重发请求，左栏仍按包分组。
-    expect(calls).toHaveLength(1);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].searchParams.get("sort")).toBe("name");
+    expect(calls[1].searchParams.get("order")).toBe("asc");
     expect(packageRow("com.example:app")).toBeTruthy();
     expect(packageRow("com.example:zeta")).toBeTruthy();
   });
 
-  it("重挂载时从 localStorage 读回已记忆的排序（只影响前端顺序）", async () => {
+  it("重挂载时从 localStorage 读回已记忆的排序并传给服务端", async () => {
     localStorage.setItem(SEARCH_SORT_KEY, JSON.stringify({ by: "name", order: "desc" }));
     const calls = captureSearch(["com/example/app/1.0.0/app-1.0.0.jar"]);
     renderWithProviders(<SearchPage />, { route: "/search?q=app", authenticated: true });
 
     expect(await screen.findByTestId("search-package-tree")).toBeTruthy();
-    // 请求口径恒定，记忆值只决定左栏的展示顺序。
     expect(calls[0].searchParams.get("group_by")).toBe("package");
-    expect(calls[0].searchParams.get("order")).toBe("relevance");
+    expect(calls[0].searchParams.get("sort")).toBe("name");
+    expect(calls[0].searchParams.get("order")).toBe("desc");
   });
 
   it("localStorage 中的脏值回退到默认排序（相关度）", async () => {

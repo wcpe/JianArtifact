@@ -123,3 +123,48 @@ describe("门户与管理入口隔离", () => {
     expect(document.querySelector(".mantine-AppShell-root")).toBeNull();
   });
 });
+
+describe("服务端包页", () => {
+  it("第 10001 页仍能显示结果，筛选从第一页开始，检索参数不丢失", async () => {
+    fixtures();
+    const calls: URLSearchParams[] = [];
+    server.use(
+      http.get("/api/v1/search", ({ request }) => {
+        const query = new URL(request.url).searchParams;
+        calls.push(query);
+        const name = "p" + query.get("page") + ".txt";
+        return HttpResponse.json({
+          items: [],
+          total: 1000000,
+          packageTotal: 100000,
+          packages: [
+            {
+              kind: "file",
+              coordinate: name,
+              versions: [],
+              files: [
+                {
+                  repository: "files",
+                  path: name,
+                  name,
+                  size: 42,
+                  fileKind: "other",
+                  updatedAt: "2026-01-01T00:00:00Z",
+                },
+              ],
+            },
+          ],
+        });
+      }),
+    );
+    renderWithProviders(<Portal />, { route: "/search?q=demo&page=10001" });
+    const user = userEvent.setup();
+    expect(await screen.findByText("p10001.txt", { selector: "a.packageName" })).toBeTruthy();
+    expect(calls.at(-1)?.get("package_scope")).toBe("repository");
+    expect(calls.at(-1)?.get("page_size")).toBe("8");
+    await user.click(screen.getByLabelText("隐藏开发快照"));
+    expect(await screen.findByText("p1.txt", { selector: "a.packageName" })).toBeTruthy();
+    expect(calls.at(-1)?.get("hide_snapshots")).toBe("true");
+    expect(calls.at(-1)?.get("q")).toBe("demo");
+  });
+});

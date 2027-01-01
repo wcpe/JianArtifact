@@ -1336,8 +1336,8 @@ type SearchOutput struct {
 
 // SearchAggregation 描述一次包级聚合的扫描情况（响应 aggregation）。
 type SearchAggregation struct {
-	Scanned   int  // 实际扫描的候选行数（受 maxAggregateRows 预算约束）
-	Truncated bool // 是否因预算不足被截断（此时各计数为下界，total 仍是精确值）
+	Scanned   int  // 同一快照参与聚合的文件总数
+	Truncated bool // 旧客户端兼容字段。包分页不再按文件数截断。
 }
 
 // searchScope 是一次搜索解析出的「可搜范围」：表达式、主查询仓库集合、facet 统计范围
@@ -1587,25 +1587,16 @@ func (s *RepositoryService) SearchAssets(ctx context.Context, keyword, repoScope
 	return out, nil
 }
 
-// SearchAggregate 在文件级搜索结果之外追加包级聚合（见 §3.7）。
-//
-// groupBy 取 SearchGroupByFile（缺省）或 SearchGroupByPackage。file 模式直接委托给
-// SearchAssets——**行为、签名与下发的 SQL 语句数完全不变**，npm registrySearch 因此不受本 FR
-// 影响（规格 §3.8 理由 1）。
-//
-// package 模式在 SearchAssets 的全部既有产物（items / total / facets，语义与分页都不变）
-// 之外多扫一次候选行（预算 maxAggregateRows），在 Go 侧聚合成
-// packages / packageTotal / aggregation。`total` 仍来自 COUNT(*)，不因聚合改写。
-//
-// 这四条查询（计数、分页、facet 聚合、聚合扫描）**共用同一个只读快照**
-// （AssetRepo.SearchAggregateByFilter）。逐条调用各仓储方法时每个方法各开一份快照，
-// 共用 WHERE 只保证条件相同、不保证数据版本相同：COUNT 之后命中的资产若被并发删除，
-// 响应就可能是 total=1 而 packages=[] 且 truncated=false——搜索页只渲染 packages，
-// 于是用户看到「无结果」，而响应自身的前后字段互相矛盾。
+// SearchAggregate 沿用管理端跨仓聚合语义，分页作用于包集合。
 func (s *RepositoryService) SearchAggregate(ctx context.Context, keyword, repoScope string, subjectID int64, isAdmin bool, sort, order, groupBy string, limit, offset int) (*SearchOutput, error) {
 	if groupBy != SearchGroupByPackage {
 		return s.SearchAssets(ctx, keyword, repoScope, subjectID, isAdmin, sort, order, limit, offset)
 	}
+	return s.SearchPackagePage(ctx, keyword, repoScope, subjectID, isAdmin, sort, order, limit, offset, repository.CatalogOptions{})
+}
+
+// SearchPackagePage 的仓库条件只在可读集合内收窄，不能从请求参数扩大权限。
+func (s *RepositoryService) SearchPackagePage(ctx context.Context, keyword, repoScope string, subjectID int64, isAdmin bool, sort, order string, limit, offset int, options repository.CatalogOptions) (*SearchOutput, error) {
 	ctx, cancel := s.searchContext(ctx)
 	defer cancel()
 
@@ -1618,24 +1609,40 @@ func (s *RepositoryService) SearchAggregate(ctx context.Context, keyword, repoSc
 		return empty, nil
 	}
 	parsed, repoIDs, facetIDs, allRepos := scope.parsed, scope.repoIDs, scope.facetIDs, scope.allRepos
-	// 一次快照内跑完四条查询（详见函数注释与 SearchAggregateQuery）。
-	// 聚合扫描与分页/计数共用同一段 WHERE，因此聚合看到的就是「命中的全部文件」的同一版本。
-	res, err := s.assets.SearchAggregateByFilter(ctx, repository.SearchAggregateQuery{
-		Filter:        parsed.filter,
-		RepoIDs:       repoIDs,
-		FacetIDs:      facetIDs,
-		Sort:          sort,
-		Order:         order,
-		Limit:         limit,
-		Offset:        offset,
-		MaxRows:       maxAggregateRows,
-		SkipAssetRows: !scope.hasQuery,
-	})
+	if len(options.Sources) > 0 {
+		allowed := map[int64]bool{}
+		for _, r := range allRepos {
+			for _, name := range options.Sources {
+				if r.Name == name {
+					allowed[r.ID] = true
+					break
+				}
+			}
+		}
+		if len(repoIDs) == 0 && isAdmin && scope.hasQuery {
+			for id := range allowed {
+				repoIDs = append(repoIDs, id)
+			}
+		} else {
+			filtered := make([]int64, 0, len(repoIDs))
+			for _, id := range repoIDs {
+				if allowed[id] {
+					filtered = append(filtered, id)
+				}
+			}
+			repoIDs = filtered
+		}
+		if len(repoIDs) == 0 {
+			scope.hasQuery = false
+		}
+	}
+	res, err := s.assets.SearchCatalog(ctx, repository.SearchAggregateQuery{
+		Filter: parsed.filter, RepoIDs: repoIDs, FacetIDs: facetIDs, Sort: sort, Order: order, Limit: limit, Offset: offset, SkipAssetRows: !scope.hasQuery,
+	}, options)
 	if err != nil {
 		return nil, normalizeSearchErr(ctx, err)
 	}
 	assets, total, rawFacets := res.Items, res.Total, res.Facets
-	rows, truncated := res.Rows, res.Truncated
 
 	// 仓库元数据映射：复用同一次全量列举，未命中的才回查单条（防御「两次查询之间仓库被删」）。
 	byID := make(map[int64]repository.Repository, len(allRepos))
@@ -1657,22 +1664,35 @@ func (s *RepositoryService) SearchAggregate(ctx context.Context, keyword, repoSc
 		return *r
 	}
 
-	sources := make([]PackageSource, 0, len(rows))
-	for i := range rows {
-		repo := repoOf(rows[i].RepositoryID)
-		sources = append(sources, PackageSource{RepoName: repo.Name, Format: repo.Format, Asset: rows[i]})
+	packages := make([]SearchPackage, 0, len(res.Heads))
+	for _, head := range res.Heads {
+		sources := make([]PackageSource, 0, len(head.Members))
+		for _, asset := range head.Members {
+			repo := repoOf(asset.RepositoryID)
+			sources = append(sources, PackageSource{RepoName: repo.Name, Format: repo.Format, Asset: asset})
+		}
+		group := BuildPackageGroups(sources, parsed.filter.IncludeTerms)
+		if len(group) != 1 {
+			return nil, fmt.Errorf("包索引与制品路径不一致，请重建搜索索引")
+		}
+		pkg := group[0]
+		pkg.FileCount = head.Files
+		if head.Kind != PackageKindFile {
+			pkg.VersionCount = head.Versions
+		}
+		pkg.LatestUpdatedAt = head.Latest
+		if len(head.Score) > 0 {
+			pkg.BestPrecision = precisionLabel(precisionRankNone - int(head.Score[0]))
+		}
+		packages = append(packages, pkg)
 	}
-	// 精度判定只看**普通关键词**（IncludeTerms）：version:/ext:/repo: 等限定词不是相关度信号。
-	packages := BuildPackageGroups(sources, parsed.filter.IncludeTerms)
-	SortSearchPackages(packages)
-
 	out := &SearchOutput{
 		Items:        make([]SearchResult, 0, len(assets)),
 		Total:        total,
 		Facets:       make([]SearchFacetResult, 0, len(rawFacets)),
 		Packages:     packages,
-		PackageTotal: len(packages),
-		Aggregation:  SearchAggregation{Scanned: len(rows), Truncated: truncated},
+		PackageTotal: res.PackageTotal,
+		Aggregation:  SearchAggregation{Scanned: total},
 	}
 	repoName := func(id int64) string { return repoOf(id).Name }
 	for i := range assets {

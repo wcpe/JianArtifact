@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useDisclosure } from "@mantine/hooks";
 import {
-  Alert,
   Anchor,
   Badge,
   Button,
@@ -53,7 +52,6 @@ import {
   buildSnippet,
   chooseFile,
   coordinate,
-  filterSnapshots,
   packageLink,
   parseDependency,
   short,
@@ -159,7 +157,15 @@ export function IndexPage() {
     sort = params.get("sort") || (q ? "match" : "date");
   const [filters, { open, close }] = useDisclosure(false);
   const [paste, show] = useState(false);
-  const result = useResults(q, src.length === 1 ? src[0] : undefined);
+  const page = Math.max(1, parseInt(params.get("page") || "1", 10) || 1);
+  const result = useResults(q, {
+    page,
+    pageSize,
+    sources: src,
+    sort,
+    format: fmt,
+    hideSnapshots: stable,
+  });
   const formats = [...new Set(repos.map((r) => r.format))].sort();
   function adjust(patch: Record<string, string | string[]>) {
     const next = new URLSearchParams(params);
@@ -172,17 +178,9 @@ export function IndexPage() {
   }
   const reset = () => adjust({ format: "", repository: [], stable: "", sort: "" });
   const filtered = !!(fmt || src.length || stable);
-  const source = result.data?.rows ?? [];
-  const base = stable ? filterSnapshots(source) : source;
-  const pool = base.filter((a) => !src.length || src.includes(a.repo));
-  const rows = pool.filter((a) => !fmt || a.fmt === fmt);
-  if (sort === "date") rows.sort((a, b) => b.date.localeCompare(a.date));
-  if (sort === "name") rows.sort((a, b) => a.name.localeCompare(b.name));
-  const count = Math.ceil(rows.length / pageSize);
-  const page = Math.min(
-    Math.max(1, parseInt(params.get("page") || "1", 10) || 1),
-    Math.max(1, count),
-  );
+  const rows = result.data?.rows ?? [];
+  const total = result.data?.total ?? 0;
+  const count = Math.ceil(total / pageSize);
   const chooser = (
     <Stack gap={22}>
       <Group justify="space-between">
@@ -209,11 +207,6 @@ export function IndexPage() {
               onClick={() => adjust({ format: k })}
               label={!k ? t("all") : k === "maven" ? "Maven" : k}
               leftSection={<Icon size={18} />}
-              rightSection={
-                <Text size="xs" c={fmt === k ? "blue" : "dimmed"}>
-                  {pool.filter((a) => !k || a.fmt === k).length}
-                </Text>
-              }
             />
           );
         })}
@@ -238,7 +231,7 @@ export function IndexPage() {
       />
       {small && (
         <Button onClick={close}>
-          {t("showResults")} · {rows.length}
+          {t("showResults")} · {total}
         </Button>
       )}
     </Stack>
@@ -270,8 +263,7 @@ export function IndexPage() {
             <Title order={3}>{t(q ? "results" : "public")}</Title>
             {result.data && (
               <Badge color="gray" variant="light" size="lg" radius="sm">
-                {rows.length}
-                {result.data.truncated ? "+" : ""}
+                {total}
               </Badge>
             )}
           </Group>
@@ -303,22 +295,21 @@ export function IndexPage() {
             />
           </Group>
         </Group>
-        {result.data?.truncated && (
-          <Alert mt="sm" color="yellow">
-            {t("limited")}
-          </Alert>
-        )}
         {!result.data ? (
           <State error={result.error} retry={result.retry} />
+        ) : !rows.length && page > 1 ? (
+          <Button mt="lg" onClick={() => adjust({ page: "1" })}>
+            {t("firstPage")}
+          </Button>
         ) : !rows.length ? (
           <CenterEmpty reset={filtered ? reset : () => adjust({ q: "" })} filtered={filtered} />
         ) : (
-          rows.slice((page - 1) * pageSize, page * pageSize).map((a) => <Entry key={a.id} a={a} />)
+          rows.map((a) => <Entry key={a.id} a={a} />)
         )}
         {count > 1 && (
           <Group mt={22} justify="space-between">
             <Text size="sm" c="dimmed">
-              {t("total", { count: rows.length })}
+              {t("total", { count: total })}
             </Text>
             <Pagination
               size="sm"
@@ -370,8 +361,29 @@ export function PackagePage() {
   const name = params.get("package") || "",
     repo = params.get("repo") || "",
     kind = params.get("kind");
-  const res = useResults(name, repo);
-  const a = res.data?.rows.find((a) => a.repo === repo && a.kind === kind && a.name === name);
+  const memberPage = Math.max(1, Number(params.get("members")) || 1);
+  const res = useResults("", {
+    coordinate: name,
+    kind: kind ?? undefined,
+    repo,
+    pageSize: 1,
+    memberPage,
+  });
+  const requested = params.get("v") ?? "";
+  const needsVersion =
+    !!requested && !!res.data && !res.data.rows.some((row) => row.versions.includes(requested));
+  const focused = useResults("", {
+    coordinate: name,
+    kind: kind ?? undefined,
+    repo,
+    pageSize: 1,
+    version: requested,
+    enabled: needsVersion,
+  });
+  const members = Math.ceil((res.data?.members ?? 0) / (res.data?.memberSize ?? 100));
+  const payload = needsVersion ? focused : res;
+
+  const a = payload.data?.rows.find((a) => a.repo === repo && a.kind === kind && a.name === name);
   const v = params.get("v") ?? a?.versions[0] ?? "";
   const change = (x: string) => {
     const next = new URLSearchParams(params);
@@ -397,7 +409,11 @@ export function PackagePage() {
     return (
       <Stack className="wrap" pt="lg">
         {back}
-        <State empty={res.data ? t("missing") : undefined} error={res.error} retry={res.retry} />
+        <State
+          empty={payload.data ? t("missing") : undefined}
+          error={payload.error}
+          retry={payload.retry}
+        />
       </Stack>
     );
   const f = chooseFile(a, v);
@@ -406,6 +422,22 @@ export function PackagePage() {
       <Paper withBorder p={small ? "md" : "xl"}>
         <Stack gap="lg">
           <div>{back}</div>
+          {members > 1 && (
+            <Group>
+              <Text size="xs">{t("memberPage")}</Text>
+              <Pagination
+                size="xs"
+                total={members}
+                value={memberPage}
+                onChange={(n) => {
+                  const next = new URLSearchParams(params);
+                  next.delete("v");
+                  next.set("members", String(n));
+                  set(next, { replace: true, state: loc.state });
+                }}
+              />
+            </Group>
+          )}
           <Group wrap="nowrap">
             <Mark a={a} />
             <div className="flex1">

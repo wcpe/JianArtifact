@@ -351,8 +351,7 @@ func applyMutationItem(tx *sqlx.Tx, item AssetMutationItem) error {
 		return err
 	}
 	if exists {
-		// 覆盖写：path 未变，索引镜像的内容也不变，无需改动。
-		return nil
+		return refreshPackageHeads(tx, current.ID, current.ID, 0)
 	}
 	newID, ok, err := assetRowID(tx, item.After.RepositoryID, item.After.Path)
 	if err != nil {
@@ -392,7 +391,7 @@ func restoreMutationItem(tx *sqlx.Tx, item AssetMutationItem) error {
 	}
 	// 回插前先判存在性：上面若已删掉 After 行，这里通常是新插入（需要建索引）；
 	// 若 After 为 nil 且该行仍在（apply 未删成），则是覆盖写，索引内容不变。
-	_, existed, err := assetRowID(tx, item.Before.RepositoryID, item.Before.Path)
+	oldID, existed, err := assetRowID(tx, item.Before.RepositoryID, item.Before.Path)
 	if err != nil {
 		return err
 	}
@@ -406,7 +405,7 @@ func restoreMutationItem(tx *sqlx.Tx, item AssetMutationItem) error {
 		return err
 	}
 	if existed {
-		return nil
+		return refreshPackageHeads(tx, oldID, oldID, 0)
 	}
 	newID, ok, err := assetRowID(tx, item.Before.RepositoryID, item.Before.Path)
 	if err != nil {

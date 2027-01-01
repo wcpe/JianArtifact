@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -389,4 +390,52 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// 大量同包附件不能挤掉别的包。成员页和包页必须在相同的权限、排序和过滤口径下取数。
+func TestCatalogSourceMemberAndExactPages(t *testing.T) {
+	e := newSearchAPIEnv(t)
+	paths := make([]string, 0, 102)
+	for i := 0; i < 101; i++ {
+		paths = append(paths, fmt.Sprintf("io/demo/tool/1.0/tool-1.0-%03d.jar", i))
+	}
+	paths = append(paths, "io/demo/xyz/2.0/xyz-2.0.jar")
+	e.seedMaven(t, "source-a", paths...)
+	e.seedMaven(t, "source-b", "io/demo/tool/1.0/tool-1.0.jar", "io/demo/zzz/1-SNAPSHOT/zzz-1.jar")
+	const prefix = "q=format:maven&group_by=package&package_scope=repository&sort=name&order=asc&page_size=1&"
+	type page struct {
+		Total, PackageTotal, MemberPageSize int
+		Packages                            []searchPackage
+	}
+	fetch := func(query string) page {
+		t.Helper()
+		rec := e.serve(t, prefix+query)
+		var got page
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &got) != nil {
+			t.Fatalf("响应 %d: %s", rec.Code, rec.Body.String())
+		}
+		return got
+	}
+	for i, key := range []string{"io.demo:tool", "io.demo:tool", "io.demo:xyz", "io.demo:zzz"} {
+		res := fetch(fmt.Sprintf("page=%d", i+1))
+		if res.Total != 104 || res.PackageTotal != 4 || len(res.Packages) != 1 || res.Packages[0].Coordinate != key {
+			t.Fatalf("包页 %d 计数或排序错误", i+1)
+		}
+		if i < 2 && res.Packages[0].Repositories[0] != []string{"source-a", "source-b"}[i] {
+			t.Fatal("同名包跨仓混合")
+		}
+	}
+	exact := fetch("coordinate=io.demo%3Atool&package_kind=maven&package_version=1.0&source=source-a&member_page=2")
+	if exact.Total != 101 || exact.PackageTotal != 1 || exact.MemberPageSize != 100 || exact.Packages[0].FileCount != 101 || len(exact.Packages[0].Versions[0].Files) != 1 {
+		t.Fatalf("大包末页与总数不一致：%+v", exact)
+	}
+	if res := fetch("page=10001"); res.PackageTotal != 4 || len(res.Packages) != 0 {
+		t.Fatal("越界包页必须为空但保留总数")
+	}
+	if res := fetch("hide_snapshots=true"); res.PackageTotal != 3 || res.Total != 103 {
+		t.Fatal("快照过滤必须早于分页")
+	}
+	if parsePackagePage("12500") != 12500 || parsePackagePage("9223372036854775807") < 1 {
+		t.Fatal("合法深页被截断或页码溢出")
+	}
 }

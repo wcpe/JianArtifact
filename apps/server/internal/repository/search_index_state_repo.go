@@ -98,10 +98,8 @@ func (r *SearchIndexStateRepo) FetchBatch(after, upper int64, limit int) ([]Sear
 	return rows, nil
 }
 
-// WriteBatch 在一个短事务里「写本批索引 + 把水位推进到本批最后一条 id」，提交后由调用方让出。
-//
-// 写入复用 searchIndexInsert：对同一 rowid 重复插入是幂等无害的（实测不产生第二条命中），
-// 这正是回填与在线写入交叠时必须的语义——同一行可能被覆盖写后再被回填补一次。
+// WriteBatch 按连续水位在写事务内重读资产。两张索引和水位同时提交；
+// 不再为每行重新准备查询，也不会把 FetchBatch 后已删除的旧路径写回。
 func (r *SearchIndexStateRepo) WriteBatch(rows []SearchIndexRow, lastID int64) error {
 	if len(rows) == 0 {
 		return nil
@@ -111,12 +109,21 @@ func (r *SearchIndexStateRepo) WriteBatch(rows []SearchIndexRow, lastID int64) e
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, row := range rows {
-		if err := searchIndexInsert(tx, row.ID, row.Path); err != nil {
-			return err
-		}
+	first := rows[0].ID
+	if _, err := tx.Exec(`INSERT INTO asset_package(asset_id,repo_id,kind,coordinate,version)
+ SELECT a.id,a.repository_id,catalog_field(r.format,a.path,'kind'),catalog_field(r.format,a.path,'coordinate'),
+ catalog_field(r.format,a.path,'version') FROM asset a JOIN repository r ON r.id=a.repository_id
+ WHERE a.id BETWEEN ? AND ? ON CONFLICT(asset_id) DO UPDATE SET
+ repo_id=excluded.repo_id,kind=excluded.kind,coordinate=excluded.coordinate,version=excluded.version`, first, lastID); err != nil {
+		return err
 	}
-	// 水位与本批索引同事务提交：任何一步失败都整体回滚，不会出现「水位越过未写的行」。
+	if err := refreshPackageHeads(tx, first, lastID, 0); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO asset_path_fts(rowid,path) SELECT a.id,a.path FROM asset a
+ WHERE a.id BETWEEN ? AND ? AND NOT EXISTS(SELECT 1 FROM asset_path_fts_docsize d WHERE d.id=a.id)`, first, lastID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(
 		`UPDATE search_index_state SET last_id = ?, updated_at = datetime('now') WHERE id = 1`, lastID); err != nil {
 		return err
@@ -241,7 +248,8 @@ func (r *SearchIndexStateRepo) MeasureDrift() (SearchIndexDrift, error) {
 		(SELECT COUNT(*) FROM asset_path_fts_docsize AS d
 			WHERE NOT EXISTS (SELECT 1 FROM asset AS a WHERE a.id = d.id)) AS orphan_rows,
 		(SELECT COUNT(*) FROM asset AS a
-			WHERE NOT EXISTS (SELECT 1 FROM asset_path_fts_docsize AS d WHERE d.id = a.id)) AS missing_rows`)
+			WHERE NOT EXISTS (SELECT 1 FROM asset_path_fts_docsize AS d WHERE d.id = a.id)
+ OR NOT EXISTS (SELECT 1 FROM asset_package p WHERE p.asset_id=a.id)) AS missing_rows`)
 	if err != nil {
 		return SearchIndexDrift{}, err
 	}

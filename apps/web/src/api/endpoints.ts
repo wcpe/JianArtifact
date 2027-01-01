@@ -1773,6 +1773,8 @@ export interface SearchPackage {
 }
 
 export interface SearchResult {
+  /** 每个包独立返回的成员文件页长。 */
+  memberPageSize?: number;
   items: {
     repository: string;
     path: string;
@@ -1786,8 +1788,7 @@ export interface SearchResult {
   /** 按仓库聚合的命中数（钻取导航用，按命中数降序）。 */
   facets?: { repository: string; count: number }[];
   /**
-   * 包节点数（含「无坐标」伪包）；`aggregation.truncated` 时为下界，且排序靠后的包
-   * 可能整包缺失。仅 `group_by=package` 有。
+   * 筛选后的完整包数，仅 `group_by=package` 有。
    */
   packageTotal?: number;
   /** 包级聚合结果，仅 `group_by=package` 有。 */
@@ -1808,6 +1809,13 @@ export type SearchOrder = "asc" | "desc" | "relevance";
 export function searchAssets(params: {
   q: string;
   anonymous?: boolean;
+  package_scope?: "repository";
+  package_kind?: string;
+  coordinate?: string;
+  package_version?: string;
+  hide_snapshots?: boolean;
+  source?: string[];
+  member_page?: number;
   repository?: string;
   sort?: string;
   order?: SearchOrder;
@@ -1826,6 +1834,13 @@ export function searchAssets(params: {
       group_by: params.group_by,
       page: params.page,
       page_size: params.page_size,
+      package_scope: params.package_scope,
+      package_kind: params.package_kind,
+      coordinate: params.coordinate,
+      package_version: params.package_version,
+      hide_snapshots: params.hide_snapshots ? "true" : undefined,
+      source: params.source,
+      member_page: params.member_page,
     },
     signal: params.signal,
     anonymous: params.anonymous,

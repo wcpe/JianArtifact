@@ -43,7 +43,7 @@ func (r *AssetRepo) UpsertWithTime(repoID int64, path, blobHash string, size int
 	}
 	defer func() { _ = tx.Rollback() }()
 	// 先判存在性：已存在的行 path 未变，索引无需变更；新行才需要建索引。
-	_, existed, err := assetRowID(tx, repoID, path)
+	oldID, existed, err := assetRowID(tx, repoID, path)
 	if err != nil {
 		return err
 	}
@@ -74,6 +74,11 @@ func (r *AssetRepo) UpsertWithTime(repoID int64, path, blobHash string, size int
 			return fmt.Errorf("资产写入后查不到：%d/%s", repoID, path)
 		}
 		if err := searchIndexInsert(tx, id, path); err != nil {
+			return err
+		}
+	}
+	if existed {
+		if err := refreshPackageHeads(tx, oldID, oldID, 0); err != nil {
 			return err
 		}
 	}
@@ -204,24 +209,34 @@ func (r *AssetRepo) ListMissingChecksums(limit int) ([]Asset, error) {
 
 // UpdateChecksums 按资产 id 更新已登记的 sha1/md5（仅回填路径使用）。
 func (r *AssetRepo) UpdateChecksums(id int64, sha1, md5 string) error {
-	_, err := r.db.Exec(
-		`UPDATE asset SET sha1 = ?, md5 = ?, updated_at = datetime('now') WHERE id = ?`,
-		sha1, md5, id,
-	)
+	_, err := r.updateAssetMetadata(`UPDATE asset SET sha1=?,md5=?,updated_at=datetime('now') WHERE id=? RETURNING id`, sha1, md5, id)
 	return err
 }
 
-// UpdateTimes 回填资产时间（created_at/updated_at，均为 UTC "YYYY-MM-DD HH:MM:SS"）；
-// 仓库内路径不存在则影响 0 行。返回受影响行数。
+// UpdateTimes 回填资产时间并同步重算所属包的更新时间。
 func (r *AssetRepo) UpdateTimes(repoID int64, path, createdAt, updatedAt string) (int64, error) {
-	res, err := r.db.Exec(
-		`UPDATE asset SET created_at = ?, updated_at = ? WHERE repository_id = ? AND path = ?`,
-		createdAt, updatedAt, repoID, path,
-	)
+	return r.updateAssetMetadata(`UPDATE asset SET created_at=?,updated_at=? WHERE repository_id=? AND path=? RETURNING id`, createdAt, updatedAt, repoID, path)
+}
+
+func (r *AssetRepo) updateAssetMetadata(stmt string, args ...any) (int64, error) {
+	tx, err := r.db.Beginx()
 	if err != nil {
 		return 0, err
 	}
-	return res.RowsAffected()
+	defer func() { _ = tx.Rollback() }()
+	var id int64
+	if err := tx.Get(&id, stmt, args...); errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	} else if err != nil {
+		return 0, err
+	}
+	if err := refreshPackageHeads(tx, id, id, 0); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return 1, nil
 }
 
 // CountMissingChecksums 返回仍缺 sha1/md5 的资产数量。

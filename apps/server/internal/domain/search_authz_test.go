@@ -279,3 +279,18 @@ func TestSearchExpressionsCannotBypassReadAcl(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogProjectionCannotBroadenScope(t *testing.T) {
+	env := newSearchAuthzEnv(t)
+	for _, user := range []int64{0, env.memberID} {
+		res, err := env.svc.SearchPackagePage(context.Background(), "facx", "", user, false, "name", "asc", 1, 0, repository.CatalogOptions{BySource: true, Sources: []string{env.hiddenName}})
+		if err != nil || res.Total != 0 || res.PackageTotal != 0 || len(res.Packages) != 0 {
+			t.Fatalf("不可见仓被统计：%+v %v", res, err)
+		}
+		for _, facet := range res.Facets {
+			if facet.RepoName == env.hiddenName {
+				t.Fatal("不可读分面泄露")
+			}
+		}
+	}
+}

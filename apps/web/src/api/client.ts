@@ -105,7 +105,7 @@ interface RequestOptions {
   method?: string;
   body?: unknown;
   /** 查询参数（值为 undefined 时跳过）。 */
-  query?: Record<string, string | number | undefined>;
+  query?: Record<string, string | number | string[] | undefined>;
   /** 可选中止信号（超时 / 用户取消）。 */
   signal?: AbortSignal;
   /** 超时毫秒数；默认 15s，防止请求挂起导致页面“无感卡死”。 */
@@ -122,7 +122,9 @@ function buildUrl(path: string, query?: RequestOptions["query"]): string {
   }
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
-    if (value !== undefined) {
+    if (Array.isArray(value)) {
+      for (const item of value) params.append(key, item);
+    } else if (value !== undefined) {
       params.set(key, String(value));
     }
   }

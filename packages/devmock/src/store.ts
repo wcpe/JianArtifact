@@ -2212,14 +2212,64 @@ export const store = {
    * 开发态包级聚合（的 `group_by=package`）：与 `searchAssets` 共享命中集合，
    * 按规格 §3.2–§3.5 聚成包 / 版本 / 文件三级结构。
    *
-   * `scanned` 是参与聚合的行数；mock 不模拟 5000 行预算，故 `truncated` 恒为 false。
+   * `scanned` 是参与聚合的行数；与生产协议一致， `truncated` 恒为 false。
    */
   searchPackages(
     query: string,
     allowedRepositories?: readonly string[],
-  ): { packages: MockSearchPackage[]; scanned: number } {
+    params = new URLSearchParams(),
+  ) {
     const { matches, terms } = collectSearchMatches(query, allowedRepositories);
-    return { packages: buildSearchPackages(matches, terms), scanned: matches.length };
+    const sources = params.getAll("source"),
+      repo = params.get("repository");
+    const selected = matches.filter((f) => {
+      const c = parseCoordinates(f);
+      return (
+        (!repo || repo === f.repository) &&
+        (!sources.length || sources.includes(f.repository)) &&
+        (!params.has("package_kind") || params.get("package_kind") === c.kind) &&
+        (!params.has("coordinate") ||
+          params.get("coordinate") === (c.kind === "file" ? f.path : c.coordinate)) &&
+        (!params.has("package_version") || params.get("package_version") === c.version) &&
+        (params.get("hide_snapshots") !== "true" || !c.version.endsWith("-SNAPSHOT"))
+      );
+    });
+    const packets = buildSearchPackages(
+      selected,
+      terms,
+      params.get("package_scope") === "repository",
+    );
+    const by = params.get("sort"),
+      dir = params.get("order") === "desc" ? -1 : 1;
+    if (by && params.get("order") !== "relevance") {
+      const field = (p: MockSearchPackage) =>
+        by === "updated"
+          ? p.latestUpdatedAt
+          : by === "repo"
+            ? (p.repositories[0] ?? "")
+            : p.coordinate;
+      packets.sort(
+        (a, b) =>
+          dir * field(a).localeCompare(field(b)) || a.coordinate.localeCompare(b.coordinate),
+      );
+    }
+    const size = Math.min(100, Math.max(1, Number(params.get("page_size")) || 20)),
+      start = Math.max(0, (Number(params.get("page")) - 1) * size);
+    const packages = packets.slice(start, start + size);
+    for (const p of packages) {
+      const from = Math.max(0, ((Number(params.get("member_page")) || 1) - 1) * 100);
+      let skip = from < p.fileCount ? from : 0,
+        remain = 100;
+      if (p.files) p.files = p.files.slice(skip, skip + remain);
+      p.versions = p.versions.filter((v) => {
+        const original = v.files.length;
+        v.files = v.files.slice(skip, skip + remain);
+        skip = Math.max(0, skip - original);
+        remain -= v.files.length;
+        return v.files.length > 0;
+      });
+    }
+    return { packages, scanned: selected.length, packageTotal: packets.length };
   },
 
   /**
