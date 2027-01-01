@@ -18,6 +18,8 @@
 
 以 OpenAPI 为契约真源，生成服务端、Web 类型与 devmock。删除 target 为区分 `raw_path`、`maven_version`、`maven_artifact`、`npm_package`、`npm_version`、`asset_path` 的判别联合；`asset_path` 只允许文件树提供并须唯一解析。响应携带 `operationId`，供审计和集群同步追踪；后端强制全局管理员、hosted 类型和仓库级不可变 Release 校验。不可变 Release 的管理员例外只允许统一管理 API 携带非空 `overrideReason`，原生协议不得覆盖；迁移入口按单逻辑对象复用同一事务引擎，但已有逻辑对象只能 skip/fail，不能由通用 overwrite 绕过。
 
+Maven 目录可能既属于某个版本又是另一制品的路径前缀。用实存的制品文件识别版本目录，再按 XML 的坐标和索引类型核对元数据及附属文件。仅当目录能唯一识别为制品根时，才允许把界面推断的 `maven_version` 回退为 `maven_artifact`。文件选择须能唯一定位版本，不能由制品索引扩大到整件删除。同一制品的多个版本在一批内只重建一次索引。
+
 ## 4. 任务拆分
 
 - [ ] 设计 OpenAPI 操作请求、响应、错误码与弃用说明。
@@ -28,6 +30,8 @@
 ## 5. 验收标准
 
 - 401/403、404、409、400 与 500 回收失败均不产生部分变更。
+- 用网页上传器为父坐标和嵌套坐标各生成 9 项。显式制品根、界面推断根和版本文件入口均只影响目标 9 项。其他坐标的路径、内容摘要与可读性不变，逐项审计与影响清单一致。
+- 覆盖同名版本、时间戳快照、分类附件和校验文件。版本目录与制品根歧义或 XML 归属冲突时返回 `409 logical_delete_required`，不能提交同批的其他删除。
 - Raw 多项移动、目录删除、单项重命名成功后返回 operationId，并可关联逐制品审计。
 - npm 文件树选择 tarball/packument 能以 typed `asset_path` 映射到唯一逻辑删除目标；裸路径删除返回 `409 logical_delete_required`。旧批删调用不再部分成功；Maven/npm 移动或重命名被明确拒绝。
 

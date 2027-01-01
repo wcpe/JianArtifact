@@ -18,6 +18,7 @@
 
 ### 修复
 
+- **Maven 删除保护嵌套制品的元数据（#147）**。管理端目录删除和版本回收站会核对文件与 XML 的归属，避免把其他制品的版本列表和校验文件当成当前版本的附件。归属不明确时拒绝删除。批量删除同一制品的多个版本时，按整批结果重建一次索引。
 - **选中 npm 目录（作用域 `@scope` / `pkg/-` 目录）删除不再误报「资源不存在」**：这类目录不是完整 npm 包根（没有 packument），`planNpmTarget` 此前把路径直接当包名查 packument，查不到即回 404——而目录下的 tarball 明明还在，界面提示「资源不存在」容易让人以为被并发删了或路径写错。现改为：路径下仍有资产时按 `409 logical_delete_required` 拒绝并带出「npm 删除目标必须是完整包名或 package@version」（与 Maven 选到非逻辑根的口径一致），真正不存在的路径仍是 404；同时 `logical_delete_required` 的响应文案改用领域层带上下文的错误（此前固定为泛化的「必须使用格式感知的逻辑删除目标」，把 Maven「必须是完整 artifact 或 version 根」等具体原因吞掉了）。回归：领域层 + HTTP 层用例各一条（含「不存在的包路径仍 404」「完整包删除仍成功」对照）。
 - **多段 group 的 Maven artifact 根目录选中删除不再被拒**：前端按路径段数（`parts.length >= 3` 即 `maven_version`）推断 Maven 目标类型，而 `top.wcpe` 这类多段 group 的 artifact 根是 3 段以上，会被误标成版本目标，后端判定不是 version 根后一直回 409「必须使用格式感知的逻辑删除目标」。现 `maven_version` 目标若路径能唯一匹配 artifact 根，则按 artifact 根处理（两者都是规格允许的逻辑根），group 级等其它非法粒度仍拒绝；版本根删除与 metadata 重建路径不变。回归用例覆盖「artifact 根可删」「group 级仍拒绝」「相邻 artifact 不被牵连」。同时按目标 artifact 坐标过滤后代资产，路径兼作子 group 前缀时不会删除嵌套坐标；回归覆盖该场景。
 - **通知提示（toast）的文案现在可以拖选复制**：Mantine notifications 的拖拽消失手势（`allowDragDismiss`，默认开启）在指针拖动超过阈值后会把 `document.body` 设为 `user-select: none`，通知里的文字随之无法拖选——表现为「toast 提示无法拖拽复制」。现关闭全局通知的拖拽消失手势（`allowDragDismiss={false}`）；悬停暂停自动关闭仍然生效，可从容拖选复制。复验：打开任意会弹通知的操作（如删除失败提示），鼠标悬停通知拖选文字可选中并复制。

@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -12,7 +13,9 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"maps"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -342,6 +345,8 @@ func (s *AssetService) planRawMove(repo *repository.Repository, op AssetOperatio
 func (s *AssetService) planDelete(repo *repository.Repository, targets []AssetOperationTarget) ([]repository.AssetMutationItem, []string, error) {
 	var items []repository.AssetMutationItem
 	var created []string
+	// 每个制品只重建一次索引。nil 表示整件删除，优先于单独选中的版本。
+	removed := make(map[string]map[string]bool)
 	for _, target := range targets {
 		var selected []repository.Asset
 		var extra []repository.AssetMutationItem
@@ -367,8 +372,19 @@ func (s *AssetService) planDelete(repo *repository.Repository, targets []AssetOp
 			if err == nil {
 				selected, effective, err = s.expandMavenTarget(repo.ID, logical)
 			}
-			if err == nil && effective == AssetTargetMavenVersion {
-				extra, created, err = s.planMavenMetadata(repo.ID, logical.Path, created)
+			if err == nil {
+				root := strings.Trim(strings.TrimSpace(logical.Path), "/")
+				if effective == AssetTargetMavenArtifact {
+					removed[root] = nil
+				} else {
+					parent := path.Dir(root)
+					if _, seen := removed[parent]; !seen {
+						removed[parent] = make(map[string]bool)
+					}
+					if removed[parent] != nil {
+						removed[parent][path.Base(root)] = true
+					}
+				}
 			}
 		case "npm":
 			if target.Type != AssetTargetNpmPackage && target.Type != AssetTargetNpmVersion && target.Type != AssetTargetAssetPath {
@@ -392,6 +408,18 @@ func (s *AssetService) planDelete(repo *repository.Repository, targets []AssetOp
 		if len(items) > maxAssetOperationItems {
 			return nil, nil, ErrOperationLimit
 		}
+	}
+	// 等所有目标都通过归属校验再生成新索引，以免拒绝后遗留前面目标的暂存文件。
+	for _, root := range slices.Sorted(maps.Keys(removed)) {
+		if removed[root] == nil {
+			continue
+		}
+		extra, next, err := s.planMavenMetadata(repo.ID, root, removed[root], created)
+		if err != nil {
+			return nil, next, err
+		}
+		created = next
+		items = appendUniqueMutationItems(items, extra...)
 	}
 	return items, created, nil
 }
@@ -468,6 +496,10 @@ func (s *AssetService) resolveMavenAssetPath(repoID int64, raw string) (AssetOpe
 	if _, err := s.assets.GetByPath(repoID, p); err != nil {
 		return AssetOperationTarget{}, mapNotFound(err)
 	}
+	// 文件入口只允许扩大到所属版本，不能从 artifact 级 XML 回退成删除整个制品。
+	if !mavenFileBelongsToVersion(path.Base(p), path.Base(path.Dir(versionPath)), path.Base(versionPath)) {
+		return AssetOperationTarget{}, ErrLogicalDeleteRequired
+	}
 	return AssetOperationTarget{Type: AssetTargetMavenVersion, Path: versionPath}, nil
 }
 
@@ -507,21 +539,31 @@ func (s *AssetService) expandMavenTarget(repoID int64, target AssetOperationTarg
 		}
 		return nil, "", ErrNotFound
 	}
-	if isMavenLogicalRoot(p, target.Type, assets) {
-		return selectMavenTargetAssets(p, target.Type, assets), target.Type, nil
+	// 不能从截断的清单推断目录归属或只删除版本的一部分。
+	if len(assets) > maxAssetOperationItems {
+		return nil, "", ErrOperationLimit
 	}
-	// maven_version 目标若路径实际是 artifact 根，按 artifact 根处理：前端按路径深度推断
-	// 目标类型（多段 group 的 artifact 根会落到 maven_version），而两个都是规格允许的
-	// 逻辑根，且路径本身能唯一匹配 artifact 根。不做这条回退的话，选中的 artifact
-	// 目录永远删不掉（此前返回「必须使用格式感知的逻辑删除目标」）。
-	if target.Type == AssetTargetMavenVersion && isMavenLogicalRoot(p, AssetTargetMavenArtifact, assets) {
-		return selectMavenTargetAssets(p, AssetTargetMavenArtifact, assets), AssetTargetMavenArtifact, nil
+	kind := target.Type
+	artifact := isMavenLogicalRoot(p, AssetTargetMavenArtifact, assets)
+	if kind == AssetTargetMavenVersion {
+		version := isMavenLogicalRoot(p, AssetTargetMavenVersion, assets)
+		// 前端按路径深度推断，只有一种解释成立时才可将多段 group 的目录回退为 artifact。
+		if version && artifact {
+			return nil, "", fmt.Errorf("%w: Maven 目录同时匹配版本与制品", ErrLogicalDeleteRequired)
+		}
+		if !version {
+			kind = AssetTargetMavenArtifact
+		}
 	}
-	return nil, "", fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
+	if kind == AssetTargetMavenArtifact && !artifact {
+		return nil, "", fmt.Errorf("%w: Maven 删除目标必须是完整 artifact 或 version 根", ErrLogicalDeleteRequired)
+	}
+	selected, err := s.selectMavenTargetAssets(p, kind, assets)
+	return selected, kind, err
 }
 
 func isMavenFileTarget(name string) bool {
-	for _, suffix := range []string{".pom", ".xml", ".jar", ".war", ".ear", ".aar", ".zip", ".sha1", ".sha256", ".md5", ".asc", ".module"} {
+	for _, suffix := range []string{".pom", ".xml", ".jar", ".war", ".ear", ".aar", ".zip", ".sha1", ".sha256", ".sha512", ".md5", ".asc", ".module"} {
 		if strings.HasSuffix(name, suffix) {
 			return true
 		}
@@ -569,43 +611,11 @@ func isMavenLogicalRoot(root string, targetType AssetOperationTargetType, assets
 	return false
 }
 
-// selectMavenTargetAssets 只保留目标 Maven 坐标的资产。
-//
-// ListByRepo 会返回目标路径下的全部后代。artifact 根可能同时是另一个坐标的
-// group 前缀，例如 com/example/demo 下面还可以有 com.example.demo:helper。
-// 直接返回查询结果会把这个嵌套坐标也加入删除计划。Maven 的制品文件只应位于
-// version 目录的下一层，因此按相对路径层级和文件名前缀筛选即可避免跨坐标删除。
-func selectMavenTargetAssets(root string, targetType AssetOperationTargetType, assets []repository.Asset) []repository.Asset {
-	parts := strings.Split(root, "/")
-	artifact := parts[len(parts)-1]
-	selected := make([]repository.Asset, 0, len(assets))
-	for _, asset := range assets {
-		relative := strings.TrimPrefix(asset.Path, root+"/")
-		segments := strings.Split(relative, "/")
-		switch targetType {
-		case AssetTargetMavenVersion:
-			if len(segments) == 1 {
-				selected = append(selected, asset)
-			}
-		case AssetTargetMavenArtifact:
-			switch len(segments) {
-			case 1:
-				if isMavenMetadataFile(segments[0]) {
-					selected = append(selected, asset)
-				}
-			case 2:
-				version, filename := segments[0], segments[1]
-				if isMavenMetadataFile(filename) || mavenFileBelongsToVersion(filename, artifact, version) {
-					selected = append(selected, asset)
-				}
-			}
-		}
-	}
-	return selected
-}
-
 func isMavenMetadataFile(name string) bool {
-	return name == "maven-metadata.xml" || strings.HasPrefix(name, "maven-metadata.xml.")
+	for _, suffix := range checksumSuffixes {
+		name = strings.TrimSuffix(name, suffix)
+	}
+	return name == mavenIndex || name == mavenIndex+".asc"
 }
 
 // mavenFileBelongsToVersion 判断文件名是否属于 `<artifact>:<version>` 这个坐标。
@@ -619,7 +629,7 @@ func isMavenMetadataFile(name string) bool {
 // 因此两种形态都要试；否则 SNAPSHOT 版本会被误判成"不是本坐标"。
 func mavenFileBelongsToVersion(filename, artifact, version string) bool {
 	prefix := artifact + "-"
-	if !strings.HasPrefix(filename, prefix) {
+	if isMavenMetadataFile(filename) || !strings.HasPrefix(filename, prefix) {
 		return false
 	}
 	rest := strings.TrimPrefix(filename, prefix)
@@ -652,23 +662,25 @@ func normalizeOperationPath(raw string) (string, error) {
 }
 
 type mavenOperationMetadata struct {
-	XMLName    xml.Name `xml:"metadata"`
-	GroupID    string   `xml:"groupId,omitempty"`
-	ArtifactID string   `xml:"artifactId,omitempty"`
+	XMLName    xml.Name  `xml:"metadata"`
+	GroupID    string    `xml:"groupId,omitempty"`
+	ArtifactID string    `xml:"artifactId,omitempty"`
+	Version    string    `xml:"version,omitempty"`
+	Plugins    *struct{} `xml:"plugins,omitempty"`
 	Versioning struct {
-		Latest   string `xml:"latest,omitempty"`
-		Release  string `xml:"release,omitempty"`
-		Versions struct {
+		Snapshot         *struct{} `xml:"snapshot,omitempty"`
+		SnapshotVersions *struct{} `xml:"snapshotVersions,omitempty"`
+		Latest           string    `xml:"latest,omitempty"`
+		Release          string    `xml:"release,omitempty"`
+		Versions         struct {
 			Version []string `xml:"version"`
 		} `xml:"versions"`
 		LastUpdated string `xml:"lastUpdated,omitempty"`
 	} `xml:"versioning"`
 }
 
-func (s *AssetService) planMavenMetadata(repoID int64, version string, created []string) ([]repository.AssetMutationItem, []string, error) {
-	parts := strings.Split(strings.Trim(version, "/"), "/")
-	artifactPrefix := strings.Join(parts[:len(parts)-1], "/")
-	metadataPath := artifactPrefix + "/maven-metadata.xml"
+func (s *AssetService) planMavenMetadata(repoID int64, artifactPrefix string, removed map[string]bool, created []string) ([]repository.AssetMutationItem, []string, error) {
+	metadataPath := artifactPrefix + "/" + mavenIndex
 	metadata, err := s.assets.GetByPath(repoID, metadataPath)
 	if errors.Is(err, repository.ErrNotFound) {
 		return nil, created, nil
@@ -676,24 +688,24 @@ func (s *AssetService) planMavenMetadata(repoID int64, version string, created [
 	if err != nil {
 		return nil, created, err
 	}
-	data, err := s.readAsset(metadata)
+	doc, err := s.readOwnedMavenMetadata(metadata, artifactPrefix, artifactPrefix)
 	if err != nil {
 		return nil, created, err
 	}
-	var doc mavenOperationMetadata
-	if err := xml.Unmarshal(data, &doc); err != nil {
-		return nil, created, fmt.Errorf("%w: Maven metadata 非法", ErrConflict)
-	}
-	removedVersion := parts[len(parts)-1]
-	remaining := doc.Versioning.Versions.Version[:0]
-	for _, v := range doc.Versioning.Versions.Version {
-		if v != removedVersion {
+	original := doc.Versioning.Versions.Version
+	remaining := original[:0]
+	for _, v := range original {
+		if !removed[v] {
 			remaining = append(remaining, v)
 		}
 	}
+	if len(remaining) == len(original) {
+		return nil, created, nil
+	}
 	doc.Versioning.Versions.Version = remaining
 	if len(remaining) == 0 {
-		return mavenMetadataDeletes(s, repoID, metadata), created, nil
+		items, err := mavenMetadataDeletes(s, repoID, metadata)
+		return items, created, err
 	}
 	doc.Versioning.Latest = remaining[len(remaining)-1]
 	doc.Versioning.Release = ""
@@ -704,7 +716,7 @@ func (s *AssetService) planMavenMetadata(repoID int64, version string, created [
 		}
 	}
 	doc.Versioning.LastUpdated = time.Now().UTC().Format("20060102150405")
-	updated, err := xml.Marshal(&doc)
+	updated, err := xml.Marshal(doc)
 	if err != nil {
 		return nil, created, err
 	}
@@ -712,14 +724,16 @@ func (s *AssetService) planMavenMetadata(repoID int64, version string, created [
 	return s.replaceMetadata(repoID, metadata, updated, created)
 }
 
-func mavenMetadataDeletes(s *AssetService, repoID int64, metadata *repository.Asset) []repository.AssetMutationItem {
+func mavenMetadataDeletes(s *AssetService, repoID int64, metadata *repository.Asset) ([]repository.AssetMutationItem, error) {
 	result := deleteMutationItems([]repository.Asset{*metadata})
-	for _, ext := range []string{".md5", ".sha1", ".sha256"} {
-		if asset, err := s.assets.GetByPath(repoID, metadata.Path+ext); err == nil {
+	for _, ext := range checksumSuffixes {
+		if asset, err := s.assets.GetByPath(repoID, metadata.Path+ext); err != nil && !errors.Is(err, repository.ErrNotFound) {
+			return nil, err
+		} else if err == nil {
 			result = append(result, deleteMutationItems([]repository.Asset{*asset})...)
 		}
 	}
-	return appendUniqueMutationItems(nil, result...)
+	return result, nil
 }
 
 func (s *AssetService) replaceMetadata(repoID int64, old *repository.Asset, data []byte, created []string) ([]repository.AssetMutationItem, []string, error) {
@@ -730,7 +744,7 @@ func (s *AssetService) replaceMetadata(repoID int64, old *repository.Asset, data
 	updated := *old
 	updated.BlobHash, updated.Sha1, updated.Md5, updated.Size = hash, sha1sum, md5sum, size
 	items := []repository.AssetMutationItem{{RepositoryID: repoID, Path: old.Path, Before: old, After: &updated}}
-	for _, ext := range []string{".md5", ".sha1", ".sha256"} {
+	for _, ext := range checksumSuffixes {
 		checksumAsset, err := s.assets.GetByPath(repoID, old.Path+ext)
 		if errors.Is(err, repository.ErrNotFound) {
 			continue
@@ -777,6 +791,8 @@ func metadataChecksum(ext string, data []byte) (string, error) {
 		sum = sha1.New()
 	case ".sha256":
 		sum = sha256.New()
+	case ".sha512":
+		sum = sha512.New()
 	default:
 		return "", fmt.Errorf("%w: 不支持的 Maven 校验和扩展名", ErrValidation)
 	}
