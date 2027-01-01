@@ -3,8 +3,10 @@
 replicaCount: 1
 
 image:
-  repository: jianartifact
-  tag: "0.1.0"
+  # 镜像默认从项目发布仓库拉取。
+  repository: ghcr.io/wcpe/jianartifact
+  # 留空使用 Chart 的 appVersion，也可覆盖为测试构建标签。
+  tag: ""
   pullPolicy: IfNotPresent
 
 imagePullSecrets: []
@@ -21,21 +23,41 @@ persistence:
   size: 20Gi
   mountPath: /data
 
-# 非密配置 -> ConfigMap
-config:
-  JIAN_HTTP_ADDR: "0.0.0.0"
-  JIAN_HTTP_PORT: "8080"
-  JIAN_DATA_DIR: "/data"
-  JIAN_DB_PATH: "/data/jianartifact.db"
-  JIAN_BLOB_DIR: "/data/blobs"
-  JIAN_TRUSTED_WORKDIR: "/data"
-  JIAN_LOG_LEVEL: "info"
+  # 引用已有的单写者卷时填写名称，留空自动创建。
+  existing-claim: ""
 
-# 敏感配置 -> Secret（生产请用 --set 或外部 Secret 管理，勿写入版本库）
-secrets:
-  JIAN_JWT_SECRET: ""
-  JIAN_BOOTSTRAP_ADMIN_USER: ""
-  JIAN_BOOTSTRAP_ADMIN_PASSWORD: ""
+# 启用的协议格式，以逗号分隔，默认启用三种。
+enabled-formats: "raw,maven,npm"
+
+# 内置 HTTPS 与 HTTP 并行。Ingress 终止 TLS 时保持关闭。
+tls:
+  # 开启后需提供含 tls.crt 和 tls.key 的 Secret。
+  enabled: false
+  # 已有的 Kubernetes TLS Secret 名称。
+  secret-name: ""
+  # 对外 Service 的 HTTPS 端口，容器固定监听 8443。
+  port: 8443
+
+# 检查间隔以秒计，须为正整数。
+probes:
+  # 数据库迁移期间每 30 秒检查一次。
+  startup-period: 30
+  # 启动失败达到上限才重启，默认共等待 10 分钟。
+  startup-failures: 20
+  # 存活探针周期。
+  liveness-period: 30
+  # 就绪探针周期。
+  readiness-period: 10
+  # 就绪检查超时需大于远端检查的 4 秒上限。
+  readiness-timeout: 6
+
+# 额外非密环境变量。端口、路径、TLS 和协议格式由上方设置生成。
+config: {}
+
+# 已有 Secret 名称，引用时忽略 secrets，不创建同名资源。
+existing-secret: ""
+# 仅用于独立测试。部署时优先引用已有 Secret，避免凭据进入 Helm 历史。
+secrets: {}
 
 resources:
   requests:

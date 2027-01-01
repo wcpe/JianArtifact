@@ -1,3 +1,6 @@
+{{- if or (ne (int .Values.replicaCount) 1) (ne .Values.persistence.accessMode "ReadWriteOnce") }}
+{{- fail "仅支持单副本与 ReadWriteOnce 卷" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -14,6 +17,9 @@ spec:
       {{- include "jianartifact.selectorLabels" . | nindent 6 }}
   template:
     metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
       labels:
         {{- include "jianartifact.selectorLabels" . | nindent 8 }}
     spec:
@@ -25,7 +31,7 @@ spec:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: jianartifact
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          image: "{{ .Values.image.repository }}:{{ default .Chart.AppVersion .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           # 显式传 run 启动服务：无参数时二进制只打印用法。
           args: ["run"]
@@ -34,11 +40,15 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+            {{- if .Values.tls.enabled }}
+            - name: https
+              containerPort: 8443
+            {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "jianartifact.fullname" . }}-config
             - secretRef:
-                name: {{ include "jianartifact.fullname" . }}-secret
+                name: {{ default (printf "%s-secret" (include "jianartifact.fullname" .)) (index .Values "existing-secret") }}
           # startupProbe 必须存在：schema 迁移在监听器起来之前执行，
           # 而大库上的建索引（如 asset 全表扫描）可能远超 liveness 的容忍窗口。
           # 没有它时，迁移期间 /healthz 不可达 → kubelet 判定失败并 SIGKILL →
@@ -48,30 +58,45 @@ spec:
             httpGet:
               path: /healthz
               port: http
-            periodSeconds: 30
-            failureThreshold: 20
+            periodSeconds: {{ index .Values.probes "startup-period" }}
+            failureThreshold: {{ index .Values.probes "startup-failures" }}
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
             initialDelaySeconds: 10
-            periodSeconds: 30
+            periodSeconds: {{ index .Values.probes "liveness-period" }}
           readinessProbe:
             httpGet:
               path: /readyz
               port: http
             initialDelaySeconds: 5
-            periodSeconds: 10
+            periodSeconds: {{ index .Values.probes "readiness-period" }}
+            timeoutSeconds: {{ index .Values.probes "readiness-timeout" }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
             - name: data
-              mountPath: {{ .Values.persistence.mountPath }}
+              mountPath: {{ .Values.persistence.mountPath | quote }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: /etc/jian-tls
+              readOnly: true
+            {{- end }}
       volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ required "启用 TLS 时必须提供 tls.secret-name" (index .Values.tls "secret-name") }}
+        {{- end }}
         - name: data
         {{- if .Values.persistence.enabled }}
           persistentVolumeClaim:
-            claimName: {{ include "jianartifact.fullname" . }}-data
+            claimName: {{ default (printf "%s-data" (include "jianartifact.fullname" .)) (index .Values.persistence "existing-claim") }}
         {{- else }}
           emptyDir: {}
         {{- end }}

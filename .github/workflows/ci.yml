@@ -155,6 +155,8 @@ jobs:
         with:
           name: web-dist
           path: apps/server/web/dist
+      - name: 校验 Helm 与 Kubernetes 部署清单
+        run: task gate:deployment
       - name: 后端静态检查
         run: task gate:go-static
 

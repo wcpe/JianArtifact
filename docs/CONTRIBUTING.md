@@ -273,6 +273,7 @@ go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261009192801-be2c69fb417e ../../
 | `task check`                | 依次执行下列质量门，任一步失败即停止                                                   |
 | `task gate:standards`       | 需求编号规范                                                                           |
 | `task gate:frontend`        | 锁文件安装、格式、Turbo 静态与类型检查、Vitest / MSW / 契约、串行构建隔离、慢用例观测  |
+| `task gate:deployment`      | Helm 3 严格 lint、模板渲染与独立 Kubernetes 清单版本检查（CI 必跑）                    |
 | `task gate:build-dist`      | Turbo 构建并用 Go 发布工具同步内嵌产物                                                 |
 | `task gate:go-static`       | 校验内嵌资源、gofmt、vet、lint、静态构建、govulncheck、真实二进制冒烟                  |
 | `task gate:go-test SHARD=1` | 竞态检测和覆盖率。1–3 分别为 api、repository 和 domain 包，4 从 go list 自动收纳其余包 |

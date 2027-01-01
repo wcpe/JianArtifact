@@ -42,15 +42,25 @@ bash deploy/remote-ssh.sh health
 
 详见 `deploy/remote-ssh.sh` 头部注释。
 
-## 可选路径（Helm）
+## Helm 与 Kubernetes
+
+单个数据目录只允许单副本，部署采用 Recreate 和 ReadWriteOnce。默认镜像为 `ghcr.io/wcpe/jianartifact`，标签取 Chart 的 appVersion。开窗时同步修改 `VERSION`、Chart.yaml 的 version 和 appVersion 以及独立清单镜像，运行 `task gate:deployment` 核对版本和模板。未发布构建须指定实际可用的标签。
 
 ```bash
-helm install jianartifact deploy/helm \
-  --set image.tag=0.1.0 \
-  --set secrets.JIAN_JWT_SECRET=... \
-  --set secrets.JIAN_BOOTSTRAP_ADMIN_USER=... \
-  --set secrets.JIAN_BOOTSTRAP_ADMIN_PASSWORD=...
+helm lint deploy/helm --strict
+helm template jianartifact deploy/helm
+helm install jianartifact deploy/helm --namespace jianartifact --create-namespace --wait --timeout 12m
+kubectl -n jianartifact rollout status deployment/jianartifact
+kubectl -n jianartifact port-forward service/jianartifact 8080:8080
 ```
+
+通过本机 `http://127.0.0.1:8080/readyz` 核对就绪。在开放入口前完成管理员初始化。默认启用 raw、maven、npm，修改 `enabled-formats` 调整格式。默认监听地址为 `0.0.0.0:8080`。启动和存活检查访问 `/healthz`，就绪检查访问 `/readyz`。启动探针默认容许十分钟迁移。
+
+- `existing-secret` 指向同一命名空间的环境变量 Secret。现有密钥变更后需重启 Pod。S3 连接与凭据清单见[运维手册](../docs/OPERATIONS.md)。保持本地卷，卷内保存 SQLite、恢复材料及暂存数据。
+- `persistence.existing-claim` 可引用已有 PVC，卷须允许 UID/GID 65532 写入。关闭持久化只用于可丢弃实例。卸载前备份，Chart 创建的 PVC 可能随卸载删除。
+- 内置 HTTPS 通过 `tls.enabled=true` 和 `tls.secret-name` 挂载已有 TLS Secret，服务端口默认 8443。HTTP 仍供集群内探针使用，限制其网络访问。也可通过 Ingress 终止 TLS。
+- 独立清单位于 `deploy/k8s/jianartifact.yaml`，在指定测试命名空间使用 `kubectl apply -f` 部署。启用 TLS 时按清单注释同步配置证书、挂载和端口。使用外部 Secret 时移除清单中对应的空 Secret。
+- Linux 的受限扫描依赖用户态 systemd 隔离。普通容器缺少该能力时，要求扫描的发布仍会被拒绝。不要为通过探针放宽准入策略。
 
 ## CI 镜像与发布物
 

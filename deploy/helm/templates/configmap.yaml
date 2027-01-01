@@ -5,6 +5,17 @@ metadata:
   labels:
     {{- include "jianartifact.labels" . | nindent 4 }}
 data:
+  JIAN_HTTP_ADDR: "0.0.0.0:8080"
+  JIAN_DATA_DIR: {{ .Values.persistence.mountPath | quote }}
+  JIAN_ENABLED_FORMATS: {{ index .Values "enabled-formats" | quote }}
+  {{- if .Values.tls.enabled }}
+  JIAN_TLS_ADDR: "0.0.0.0:8443"
+  JIAN_TLS_CERT: /etc/jian-tls/tls.crt
+  JIAN_TLS_KEY: /etc/jian-tls/tls.key
+  {{- end }}
   {{- range $k, $v := .Values.config }}
+  {{- if has $k (list "JIAN_HTTP_ADDR" "JIAN_DATA_DIR" "JIAN_ENABLED_FORMATS" "JIAN_TLS_ADDR" "JIAN_TLS_CERT" "JIAN_TLS_KEY") }}
+  {{- fail (printf "请通过 Chart 对应字段配置 %s" $k) }}
+  {{- end }}
   {{ $k }}: {{ $v | quote }}
   {{- end }}

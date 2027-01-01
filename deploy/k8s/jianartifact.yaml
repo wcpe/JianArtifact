@@ -9,13 +9,13 @@ metadata:
   labels:
     app.kubernetes.io/name: jianartifact
 data:
-  JIAN_HTTP_ADDR: "0.0.0.0"
-  JIAN_HTTP_PORT: "8080"
+  JIAN_HTTP_ADDR: "0.0.0.0:8080"
   JIAN_DATA_DIR: "/data"
-  JIAN_DB_PATH: "/data/jianartifact.db"
-  JIAN_BLOB_DIR: "/data/blobs"
-  JIAN_TRUSTED_WORKDIR: "/data"
-  JIAN_LOG_LEVEL: "info"
+  JIAN_ENABLED_FORMATS: "raw,maven,npm"
+  # 需要内置 TLS 时，同时启用下方证书卷、端口与 Service 的 https 端口。
+  # JIAN_TLS_ADDR: "0.0.0.0:8443"
+  # JIAN_TLS_CERT: /etc/jian-tls/tls.crt
+  # JIAN_TLS_KEY: /etc/jian-tls/tls.key
 ---
 apiVersion: v1
 kind: Secret
@@ -24,11 +24,7 @@ metadata:
   labels:
     app.kubernetes.io/name: jianartifact
 type: Opaque
-stringData:
-  # 部署前用真实值覆盖（kubectl create secret / 外部 Secret 管理），勿提交明文。
-  JIAN_JWT_SECRET: ""
-  JIAN_BOOTSTRAP_ADMIN_USER: ""
-  JIAN_BOOTSTRAP_ADMIN_PASSWORD: ""
+stringData: {}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -67,12 +63,14 @@ spec:
         fsGroup: 65532
       containers:
         - name: jianartifact
-          image: jianartifact:0.1.0
+          image: ghcr.io/wcpe/jianartifact:0.13.0
           # 显式传 run 启动服务：无参数时二进制只打印用法。
           args: ["run"]
           ports:
             - name: http
               containerPort: 8080
+            # - name: https
+            #   containerPort: 8443
           envFrom:
             - configMapRef:
                 name: jianartifact-config
@@ -94,6 +92,7 @@ spec:
             initialDelaySeconds: 10
             periodSeconds: 30
           readinessProbe:
+            timeoutSeconds: 6
             httpGet:
               path: /readyz
               port: http
@@ -108,7 +107,17 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            # - name: tls
+            #   mountPath: /etc/jian-tls
+            #   readOnly: true
       volumes:
+        - name: tmp
+          emptyDir: {}
+        # - name: tls
+        #   secret:
+        #     secretName: jianartifact-tls
         - name: data
           persistentVolumeClaim:
             claimName: jianartifact-data
@@ -128,3 +137,7 @@ spec:
       port: 8080
       targetPort: http
       protocol: TCP
+    # - name: https
+    #   port: 8443
+    #   targetPort: https
+    #   protocol: TCP
