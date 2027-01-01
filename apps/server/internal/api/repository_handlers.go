@@ -956,6 +956,9 @@ func (h *Handlers) SearchAssets(c *gin.Context) {
 		return
 	}
 	page := parseSearchPage(c.Query("page"))
+	if c.Query("group_by") == domain.SearchGroupByPackage {
+		page = parsePackagePage(c.Query("page"))
+	}
 	pageSize := parseSearchPageSize(c.Query("page_size"))
 	limit := pageSize
 	offset := (page - 1) * pageSize
@@ -977,7 +980,7 @@ func (h *Handlers) SearchAssets(c *gin.Context) {
 	relevanceRequested := order == "relevance"
 	switch {
 	case relevanceRequested && groupBy == domain.SearchGroupByPackage:
-		// relevance 的排序在领域层聚合阶段完成（§3.5），不下推 SQL；文件级 items 仍按
+		// 包相关度在查询时计算，文件级 items 仍按
 		// path asc 分页——relevance 需要全量候选集，而分页是无状态的，两者只能解耦。
 		sort, order = "", "asc"
 	case relevanceRequested:
@@ -1046,7 +1049,19 @@ func (h *Handlers) SearchAssets(c *gin.Context) {
 
 	// 超时预算由领域层统一施加：这里只把请求上下文（含客户端断开即取消）
 	// 传下去，不再额外套一层 deadline，避免双层 deadline 让报错语义混乱。
-	out, err := h.repos.SearchAggregate(c.Request.Context(), q, repoFilter, subjectID, isAdmin, sort, order, groupBy, limit, offset)
+	var out *domain.SearchOutput
+	var err error
+	if groupBy == domain.SearchGroupByPackage {
+		opts := repository.CatalogOptions{
+			BySource:      c.Query("package_scope") == "repository",
+			HideSnapshots: c.Query("hide_snapshots") == "true",
+			Kind:          c.Query("package_kind"), Coordinate: c.Query("coordinate"), Version: c.Query("package_version"),
+			Sources: c.QueryArray("source"), MemberPage: parsePackagePage(c.Query("member_page")),
+		}
+		out, err = h.repos.SearchPackagePage(c.Request.Context(), q, repoFilter, subjectID, isAdmin, sort, order, limit, offset, opts)
+	} else {
+		out, err = h.repos.SearchAssets(c.Request.Context(), q, repoFilter, subjectID, isAdmin, sort, order, limit, offset)
+	}
 	if err != nil {
 		writeDomainErr(c, err)
 		return
@@ -1090,8 +1105,15 @@ func (h *Handlers) SearchAssets(c *gin.Context) {
 			"scanned":   out.Aggregation.Scanned,
 			"truncated": out.Aggregation.Truncated,
 		}
-		// packages 恒按相关度比较器排序（§3.5）：其它 sort 键只在前端重排，不下推包序。
-		response["appliedOrder"] = "relevance"
+		// 排序在整个包集合上生效，分页后不得在客户端再次改变顺序。
+		if sort == "" {
+			response["appliedOrder"] = "relevance"
+		} else {
+			response["appliedOrder"] = order
+		}
+		if c.Query("package_scope") == "repository" || c.Query("member_page") != "" {
+			response["memberPageSize"] = repository.MemberPageSize
+		}
 	} else if relevanceRequested {
 		// relevance 在 file 模式下静默回落 path asc（§3.5），回告实际生效的排序值，
 		// 免得前端"以为在按相关度排"。
@@ -1195,13 +1217,7 @@ type searchPackageFile struct {
 const (
 	searchPageSizeDefault = 20
 	searchPageSizeMax     = 100
-	// searchPageMax 是页码的夹取上界（夹取而非报错，与 page_size 同一口径）。
-	//
-	// 上界不只是「不要无意义地深翻页」：offset = (page-1)*pageSize 是整数乘法，
-	// fmt.Sscanf 能把极大的 page（直到 int 上限）解析出来，乘法会**溢出成负数**。
-	// 而 SQLite 把负 OFFSET 当作 0，结果是「静默返回第一页」——既不报错也不返回空页，
-	// 调用方完全看不出参数被吞了。10000 页 × 100 条 = 上限 offset 999,900，
-	// 距任何平台的 int 范围都远，乘法不可能溢出。
+	// 文件模式和既有分页辅助函数维持契约上界。
 	searchPageMax = 10000
 )
 
@@ -1217,6 +1233,15 @@ func parseSearchPageSize(raw string) int {
 		return searchPageSizeMax
 	}
 	return n
+}
+
+// 包页及成员页必须能进入第 10001 页，仍保证 offset 乘法不溢出。
+func parsePackagePage(raw string) int {
+	n, err := parseIntQuery(raw)
+	if err != nil || n <= 0 {
+		return 1
+	}
+	return min(n, int(^uint(0)>>1)/max(searchPageSizeMax, repository.MemberPageSize))
 }
 
 // parseSearchPage 解析页码：非法/非正数回落第 1 页，超上限夹取到 searchPageMax。

@@ -306,7 +306,7 @@ POST /api/v1/backups/{id}/drill {level?}   # 省略即 deep：浅校验会漏判
 - 保留策略边界用例（含「被引用的基线不被删」）。
 - 演练：成功浅 / 深、包损坏时的报告内容、临时目录清理、**不产生 `restore.pending`**。
 - 作业注册范式（照 `storage_cleanup_test.go`）：启动不立即执行、按间隔触发、取消即停、失败隔离、间隔 ≤0 不注册。
-- 全量质量门 `bash scripts/check.sh` 全绿。
+- 全量质量门 `task check` 全绿。
 
 ### 5.2 实机验收（需用户确认）
 

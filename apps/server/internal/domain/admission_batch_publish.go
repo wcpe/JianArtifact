@@ -87,6 +87,9 @@ func completeAdmissionPublishTx(ctx context.Context, s *AdmissionService, tx *sq
 			return 0, ErrAdmissionUnavailable
 		}
 	}
+	if err = s.checkScanTx(ctx, tx, current, false); err != nil {
+		return 0, err
+	}
 	id, err := s.rows.PublishedAssetIDTx(ctx, tx, main, repo.Format)
 	if err != nil {
 		return 0, err

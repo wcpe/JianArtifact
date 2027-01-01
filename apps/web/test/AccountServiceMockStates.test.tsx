@@ -8,7 +8,7 @@ import {
 import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SettingsPage } from "../src/pages/SettingsPage";
 import { SetupPage } from "../src/pages/SetupPage";
@@ -178,7 +178,8 @@ describe("账户与服务页开发态场景", () => {
     renderWithProviders(<SettingsPage />, { route: "/settings", authenticated: true });
     const publicUrl = (await screen.findByLabelText("对外基础 URL")) as HTMLInputElement;
     await user.clear(publicUrl);
-    await user.type(publicUrl, "https://settings.example.com");
+    await user.click(publicUrl);
+    await user.paste("https://settings.example.com");
     await user.click(screen.getByRole("button", { name: "保存「对外基础 URL」" }));
     expect(await screen.findByText("保存成功")).toBeTruthy();
     expect(publicUrl.value).toBe("https://settings.example.com");
@@ -191,7 +192,8 @@ describe("账户与服务页开发态场景", () => {
     });
     const standbyUrl = (await screen.findByLabelText("对外基础 URL")) as HTMLInputElement;
     await user.clear(standbyUrl);
-    await user.type(standbyUrl, "https://keep.example.com");
+    await user.click(standbyUrl);
+    await user.paste("https://keep.example.com");
     await user.click(screen.getByRole("button", { name: "保存「对外基础 URL」" }));
     expect(await screen.findByText("备用节点为只读，当前请求已拒绝")).toBeTruthy();
     expect(standbyUrl.value).toBe("https://keep.example.com");
@@ -199,6 +201,7 @@ describe("账户与服务页开发态场景", () => {
 
   it("初始化失败不显示后端错误内的口令内容", async () => {
     emptyStore();
+    const submitted = vi.fn();
     server.use(
       http.get("*/api/v1/status", () =>
         HttpResponse.json({
@@ -210,12 +213,13 @@ describe("账户与服务页开发态场景", () => {
           bootstrapAllowed: true,
         }),
       ),
-      http.post("*/api/v1/auth/bootstrap", () =>
-        HttpResponse.json(
+      http.post("*/api/v1/auth/bootstrap", () => {
+        submitted();
+        return HttpResponse.json(
           { error: { code: "bootstrap_failed", message: "口令 Password1 不应回显" } },
           { status: 500 },
-        ),
-      ),
+        );
+      }),
     );
     const user = userEvent.setup();
     renderWithProviders(<SetupPage />, { route: "/setup" });
@@ -225,6 +229,7 @@ describe("账户与服务页开发态场景", () => {
     await user.type(screen.getByLabelText(/^确认口令/), "Password1");
     await user.click(screen.getByRole("button", { name: "创建并进入" }));
 
+    await waitFor(() => expect(submitted).toHaveBeenCalledTimes(1));
     expect(await screen.findByText("创建管理员失败，请检查后重试。")).toBeTruthy();
     expect(screen.queryByText("口令 Password1 不应回显")).toBeNull();
   });

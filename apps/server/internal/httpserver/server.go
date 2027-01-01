@@ -36,6 +36,7 @@ type ReadinessCheck func() error
 // 返回 404 比返回首页 HTML 更正确——浏览器把 HTML 当 JS / CSS 解析只会得到语法错误。
 var spaRoutePrefixes = map[string]struct{}{
 	"":                {}, // 根路径 "/"
+	"admin":           {}, // SPA 管理面板及其深链。
 	"setup":           {},
 	"login":           {}, // 兼容旧链接，前端重定向到 /repositories
 	"p":               {}, // /p/:name 公开链接别名

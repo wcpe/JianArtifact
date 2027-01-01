@@ -1218,8 +1218,8 @@ export function cleanupEmptyArtifacts(repoName: string): Promise<{ deleted: numb
  * 公开仓库列表（无需认证，仅返回 visibility=public 的仓库）。
  * 响应携带 `pinnedNames`（全局置顶且匿名可读的仓库名），使公开页也能展示置顶。
  */
-export function listPublicRepositories(): Promise<PublicRepositoryList> {
-  return request<PublicRepositoryList>("/public/repositories");
+export function listPublicRepositories(signal?: AbortSignal): Promise<PublicRepositoryList> {
+  return request<PublicRepositoryList>("/public/repositories", { anonymous: true, signal });
 }
 
 // —— 置顶仓库（用户级 + 全局兜底，见迁移 0043）——
@@ -1707,9 +1707,14 @@ export interface TreeEntry {
 }
 
 /** 目录懒加载：获取仓库指定前缀下的目录和文件。 */
-export function getRepositoryTree(name: string, prefix?: string): Promise<TreeEntry> {
+export function getRepositoryTree(
+  name: string,
+  prefix?: string,
+  options?: { anonymous?: boolean; signal?: AbortSignal },
+): Promise<TreeEntry> {
   return request<TreeEntry>(`/repositories/${encodeURIComponent(name)}/tree`, {
     query: { prefix },
+    ...options,
   });
 }
 
@@ -1768,6 +1773,8 @@ export interface SearchPackage {
 }
 
 export interface SearchResult {
+  /** 每个包独立返回的成员文件页长。 */
+  memberPageSize?: number;
   items: {
     repository: string;
     path: string;
@@ -1781,8 +1788,7 @@ export interface SearchResult {
   /** 按仓库聚合的命中数（钻取导航用，按命中数降序）。 */
   facets?: { repository: string; count: number }[];
   /**
-   * 包节点数（含「无坐标」伪包）；`aggregation.truncated` 时为下界，且排序靠后的包
-   * 可能整包缺失。仅 `group_by=package` 有。
+   * 筛选后的完整包数，仅 `group_by=package` 有。
    */
   packageTotal?: number;
   /** 包级聚合结果，仅 `group_by=package` 有。 */
@@ -1802,6 +1808,14 @@ export type SearchOrder = "asc" | "desc" | "relevance";
 /** 全局跨仓库制品搜索。 */
 export function searchAssets(params: {
   q: string;
+  anonymous?: boolean;
+  package_scope?: "repository";
+  package_kind?: string;
+  coordinate?: string;
+  package_version?: string;
+  hide_snapshots?: boolean;
+  source?: string[];
+  member_page?: number;
   repository?: string;
   sort?: string;
   order?: SearchOrder;
@@ -1820,8 +1834,16 @@ export function searchAssets(params: {
       group_by: params.group_by,
       page: params.page,
       page_size: params.page_size,
+      package_scope: params.package_scope,
+      package_kind: params.package_kind,
+      coordinate: params.coordinate,
+      package_version: params.package_version,
+      hide_snapshots: params.hide_snapshots ? "true" : undefined,
+      source: params.source,
+      member_page: params.member_page,
     },
     signal: params.signal,
+    anonymous: params.anonymous,
   });
 }
 

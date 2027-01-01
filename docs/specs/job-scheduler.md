@@ -104,7 +104,7 @@ func (s *Scheduler) Status() []JobStatus  // 快照，返回副本，不泄漏�
 - [x] `internal/scheduler` 包 + 单测（测试先行：先红后绿）
 - [x] `main.go` 装配改造：blob GC 纳入调度器；`blob_gc_test.go` 等价改写
 - [x] 文档同步：PRD FR-44 状态、ARCHITECTURE §5、CHANGELOG 未发布段、`docs/specs/README.md` 0.11.0 段
-- [x] 质量门：`scripts/check.ps1` 全绿
+- [x] 质量门：`make check` 全绿
 - [ ] PR 评审 → squash 合入 main
 
 ## 5. 验收标准
@@ -119,7 +119,7 @@ func (s *Scheduler) Status() []JobStatus  // 快照，返回副本，不泄漏�
   - 不自我重叠：执行耗时超过间隔时执行不叠加（相邻两次开始间隔 ≥ 上次耗时）；
   - 状态正确：`Runs` / `Failures` / `LastStart` / `LastError` 与实际执行一致。
 - **等价替换（cmd 层）**：blob GC 作业「不启动即扫 / 按间隔触发 / 取消即停」三项断言全绿（既有测试改写后保持覆盖）。
-- **质量门**：`scripts/check.ps1` 全绿（前端 format/lint/typecheck/test/build + Go gofmt/vet/golangci-lint/`go test -race`/govulncheck）。
+- **质量门**：`make check` 全绿（前端 format/lint/typecheck/test/build + Go gofmt/vet/golangci-lint/`go test -race`/govulncheck）。
 - **真实运行（集成维度）**：以真实二进制 + 临时数据目录启动，配置短间隔（如 `JIAN_BLOB_GC_INTERVAL=1`），人为放置孤立 blob，验证按周期回收且日志正常、进程无异常退出；证据随 PR 附上。
 
 ## 6. 风险 / 待定

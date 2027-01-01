@@ -18,6 +18,7 @@ const migrationNuGetMaxBytes int64 = 128 << 20
 
 // MigrationAsset 是迁移器交给格式服务的一项待导入制品。
 type MigrationAsset struct {
+	Commit     AdmissionCommit
 	Repository string
 	Format     string
 	SourcePath string
@@ -92,7 +93,7 @@ func (s *FormatMetadataService) importMigrationPyPI(asset MigrationAsset) (int64
 	if err != nil {
 		return 0, err
 	}
-	pf, err := s.PublishPyPIWithSourceTime(asset.Repository, project, version, filename, "", "", asset.Body, asset.SourceModified)
+	pf, err := s.PublishPyPIWithSourceTime(asset.Repository, project, version, filename, "", "", asset.Body, asset.SourceModified, asset.Commit)
 	if err != nil {
 		return 0, err
 	}
@@ -122,7 +123,7 @@ func (s *FormatMetadataService) importMigrationNuGet(asset MigrationAsset) (int6
 	if !validPackageFilename(filename) {
 		return 0, fmt.Errorf("%w: nupkg 文件名非法", ErrValidation)
 	}
-	pkg, err := s.PublishNuGetWithSourceTime(asset.Repository, id, version, filename, metadata, file, asset.SourceModified)
+	pkg, err := s.PublishNuGetWithSourceTime(asset.Repository, id, version, filename, metadata, file, asset.SourceModified, asset.Commit)
 	if err != nil {
 		return 0, err
 	}

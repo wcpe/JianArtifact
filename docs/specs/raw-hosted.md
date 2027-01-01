@@ -31,7 +31,7 @@
 - [x] `domain.AssetService`（Put/Get/Delete）+ 单测（非 raw-hosted 拒绝、roundtrip、覆盖写、not found）
 - [x] auth 中间件补 HTTP Basic 解析 + 单测（Basic 作密码 / 用户名、Bearer、无 / 错凭据、口令拒绝）
 - [x] `internal/protocol` Raw handler + router + `httpserver.WithProtocolRoutes` + wiring/main 接线
-- [x] 集成：`protocol_test.go`（Bearer/Basic roundtrip、ETag/Content-Type、HEAD、404、私有 401、无 write 403、public 匿名读、非 raw-hosted 409）；`e2e-smoke.mjs` 扩展
+- [x] 集成：`protocol_test.go`（Bearer/Basic roundtrip、ETag/Content-Type、HEAD、404、私有 401、无 write 403、public 匿名读、非 raw-hosted 409）；`task smoke` 扩展
 - [x] 文档同步：spec、ADR-0009、CHANGELOG
 
 ## 5. 验收标准
@@ -39,7 +39,7 @@
 - 经 Bearer 与 Basic 各 PUT 一件制品到 raw hosted 仓库均得 201；GET 字节级一致，响应含正确 `Content-Type` 与 `ETag`（blob sha256）；HEAD 得 200 且无 body。
 - 私有仓匿名读得 401；已认证但无 write 权 PUT 得 403；未知路径得 404；非 raw-hosted 仓库 PUT 得 409；public 仓匿名可读。
 - 相同内容重复 PUT 在 blob 层去重（不重复落盘），并发写同内容不损坏。
-- **真实后端联调**（需用户确认通过）：`scripts/e2e-smoke.mjs` 覆盖 Raw hosted roundtrip 全部 Check 通过；单元 / 集成全绿不替代该项。
+- **真实后端联调**（需用户确认通过）：`task smoke` 覆盖 Raw hosted roundtrip 全部 Check 通过；单元 / 集成全绿不替代该项。
 
 ## 6. 风险 / 待定
 

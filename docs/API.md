@@ -10,6 +10,12 @@
 - 错误响应使用稳定错误码和可读消息；不得回显口令、令牌、Authorization、内部地址、原始上游错误或文件系统路径。
 - 读取请求不因为访问本身产生业务审计；鉴权、授权失败与写入冻结拒绝按安全审计规则记录。
 
+### 浏览器路由与公开读取（FR-184）
+
+浏览器访问 `/` 进入公开索引；`/search?q=…` 保留检索条件，`/repositories/:name?highlight=…` 与 `/p/:name` 支持文件定位。管理页面统一使用 `/admin` 前缀（例如 `/admin/repositories`），初始化入口为 `/admin/setup`，旧管理深链继续兼容。此前缀只适用于网页路由。
+
+门户不携带管理会话，复用 `/api/v1/public/repositories`、`/api/v1/search?group_by=package` 及 `/api/v1/repositories/:name/tree`。关闭匿名访问时提供管理登录入口。根路径的 JSON 与文本表示、`/llms.txt`、管理 API 和各协议路径不变。
+
 ## 2. 当前管理 API 分组
 
 ### 认证与状态
@@ -63,12 +69,14 @@
 - `total`：同条件 `COUNT(*)` 的**精确**匹配文件数，不受分页影响。
 - `facets[]`：`{repository, count}`，按仓库聚合的命中数（钻取导航用）。facet 的口径**忽略 `repo:` 正向限定**——用户点选某仓库钻取后，聚合条上仍要能看到其他仓库的命中数，否则无法切换。
 
-`group_by=package` 时**追加**四个字段（`items` / `total` / `facets` 的语义不变）：
+**包模式**（`group_by=package`）采用服务端分页。调用方按 `packageTotal` 而非文件数计算页数。示例 `GET /api/v1/search?q=format:maven&group_by=package&package_scope=repository&page=2&page_size=8&sort=updated&order=desc`。
 
-- `packageTotal`：不同**包节点**数（含「无坐标」伪包），与 `total` 不同量纲，不要混用；`aggregation.truncated` 为真时它是**下界**。
-- `packages[]`：`{coordinate, kind, repositories[], versionCount, fileCount, bestPrecision, latestUpdatedAt, topVersion, versions[], files?}`。`kind` 取 `maven` / `npm` / `file`（`file` 即无法解析坐标的降级伪包，按仓库归组）；`versions[]` 为 `{version, precision, fileCount, size, latestUpdatedAt, files[]}`，`files[]` 为 `{name, path, repository, size, sha1, updatedAt, fileKind}`。注意**包层还有一个可选的 `files` 数组**：只出现在 `kind=file` 的伪包上（这类条目跳过版本层、文件直接挂在包下），有坐标的包不返回该键。
-- `aggregation`：`{scanned, truncated}`。单次聚合的扫描预算是 **5000 行**（按 `path ASC` 确定性截断），超出时 `truncated=true`、`packageTotal` 与各 `fileCount` 变成下界；**`total` 不受截断影响**，仍来自 `COUNT(*)`。
-- `appliedOrder`：**实际生效**的排序值，用于消除「前端以为在按相关度排」的静默错位。`group_by=package` 时恒为 `"relevance"`（包序只由相关度比较器决定；`order=relevance` 时 `sort` 被忽略、文件级 `items` 固定 `path asc`，其余 `sort` 键只影响文件级 `items`）；`group_by=file` 且请求了 `order=relevance` 时为回落后的 `"asc"`；**其余常规请求不返回该键**。
+- `page` 从 1 开始，`page_size` 默认 20、最大 100。包页支持超过第 10000 页。无命中的越界页返回空 `packages` 和真实计数。
+- `packageTotal` 为过滤后全量包数，`total` 为文件数。`aggregation.scanned` 沿用兼容字段表示参与聚合的命中文件总数，并非物理读行数，`truncated` 为 false。超时直接返回错误。
+- `packages[]` 包括 `coordinate`、`kind`、`repositories`、`versionCount`、`fileCount`、`bestPrecision`、`latestUpdatedAt`、`topVersion`、`versions[]` 和文件类条目的 `files[]`。包级数量与更新时间对应全包，嵌套数组、版本内文件统计、来源列表与展示用的首版本对应本次成员切片。
+- `member_page` 按包内的路径和资产 ID 排序取每包 100 个文件；传入该参数或选择按来源分组时返回 `memberPageSize`。每包可用页数分别由其 `fileCount` 计算。对不足该页的包仍显示首批，避免混合结果页小包消失。
+- 默认管理口径跨仓合并同坐标，无坐标文件按仓库归组，`items` 仍是旧文件页。门户使用 `package_scope=repository`，同名包按仓区分，无坐标文件一条路径一项，`items` 为空。支持 `source` 多值收窄仓库，`package_kind`、`coordinate`、`package_version` 精确匹配，`hide_snapshots=true` 排除开发快照。来源条件与可读仓库取交集，分面保留可切换的仓库。
+- `appliedOrder` 返回实际全局排序方向。相关度模式忽略 `sort`，显式 `sort` 配合 `asc` 或 `desc` 在分页前生效。
 
 `precision` / `bestPrecision` 的取值 `exact` → `prerelease` → `substring` → `none`（精度递减）：`exact` 是版本段与关键词完全相等，`prerelease` 是「关键词是版本前缀、余下部分以 `-` 或 `+` 起首」（覆盖 `-rc1` / `-SNAPSHOT` / `-alpha.3` / Maven 时间戳快照 / `+build.7`），`substring` 是其余子串巧合（`1.17.120`），`none` 表示无版本信号或无坐标。`bestPrecision` 取组内最精确的那个。
 
@@ -76,7 +84,7 @@
 
 **排序**：`order=relevance` 的包级比较器为「精度升序 → 版本向量降序（仅精度非 `none` 时参与）→ 最近更新降序 → 坐标升序」。前三键的合力是「精确版本置顶、同精度下新版本优先、无版本信号的查询退化为原来的 `updated desc` 体验」，因此它是搜索结果页的默认排序；第 4 键保证分页稳定可复现。`relevance` **不写进 `sort`**：`sort` 白名单不变，相关度走 `order`。
 
-**`group_by=package` 下 `sort` 与 `order` 的分工**（实现口径）：包序**恒**由相关度比较器决定，`sort` 只可能影响文件级 `items`；而 `order=relevance` 时**连 `sort` 都被忽略**——相关度需要全量候选集，分页却是无状态的，两者只能解耦，因此文件级 `items` 固定按 `path asc` 分页。请求 `group_by=package` 时响应里的 `appliedOrder` 恒为 `"relevance"`，调用方据此判断实际生效的排序，不要按自己传的 `sort` / `order` 猜。
+相同排序值使用坐标、类型和来源 ID 确定顺序。两个请求之间若发生写入，重新检索可能改变页边界，分页不冻结跨请求快照。
 
 **`version:` 语法**：`version:1.17.12` 只匹配**版本段严格相等**的制品（`1.17.120`、`1.17.12-rc1` 都不命中），多个 `version:` 之间为 **OR**；`-version:` 为排除（多个为 AND）；`version:`（空值）静默丢弃，与 `repo:` / `ext:` 一致。落地为 SQL 段边界条件（`/v/` 目录段，或 npm 的 `-v.tgz` 文件名尾），**不是等值比较**，因为版本只存在于路径文本里。已知取舍：某非版本目录恰好叫 `1.17.12` 时会误命中（path-as-schema 的固有代价）。
 
@@ -377,3 +385,13 @@ Web 把 GB 级备份包按服务端约定的 **8 MiB** 分片顺序上传，落�
 未启用的格式不注册路由，访问返回 404。新增或变更管理接口必须先改 `api/openapi.yaml`，再同步生成物、devmock、本文和 CHANGELOG。
 
 **根路径内容协商与 `/llms.txt`（FR-183）**：`GET /` 按 `Accept` 内容协商——显式 `text/html` / `application/xhtml+xml` 返回 SPA `index.html`，显式 `application/json` 返回 JSON 着陆页（`service` / `anonymousAccess` / `repositories` / `endpoints` / `protocols`，`repositories.items` 与 `GET /api/v1/public/repositories` 同形），其余（`*/*`、`text/plain`、缺失）返回 `text/plain` 着陆页（匿名可读仓库、各格式协议入口模板、常用接口与认证方式，不含版本号）；`GET /llms.txt` 返回 llmstxt.org 约定的 Markdown（`text/plain; charset=utf-8`），与着陆页同源。三者均带 `Cache-Control: no-cache`，根响应另带 `Vary: Accept` 与 `Link`（`</llms.txt>; rel="describedby"`、`</api/v1/public/repositories>; rel="alternate"; type="application/json"`），`HEAD` 与 `GET` 同行为（无体）；全局匿名访问关闭时着陆页与 `/llms.txt` 都不列出任何仓库名。它们由 `internal/httpserver` 直接服务，**不属于 OpenAPI 管理契约**（与上列原生协议端点同理），只作发现入口。
+
+## 恢复与准入的失败行为（未发布增量）
+
+`POST /api/v1/security/recovery/begin` 要求待导入标识匹配。`report` 中的 `verified` 只发起核对。签名或目标不匹配、缺失证明、超前水位及使用过的授权返回 409，旧水位保持隔离。`confirm` 要求近期强认证和相同恢复标识，重复确认返回 409。受限启动时只通过启动日志指示的本机端口执行登录、强认证和恢复审核。
+
+Raw / Maven 发布遇到归档隔离不可用时返回 503 `scan_environment_blocked`，结构检查失败返回 422 `admission_rejected`。两种情况都不得新增公开引用。
+
+风险材料的同步提交返回 `409 pending_review`。使用通用上传错误封套的入口通过 `X-Admission-Operation-ID` 返回关联标识。Cargo、OCI 保留各自的错误格式。提升前会重新核验检测规则和账号权限，旧规则的确认不能继续用于公开。
+
+无源重建不调用 `report` 采信历史检查点。只有新建管理员完成近期 MFA 后才可对本机重建标识调用 `confirm`。成功后旧包依旧隔离。

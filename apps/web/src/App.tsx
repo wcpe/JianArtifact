@@ -5,7 +5,8 @@ import { Notifications } from "@mantine/notifications";
 import { Suspense, lazy } from "react";
 import { BrowserRouter } from "react-router-dom";
 
-import { AppRoutes } from "./app/router";
+import { RouteErrorBoundary } from "./components/RouteErrorBoundary";
+import { RouteFallback } from "./components/RouteFallback";
 import { AuthProvider } from "./auth/AuthContext";
 import { LoginModalProvider } from "./auth/LoginModal";
 import { StepUpModalProvider } from "./auth/StepUpModal";
@@ -16,7 +17,10 @@ const DevMockConsole = lazy(() =>
   import("./mocks/DevMockConsole").then((m) => ({ default: m.DevMockConsole })),
 );
 
-export function App() {
+const Portal = lazy(() => import("./portal/Portal"));
+const Admin = lazy(() => import("./app/Admin"));
+
+export function App({ admin = false }: { admin?: boolean } = {}) {
   return (
     <AppProvider>
       {/* 通知容器的配置（含关闭拖拽消失手势，保证 toast 文案可拖选复制）见 lib/feedback.tsx。 */}
@@ -25,6 +29,7 @@ export function App() {
         <AuthProvider>
           <LoginModalProvider>
             <BrowserRouter
+              basename={admin ? "/admin" : "/"}
               // v7 起 `future` 开关已并入正式行为：`v7_startTransition` 移除、
               // `v7_relativeSplatPath` 成为默认，等价配置改为 `useTransitions`。
               // 仍明确关闭 transition（原 `v7_startTransition: false` 的同一决策）：
@@ -35,9 +40,17 @@ export function App() {
               useTransitions={false}
             >
               {/* StepUpModalProvider 必须在 BrowserRouter 内：升舱引导跳转 /account 依赖 useNavigate。 */}
-              <StepUpModalProvider>
-                <AppRoutes />
-              </StepUpModalProvider>
+              <RouteErrorBoundary>
+                <Suspense fallback={<RouteFallback />}>
+                  {admin ? (
+                    <StepUpModalProvider>
+                      <Admin />
+                    </StepUpModalProvider>
+                  ) : (
+                    <Portal />
+                  )}
+                </Suspense>
+              </RouteErrorBoundary>
             </BrowserRouter>
             {import.meta.env.DEV ? (
               <Suspense fallback={null}>

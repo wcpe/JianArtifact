@@ -1,4 +1,4 @@
-# 依赖更新：每周开 PR，由 ci.yml 的 check.sh 验证后人工合并。
+# 依赖更新：每周开 PR，由 ci.yml 的 task check 验证后人工合并。
 #
 # 说明：本仓库前端产物内嵌进 Go 二进制，契约由 api/openapi.yaml 生成
 # （packages/devmock/src/schema.gen.ts 与 apps/server/internal/api/api.gen.go 均已入库）。

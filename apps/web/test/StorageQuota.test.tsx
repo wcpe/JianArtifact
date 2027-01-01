@@ -524,10 +524,12 @@ describe("新建仓库弹窗的治理字段", () => {
     );
     const { user, dialog } = await openCreateModal();
 
-    await user.type(within(dialog).getByLabelText(/名称/), "proxy-no-quota");
+    await user.click(within(dialog).getByLabelText(/名称/));
+    await user.paste("proxy-no-quota");
     await user.click(within(dialog).getByRole("combobox", { name: /类型/ }));
     await user.click(await screen.findByRole("option", { name: "proxy" }));
-    await user.type(within(dialog).getByLabelText(/上游地址/), "https://repo.example.com/raw");
+    await user.click(within(dialog).getByLabelText(/上游地址/));
+    await user.paste("https://repo.example.com/raw");
 
     const retention = within(dialog).getByLabelText("代理缓存保留天数");
     await user.clear(retention);

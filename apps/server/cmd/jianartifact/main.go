@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -31,10 +32,12 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/auditctx"
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
 	"github.com/wcpe/jianartifact/apps/server/internal/config"
+	"github.com/wcpe/jianartifact/apps/server/internal/contentscan"
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
 	"github.com/wcpe/jianartifact/apps/server/internal/formats"
 	"github.com/wcpe/jianartifact/apps/server/internal/httpserver"
 	"github.com/wcpe/jianartifact/apps/server/internal/protocol"
+	"github.com/wcpe/jianartifact/apps/server/internal/recovery"
 	"github.com/wcpe/jianartifact/apps/server/internal/scheduler"
 	"github.com/wcpe/jianartifact/apps/server/web"
 )
@@ -52,6 +55,14 @@ func main() {
 		return
 	}
 	switch args[0] {
+	case "scan-worker":
+		if len(args) != 2 {
+			os.Exit(2)
+		}
+		size, e := strconv.ParseInt(args[1], 10, 64)
+		if e != nil || contentscan.Worker(os.Stdin, os.Stdout, size) != nil {
+			os.Exit(1)
+		}
 	case "run", "serve":
 		if err := run(); err != nil {
 			fmt.Fprintln(os.Stderr, "启动失败：", err)
@@ -104,6 +115,7 @@ func usage(w io.Writer) {
   status             打印运行时状态（服务在跑）或离线静态信息
   admin reset        重置 / 创建管理员账号与口令（离线直连 SQLite）
                      [--username <名>] [--password <口令>]
+  admin recovery     停机转移凭证（init / challenge / seal / rebuild，seal 将永久封存当前源）
   admin backfill-checksums
                      回填历史资产缺失的 sha1/md5（从 blob 流式计算并写库）
                      [--batch <N>] [--all]
@@ -427,7 +439,12 @@ func run() error {
 	}
 
 	// 在打开数据库连接之前应用待生效的备份恢复（替换 db 文件时不能有打开的连接）。
-	if applied, outcome, err := domain.ApplyPendingRestore(cfg.DataDir, cfg.DBPath, cfg.BlobDir); err != nil {
+	owner, err := recovery.New(cfg.DataDir).Acquire()
+	if err != nil {
+		return err
+	}
+	defer owner.Close()
+	if applied, outcome, err := domain.ApplySealedRestore(cfg.DataDir, cfg.DBPath, cfg.BlobDir); err != nil {
 		return fmt.Errorf("应用待生效的备份恢复：%w", err)
 	} else if applied {
 		fmt.Fprintf(os.Stderr, "已应用待生效的备份恢复：%s\n", outcome.Summary())
@@ -449,6 +466,22 @@ func run() error {
 		return fmt.Errorf("加载内嵌前端资源：%w", err)
 	}
 
+	gate, err := svc.incidentSvc.RecoveryGateStatus(context.Background())
+	if err != nil {
+		return fmt.Errorf("读取恢复隔离状态：%w", err)
+	}
+	if err = recovery.New(cfg.DataDir).CheckEpoch(gate.SecurityEpoch); err != nil {
+		return err
+	}
+	if err = recovery.New(cfg.DataDir).CheckBinding(gate.RestoreID, gate.State); err != nil {
+		return err
+	}
+	isolated := gate.State != "normal"
+	if isolated {
+		// 恢复期只在本机随机端口接受审核，既有反向代理和 TLS 监听不得暴露隔离服务。
+		cfg.HTTPAddr = "127.0.0.1:0"
+		cfg.TLSAddr = ""
+	}
 	handler := newApplicationHandler(cfg, svc, assets)
 	ingressCtx, stopIngress := context.WithCancel(context.Background())
 	defer stopIngress()
@@ -473,52 +506,64 @@ func run() error {
 		return fmt.Errorf("启动安全审计：%w", err)
 	}
 
-	// 复制退役：出站同步调度器已随集群功能移除。
-	// 收尾上次进程遗留的"生成中"备份包，避免列表里留下永久幻影。
-	if n, err := svc.backupSvc.ReconcileStartup(); err == nil && n > 0 {
-		fmt.Fprintf(os.Stderr, "备份：标记 %d 个服务重启遗留的生成中包为失败\n", n)
+	if !isolated {
+		// 复制退役：出站同步调度器已随集群功能移除。
+		// 收尾上次进程遗留的"生成中"备份包，避免列表里留下永久幻影。
+		if n, err := svc.backupSvc.ReconcileStartup(); err == nil && n > 0 {
+			fmt.Fprintf(os.Stderr, "备份：标记 %d 个服务重启遗留的生成中包为失败\n", n)
+		}
+		// 清理任务收口：把上次进程遗留的 queued/running 标为 interrupted。
+		// 不做这一步的后果不是「少一条记录」——单并发守卫以「是否存在 running」为判据，
+		// 残留的 running 会让此后每一次清理都被 409 拒绝且无法自愈，表现为「清理功能坏了」。
+		if n, err := svc.cleanTaskRepo.MarkInterruptedOnStartup(); err != nil {
+			fmt.Fprintf(os.Stderr, "清理任务：标记重启遗留任务失败：%v\n", err)
+		} else if n > 0 {
+			fmt.Fprintf(os.Stderr, "清理任务：标记 %d 个服务重启遗留的任务为中断\n", n)
+		}
+		// 清理崩在导入中途留下的暂存目录（有 restore.pending 时不清理，
+		// 那是等待本次启动替换数据库的正品，由 ApplyPendingRestore 处理）。
+		if err := svc.restoreSvc.ReconcileStaleStaging(); err != nil {
+			fmt.Fprintf(os.Stderr, "导入：清理残留暂存目录失败：%v\n", err)
+		}
+		// 清理到期未完成的分片上传会话（磁盘 + 记录）；失败仅记日志，不影响启动。
+		if n, err := svc.backupUploads.ReconcileExpired(time.Now()); err != nil {
+			fmt.Fprintf(os.Stderr, "分片上传：清理过期会话失败：%v\n", err)
+		} else if n > 0 {
+			fmt.Fprintf(os.Stderr, "分片上传：清理 %d 个过期上传会话\n", n)
+		}
+		// 分钟聚合与当前主机采样只由运行期定时任务驱动，启动不扫描历史数据。
+		svc.dashboardSvc.Start(ctx, time.Now)
+		svc.assetDownloadSvc.Start(ctx, time.Now)
+		svc.hostMonitoringSvc.Start(ctx, time.Now)
+		// 上游健康采样的定期落盘（每 5s 一次 + ctx 结束后最后一次 flush）。
+		// 它必须在 scheduler.Start 之前挂上：回源请求随时可能开始产生采样，
+		// 早一秒开始刷盘就少一段只存在内存里、等不到落盘就关停的数据。
+		svc.upstreamHealthSvc.Start(ctx)
+		// 受管 mihomo 的流量采样：周期读取各实例的累计字节并折算增量落盘。
+		// 只在有 kind=mihomo 代理且其实例在跑时产生数据，其余情况空转（每轮遍历一次列表）。
+		svc.mihomoTrafficSampler.Start(ctx)
+		// 维护类周期作业的统一调度器（作业已在 wiring 装配期注册完毕）。
+		svc.scheduler.Start(ctx)
+		// 搜索索引的后台异步回填。一次性任务、不阻塞启动（这里只是挂 goroutine），
+		// 分批推进水位、可中断续跑；未完成期间搜索照常可用（走既有 LIKE 路径）。
+		// 不用调度器：回填要尽快开始、只跑一次、跑完即退出，与周期作业语义相反。
+		svc.searchIndexSvc.Start(ctx)
+	} else {
+		fmt.Fprintln(os.Stderr, "恢复隔离中，后台清理与发布暂停，确认后须重启服务")
 	}
-	// 清理任务收口：把上次进程遗留的 queued/running 标为 interrupted。
-	// 不做这一步的后果不是「少一条记录」——单并发守卫以「是否存在 running」为判据，
-	// 残留的 running 会让此后每一次清理都被 409 拒绝且无法自愈，表现为「清理功能坏了」。
-	if n, err := svc.cleanTaskRepo.MarkInterruptedOnStartup(); err != nil {
-		fmt.Fprintf(os.Stderr, "清理任务：标记重启遗留任务失败：%v\n", err)
-	} else if n > 0 {
-		fmt.Fprintf(os.Stderr, "清理任务：标记 %d 个服务重启遗留的任务为中断\n", n)
-	}
-	// 清理崩在导入中途留下的暂存目录（有 restore.pending 时不清理，
-	// 那是等待本次启动替换数据库的正品，由 ApplyPendingRestore 处理）。
-	if err := svc.restoreSvc.ReconcileStaleStaging(); err != nil {
-		fmt.Fprintf(os.Stderr, "导入：清理残留暂存目录失败：%v\n", err)
-	}
-	// 清理到期未完成的分片上传会话（磁盘 + 记录）；失败仅记日志，不影响启动。
-	if n, err := svc.backupUploads.ReconcileExpired(time.Now()); err != nil {
-		fmt.Fprintf(os.Stderr, "分片上传：清理过期会话失败：%v\n", err)
-	} else if n > 0 {
-		fmt.Fprintf(os.Stderr, "分片上传：清理 %d 个过期上传会话\n", n)
-	}
-	// 分钟聚合与当前主机采样只由运行期定时任务驱动，启动不扫描历史数据。
-	svc.dashboardSvc.Start(ctx, time.Now)
-	svc.assetDownloadSvc.Start(ctx, time.Now)
-	svc.hostMonitoringSvc.Start(ctx, time.Now)
-	// 上游健康采样的定期落盘（每 5s 一次 + ctx 结束后最后一次 flush）。
-	// 它必须在 scheduler.Start 之前挂上：回源请求随时可能开始产生采样，
-	// 早一秒开始刷盘就少一段只存在内存里、等不到落盘就关停的数据。
-	svc.upstreamHealthSvc.Start(ctx)
-	// 受管 mihomo 的流量采样：周期读取各实例的累计字节并折算增量落盘。
-	// 只在有 kind=mihomo 代理且其实例在跑时产生数据，其余情况空转（每轮遍历一次列表）。
-	svc.mihomoTrafficSampler.Start(ctx)
-	// 维护类周期作业的统一调度器（作业已在 wiring 装配期注册完毕）。
-	svc.scheduler.Start(ctx)
-	// 搜索索引的后台异步回填。一次性任务、不阻塞启动（这里只是挂 goroutine），
-	// 分批推进水位、可中断续跑；未完成期间搜索照常可用（走既有 LIKE 路径）。
-	// 不用调度器：回填要尽快开始、只跑一次、跑完即退出，与周期作业语义相反。
-	svc.searchIndexSvc.Start(ctx)
 
 	errCh := make(chan error, 2)
 	go func() {
 		fmt.Printf("JianArtifact %s 正在监听 %s\n", version, cfg.HTTPAddr)
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		listener, e := net.Listen("tcp", httpServer.Addr)
+		if e != nil {
+			errCh <- e
+			return
+		}
+		if isolated {
+			fmt.Fprintf(os.Stderr, "本机恢复审核入口：http://%s\n", listener.Addr())
+		}
+		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()

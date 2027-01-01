@@ -252,8 +252,31 @@ go run golang.org/x/perf/cmd/benchstat@v0.0.0-20261009192801-be2c69fb417e ../../
 
 ### 11.5 已知限制（不要据此下结论）
 
-- **不进质量门禁**：共享开发机 / CI runner 抖动大，基准只用于人工复跑与回归对照，不进 `scripts/check.ps1`，也不阻塞合并。
+- **不进质量门禁**：共享开发机 / CI runner 抖动大，基准只用于人工复跑与回归对照，不进 `make check`，也不阻塞合并。
 - **介质影响**：blob 与 SQLite 基准都写 `b.TempDir()`（基准侧没有 `t.TempDir()`），数字强依赖该目录所在磁盘（机械盘 / SATA SSD / NVMe 差异巨大），换机即失效。
 - **不承诺跨机数字**：跨机对比无意义；数值只有在同机、同 Go 版本、同介质下自比才有效。
 - **跨包并行**：`go test` 默认并行运行多个包的测试二进制，跨包会互相争抢 CPU 与磁盘；要精确复跑单个包时只指定该包（或加 `-p 1`）。
 - **会随代码演进腐化**：基准无自动守卫，被测量的接口变了要同步更新基准；冷回源 / 并发首拉类基准每轮新增元数据行，固定内容的 blob 按摘要去重。
+
+## 安全回归
+
+- `make security-test` 使用 Go Task 调用 `go test`，通过 Go testing、httptest、独立 SQLite 和临时文件验证故障与回滚。进入 `apps/server` 运行 `task test:security -- -race` 加入竞态检查。非 root Linux 的 systemd 用户实例上设置 `JIAN_TEST_SYSTEMD=1` 才会运行部署隔离探针，未启用时该用例跳过。
+- 前端组件与接口模拟继续使用 Vitest 和 MSW。Windows 限制为 4 个 worker，测试超时时间保持不变。安全通知用例只注入模拟投递函数，禁止从部署环境读取 SMTP 或 QQ 凭据。
+- `make check` 委托根目录的 `task check`。Windows 上规范检查和 k6 使用 Git for Windows 自带的 Bash，无需 WSL。k6 独立运行，示例为 `make load-test LOAD_ARGS="--scenario proxy-singleflight"`。
+
+## 质量门与实例验收
+
+根目录使用 Go Task 3.52.0、Node.js 22、项目锁定的 pnpm 及后端 go.mod 指定的 Go 工具链。完整质量门还需要 Git、Bash、支持竞态测试的 C 编译器、golangci-lint v1.64.8 和 govulncheck v1.8.0。Windows 可直接用 Task，Makefile 仅转发兼容命令。
+
+| 任务                        | 范围                                                                                   |
+| --------------------------- | -------------------------------------------------------------------------------------- |
+| `task check`                | 依次执行下列质量门，任一步失败即停止                                                   |
+| `task gate:standards`       | 需求编号规范                                                                           |
+| `task gate:frontend`        | 锁文件安装、格式、Turbo 静态与类型检查、Vitest / MSW / 契约、串行构建隔离、慢用例观测  |
+| `task gate:build-dist`      | Turbo 构建并用 Go 发布工具同步内嵌产物                                                 |
+| `task gate:go-static`       | 校验内嵌资源、gofmt、vet、lint、静态构建、govulncheck、真实二进制冒烟                  |
+| `task gate:go-test SHARD=1` | 竞态检测和覆盖率。1–3 分别为 api、repository 和 domain 包，4 从 go list 自动收纳其余包 |
+
+分片可先运行 `task gate:build-dist`，也支持仅有 `apps/web/dist` 的本地构建，或把 CI 的 `web-dist` 下载到 `apps/server/web/dist`。根目录的 `task check` 也接受环境变量 `JIAN_GATE_SCOPE`，取值为 `all`、`frontend`、`build-dist`、`go-static`、`go-test-1` 至 `go-test-4`。本地和 CI 的覆盖率文件均为 `.tmp/go-coverage-<分片>.out`。
+
+`task smoke` 先构建，随后在临时数据目录和随机回环端口启动真实二进制。已有构建可用 `task server:smoke`。用例执行自举、改密、ACL、令牌、Raw、Maven、npm、匿名和管理员抽查，以及登出失效。协议测试使用合成字节。追加 `-- -include-proxy` 可验证 npm 公网代理和组合仓库。需要复用已启动实例时运行 `task smoke:existing`，`SMOKE_BASE` 默认指向 `http://127.0.0.1:8099`。该任务会写账号和制品，只能用于专用空实例。

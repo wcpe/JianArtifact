@@ -54,7 +54,7 @@ present_roots() {
 #
 # 优先用 git ls-files 限定为**受版本控制的文件**：它天然排除 node_modules、dist、
 # .turbo 等未跟踪目录，与「门禁只约束要入库的代码」这一口径一致。CI 里本脚本跑在
-# pnpm install 之前，而本地跑 check.sh 时依赖早已装好——若直接 grep 目录，会把数十万
+# pnpm install 之前，而本地跑 task check 时依赖早已装好——若直接 grep 目录，会把数十万
 # 第三方文件扫进来，第三方代码里偶然出现的「FR-」+ 数字就会让零容忍门禁恒红，
 # 且与本次改动毫无关系。
 #

@@ -216,7 +216,7 @@ func (h *NuGetHandler) Push(c *gin.Context) {
 		return
 	}
 	filename := strings.ToLower(id) + "." + strings.ToLower(version) + ".nupkg"
-	artifactPath := "nuget/" + strings.ToLower(id) + "/" + strings.ToLower(version) + "/" + filename
+	artifactPath := "nuget/" + domain.NormalizeNuGetID(id) + "/" + domain.NormalizeNuGetVersion(version) + "/" + filename
 	if err := h.validateUnresolvedPublish(c, repo, artifactPath); err != nil {
 		h.auditRejected(c, "nuget.publish", repo, artifactPath, publishRejectionDetail(err))
 		writePublishErr(c, err)
@@ -251,17 +251,11 @@ func (h *NuGetHandler) Push(c *gin.Context) {
 			}
 		}
 	}
-	pkg, err := h.metadata.PublishNuGet(repo, id, version, filename, metadataJSON, body)
+	_, err = h.metadata.PublishNuGet(repo, id, version, filename, metadataJSON, body, bindAdmission(c.Request.Context(), h.admission, candP, candRow))
 	if err != nil {
 		h.auditRejected(c, "nuget.publish", repo, artifactPath, publishRejectionDetail(err))
 		writePublishErr(c, err)
 		return
-	}
-	if candRow.OperationID != "" {
-		if _, err := h.admission.MarkPublished(c.Request.Context(), candP, candRow, pkg.AssetID); err != nil {
-			auth.WriteError(c, http.StatusServiceUnavailable, "admission_unavailable", "候选发布状态回写失败")
-			return
-		}
 	}
 	settle(true, packageSize)
 	h.auditPublish(c, "nuget.publish", repo, artifactPath, packageSize)

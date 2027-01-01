@@ -15,6 +15,7 @@ import (
 	"github.com/jmoiron/sqlx"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
+	"github.com/wcpe/jianartifact/apps/server/internal/recovery"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 
 	"regexp"
@@ -37,7 +38,8 @@ var (
 )
 
 type SecurityIncidentService struct {
-	repo interface {
+	recovery *recovery.Store
+	repo     interface {
 		Write(ctx context.Context, fn func(*sqlx.Tx) error) error
 		Read(ctx context.Context, fn func(*sqlx.Tx) error) error
 	}
@@ -291,6 +293,13 @@ func (s *SecurityIncidentService) targetRestrictedTx(ctx context.Context, tx *sq
 // 入口鉴权后新激活的裁决可拦截在途写入。命中分别返回 ErrIncidentWriteLocked /
 // ErrIncidentRestricted。仅服务写事务，读路径请走 BusinessReadVerdict。
 func (s *SecurityIncidentService) CommitWriteVerdictTx(ctx context.Context, tx *sqlx.Tx, repo string, pathPrefixes []string) error {
+	g, err := repository.RecoveryGateTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if g.State != repository.RecoveryGateNormal {
+		return ErrIncidentWriteLocked
+	}
 	locked, err := repository.InstanceWriteLockedTx(ctx, tx, s.now().Unix())
 	if err != nil {
 		return err
@@ -538,20 +547,47 @@ func validSecurityTarget(actionType string, tg SecurityTarget) bool {
 
 // ── 恢复隔离闸───────────────────────────────────────
 
+// SetRecoveryStore 仅接受进程装配的受限目录，不从请求选择信任源。
+func (s *SecurityIncidentService) SetRecoveryStore(store recovery.Store) { s.recovery = &store }
+
+func (s *SecurityIncidentService) verifiedTicket(ctx context.Context, tx *sqlx.Tx, g *repository.RecoveryGate, watermark int64) (recovery.Ticket, error) {
+	if s.recovery == nil || g.RestoreID == nil {
+		return recovery.Ticket{}, ErrSecurityConfirmationStale
+	}
+	t, err := s.recovery.Active()
+	if err != nil || t.RestoreID != *g.RestoreID || t.Epoch != g.SecurityEpoch || t.Watermark != watermark {
+		return recovery.Ticket{}, ErrSecurityConfirmationStale
+	}
+	current, err := repository.SecurityWatermarkTx(ctx, tx)
+	if err != nil {
+		return recovery.Ticket{}, err
+	}
+	if current != t.Watermark {
+		return recovery.Ticket{}, ErrSecurityConfirmationStale
+	}
+	return t, nil
+}
+
 // BeginRestoreIsolation 恢复启动：normal → isolated，记恢复标识与原因。
 func (s *SecurityIncidentService) BeginRestoreIsolation(ctx context.Context, restoreID, reason string) error {
+	if s.recovery != nil {
+		if err := CheckPendingChallenge(*s.recovery, restoreID); err != nil {
+			return err
+		}
+	}
 	return s.repo.Write(ctx, func(tx *sqlx.Tx) error {
 		g, err := repository.RecoveryGateTx(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if g.State != repository.RecoveryGateNormal && (g.RestoreID == nil || *g.RestoreID != restoreID) {
+		if restoreID == "" || g.State != repository.RecoveryGateNormal {
 			return ErrSecurityConfirmationStale
 		}
 		g.State = repository.RecoveryGateIsolated
 		g.RestoreID = &restoreID
 		g.Reason = reason
 		g.CheckpointStatus = repository.CheckpointNone
+		g.VerifiedWatermark = 0
 		g.GapStatus = "none"
 		g.UpdatedAt = s.now().Unix()
 		return repository.SetRecoveryGateTx(ctx, tx, *g)
@@ -579,6 +615,9 @@ func (s *SecurityIncidentService) ReportRestoreCheckpoint(ctx context.Context, r
 		}
 		switch {
 		case status == repository.CheckpointVerified && watermark >= current:
+			if _, e := s.verifiedTicket(ctx, tx, g, watermark); e != nil {
+				return e
+			}
 			g.State = repository.RecoveryGateReadyForReview
 			g.GapStatus = "none"
 			g.Reason = ""
@@ -599,7 +638,9 @@ func (s *SecurityIncidentService) ReportRestoreCheckpoint(ctx context.Context, r
 
 // ConfirmRestore 已重新认领的强认证管理员解闸：ready_for_review → normal。
 func (s *SecurityIncidentService) ConfirmRestore(ctx context.Context, restoreID string) error {
-	return s.repo.Write(ctx, func(tx *sqlx.Tx) error {
+	var t recovery.Ticket
+	var rebuild bool
+	err := s.repo.Write(ctx, func(tx *sqlx.Tx) error {
 		g, err := repository.RecoveryGateTx(ctx, tx)
 		if err != nil {
 			return err
@@ -607,12 +648,37 @@ func (s *SecurityIncidentService) ConfirmRestore(ctx context.Context, restoreID 
 		if g.RestoreID == nil || *g.RestoreID != restoreID || g.State != repository.RecoveryGateReadyForReview {
 			return ErrSecurityConfirmationStale
 		}
+		if s.recovery == nil {
+			return ErrSecurityConfirmationStale
+		}
+		if g.CheckpointStatus == "missing" && g.GapStatus == "unknown" && g.SecurityEpoch == 0 {
+			rebuild = true
+			t, err = s.recovery.ConsumeRebuild(restoreID)
+			if err != nil {
+				return ErrSecurityConfirmationStale
+			}
+		} else {
+			t, err = s.verifiedTicket(ctx, tx, g, g.VerifiedWatermark)
+			if err != nil {
+				return err
+			}
+			if err = s.recovery.Consume(t); err != nil {
+				return ErrSecurityConfirmationStale
+			}
+		}
 		g.State = repository.RecoveryGateNormal
 		g.RestoreID = nil
 		g.SecurityEpoch++
 		g.UpdatedAt = s.now().Unix()
 		return repository.SetRecoveryGateTx(ctx, tx, *g)
 	})
+	if err != nil {
+		return err
+	}
+	if rebuild {
+		return s.recovery.FinishRebuild(t)
+	}
+	return s.recovery.Finish(t)
 }
 
 // RecoveryGateStatus 恢复闸状态（管理员可读）。

@@ -2,6 +2,8 @@
 
 > 状态：**已交付@v0.12.0** · 2026-10-19 · 关联 PRD §4 FR-150 / FR-151 · FR-150 **需 spec**（新增响应结构与排序语义）· FR-151 **免 spec**（纯前端视图重排，不新增 Schema / 端点 / 迁移）
 
+> 后续变更：以下保留初版设计背景。分组、分页、排序和回填以 [结构化索引规格](package-catalog.md) 与 [API 说明](../API.md) 为准。
+
 ## 1. 背景与目标
 
 **现状**：全局搜索（FR-30）是一条**文件级**链路。后端 `SearchByFilter`（[asset_repo.go](apps/server/internal/repository/asset_repo.go#L307)）按 `path LIKE '%词%'` 返回扁平的 `asset` 行，`SearchFacetsByFilter`（[asset_repo.go](apps/server/internal/repository/asset_repo.go#L330)）只按 `repository_id` 聚合；服务层 `SearchAssets`（[repository_service.go](apps/server/internal/domain/repository_service.go#L1021)）只补仓库名映射，不做任何坐标或版本维度的归并。前端结果页（[SearchPage.tsx](apps/web/src/pages/SearchPage.tsx#L366)）把结果铺成一张扁平 Table，默认按 `updated desc` 排序（[SearchPage.tsx](apps/web/src/pages/SearchPage.tsx#L71)）。
@@ -45,7 +47,7 @@
 
 ### 2.3 范围外（明确不做）
 
-- **不做虚拟滚动**：单次聚合最多渲染 5000 条文件（§3.7 预算），左栏包/版本节点数在常规查询下是个位到百级；一次性渲染 + 折叠即可。引入虚拟滚动会与折叠展开、键盘焦点管理冲突，收益不成比例。若实测到明显卡顿，再单独立项。
+- 按包页和成员页控制视图规模，避免在客户端展开完整结果。
 - **不做输入即搜**（debounce 自动查询）：沿用现有"回车 / 点搜索按钮提交"，避免每次击键触发聚合扫描。
 - **不改仓库内搜索的呈现**：浏览页树内搜索（`RepoBrowser`，[RepoBrowser.tsx](apps/web/src/components/repo/RepoBrowser.tsx#L338)）继续用 `buildAssetTree` 拼目录树，不接包聚合。
 - **不做坐标推断启发式**：不猜测 raw 仓库里的 Maven 布局（§3.2 格式门控的取舍见 §6）。
@@ -204,7 +206,7 @@ version:v  →  ( path LIKE '%/'||v||'/%' ESCAPE '\'
   "total": 128, // 匹配文件总数（全量，与分页无关）—— 未变
   "facets": [/* 未变 */],
 
-  "packageTotal": 24, // 不同包节点数（含「无坐标」伪包）；truncated 时为下界
+  "packageTotal": 24, // 不同包节点数（含「无坐标」伪包）；分页前统计
   "packages": [
     {
       "coordinate": "com.example:foo", // 展示坐标；无坐标条目为仓库名
@@ -243,7 +245,7 @@ version:v  →  ( path LIKE '%/'||v||'/%' ESCAPE '\'
 
 - **`total` vs 文件数**：`total` 是**匹配文件**总数（既有语义，来自 `COUNT(*)`，不受分页影响）。"文件数"出现在三个更细的层级上：每包的 `fileCount`、每版本的 `fileCount`、`packages[].versions[].files` 的长度。三者自下而上求和 = `total`（未截断时）。`packageTotal` 表达**包**的维度，与 `total` 不同量纲，不要混用。
 - **`bestPrecision` / `precision`** 的字符串取值即 §3.4 的四个标记，前端据此渲染徽标与排序提示。
-- **`aggregation.truncated`**：单次聚合扫描预算 `maxAggregateRows = 5000`（按 `path ASC` 确定性截断）。超出时 `truncated = true`，`packageTotal` 与各 `fileCount` 变为**下界**（UI 显示 `≥ N` 并向用户提示收窄关键词）。截断不会让 `total` 失真——`total` 仍来自 `COUNT(*)`。
+- **`aggregation.truncated`**：不再截断候选集。包总数和文件总数独立返回，包成员分页按 `fileCount` 计算。
 - **`appliedOrder`**（`group_by=file` 且请求 relevance 回落时回报实际排序）——避免前端"以为在按相关度排"的静默错位。
 - **`sha1` 为新增字段**：现在响应只给 `hash`（= `blob_hash`，[asset_repo.go](apps/server/internal/repository/asset_repo.go#L315) 已选出 `sha1` 列但未被 handler 输出），详情面板需要它（§3.9）。新增一个键属向前兼容（老客户端忽略）。
 
@@ -395,7 +397,7 @@ version:v  →  ( path LIKE '%/'||v||'/%' ESCAPE '\'
 - [ ] **无信号查询不退化**：`q=spring`（无版本信号）在 relevance 下的顺序与旧默认（`updated desc`）完全一致（同一数据集比对断言）
 - [ ] **降级正确**：`q=spring`（不命中任何版本段）全部 `precision = none`；`q=foo` 命中包名但不命中版本段时同样为 `none`，不误报 `substring`
 - [ ] **分页与 total 不变**：`group_by=package&page=2&page_size=20` 的 `items` 与 `total` 与改造前同一请求完全一致；`packageTotal` 不受分页影响
-- [ ] **预算截断**：构造 > 5000 条命中的数据，响应 `aggregation.truncated = true`、`total` 仍为精确 `COUNT(*)`、`packageTotal` 标注下界
+- [x] **超出旧窗口**：构造超过 5000 条命中的数据，断言包总数、文件总数和末页可达。
 - [ ] **npm 契约不变**：`GET /-/v1/search?text=xxx` 的响应（`objects` / `total` / `time`）与改造前逐字段一致（golden 对比测试）
 - [ ] **既有回归全绿**：`search_page_size_test.go`、`search_query_test.go`、`assetTree.test.ts` 不改断言通过
 
@@ -417,12 +419,12 @@ version:v  →  ( path LIKE '%/'||v||'/%' ESCAPE '\'
 - **包身份键跨仓库合并**：本规格取 `coordinate`（不含仓库），让"同包多版本"跨 proxy/hosted 合并成一个节点。副作用是同一版本同时存在于两个仓库时文件会并列出现（靠文件行的仓库徽标消歧）。若用户反馈混淆，改为 `(coordinate, repository)` 复合键即可——只影响 `BuildPackageGroups` 的分组键，不动接口形状。**待实机验证后定稿。**
 - **坐标解析的格式门控**：只认 `maven` / `npm` 两种 format，raw 仓库里的 Maven 布局一律降级。这是有意的保守取舍（避免把 `docs/a/b/c` 误判为 `a:b:c`），代价是"把 Maven 制品发到 raw 仓库"这种用法享受不到聚合。若真出现规模性诉求，再评估"按扩展名 + 版本段形态"的受限启发式。
 - **`version:` 的路径段误报**：若某个**非版本**目录恰好叫 `1.17.12`（如包名与版本号同形），`version:` 会命中。误报率极低，暂不处理。
-- **聚合扫描预算 5000** 是按"宽泛关键词（`a`、`test`）"取的保守值，未做百万级实测。若常规查询就频繁触发截断，需下调预算或改为"先按包分组降维再取数"的两段式查询（后者要 SQL 侧表达坐标，与 FR-149 的规范化列方向一致）。**与 FR-149 联动待定。**
-- **响应体积**：`group_by=package` 一次吐出文件明细（5000 行 × 约 200 字节 ≈ 1 MB，gzip 后小得多）。若实测超预期，改为"树只带包与版本汇总，展开某版本时按需拉该版本文件列表"（复用既有仓库资产列表端点）。当前不做。
+- 宽查询仍可能触发检索超时，必须显示可重试错误。
+- **响应体积**：仅返回当前包页的成员切片。
 - **是否把 `/api/v1/search` 纳入 openapi 契约**：聚合结构是三层嵌套，纳入 oapi-codegen 会带来一整套新 schema 与前端生成的连锁改动。本 FR 只同步 `docs/API.md` + 前端类型。**待定（倾向长期纳入，但单独一件工作）。**
 - **精度分层的产品直觉**：`1.17.12+build.7` 被判为"预发布"而非"精确"。语义上 build metadata 不是预发布，但它确实不是用户输入的那个版本串，放在第二层符合"次优但相邻"的直觉。若用户认为应等同精确，只需把 `+` 从 §3.4 rank 1 的条件里去掉。
 - **窄屏断点归一**：结果区换成树+详情后，旧扁平表格里按 48em（768px）隐藏的"大小/修改时间"列随之消失，`isNarrow` 只剩"搜索框最小宽度"等零星用途。因此本 FR **只保留 820px 一个布局断点**管双栏降维，不新增第二套并存断点；实现时把 `isNarrow` 的残余用途一并对齐到 820px，避免一个页面两个"窄屏"定义。
-- **数据模型决定：不新增版本列 / 包坐标列**（FR-149 规格把该议题派给本 FR）。理由是：坐标可由 path 在 Go 侧确定性推导，加列意味着迁移 + 回填 + 双写一致性，且解析规则一旦调整就要回灌历史数据；而当前聚合是**只读、无状态**的派生计算。代价是每次聚合要扫候选行（见上条预算）。若将来聚合成为高频路径或需要按包做服务端分页/过滤，再评估物化列并单独立项。
+- **数据模型演进**：资产表保持原状，另设可重建的结构化投影和包汇总表。
 
 ## 附录 A：fileKind 归类表
 

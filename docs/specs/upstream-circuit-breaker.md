@@ -124,7 +124,7 @@ READY ──失败──> AUTO_BLOCKED(第 N 档窗口)
 - 状态机：闸门并发唯一放行、`AUTO_BLOCKED → HALF_OPEN → AVAILABLE`、`→ AUTO_BLOCKED` 推进、手动重测语义。
 - 指标：新族无样本输出、闭集标签、未知标签忽略。
 - 既有断路器测试（`asset_service_resolve_test.go` 的 5 个 auto-block 用例 + 4 个 recheck 用例）**必须继续通过**——它们钉住了既有行为，是回归保险。
-- 全量质量门 `bash scripts/check.sh` 全绿。
+- 全量质量门 `task check` 全绿。
 
 ### 5.2 实机验收（需用户确认）
 

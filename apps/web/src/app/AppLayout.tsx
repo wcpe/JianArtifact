@@ -321,7 +321,7 @@ export function AppLayout() {
     setLoggingOut(true);
     void logout()
       .then(() => {
-        navigate("/repositories", { replace: true });
+        window.location.replace("/");
       })
       .finally(() => setLoggingOut(false));
   };
@@ -685,6 +685,7 @@ export function AppLayout() {
           ) : null}
         </Group>
 
+        {expanded && isAuthenticated && <NavLink component="a" href="/" label={t("portal.home")} />}
         <ScrollArea style={{ flex: 1 }}>
           {/* 未登录 — 精简侧边栏。
               补「全部仓库」固定入口：此前匿名侧栏只列公开仓库名，进入某个仓库详情后

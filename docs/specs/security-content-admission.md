@@ -1,6 +1,6 @@
 # 功能规格：私有发布候选与有界静态检测
 
-> 状态：开发完成，待用户验收；私有候选全生命周期、scan_job 持久租约、scan_fact 事实库、裁决预览与单次确认令牌已实现并有回归；扫描 OS 硬隔离按规格为部署前提、属明确阻塞项　·　关联 PRD：FR-169　·　分支：`feat/security-two-factor`
+> 状态：开发完成，待用户验收。已实现 Linux systemd 用户单元及 Windows AppContainer 和 Job Object 隔离、归档结构与部分清单检查、敏感材料待审、规则与事实复核。跨版本语义差异仍需独立验证。　·　关联 PRD：FR-169　·　分支：`feat/security-two-factor`
 
 ## 1. 背景与目标
 

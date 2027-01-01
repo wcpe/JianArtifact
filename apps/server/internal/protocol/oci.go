@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"strconv"
@@ -296,13 +295,12 @@ func (h *OCIHandler) putManifest(c *gin.Context, repo, image, reference string) 
 		writeOCIError(c, ociStatus(candErr), ociCode(candErr), "manifest 准入失败")
 		return
 	}
-	result, err := h.oci.PutManifest(repo, image, reference, body, defaultContentType(c.GetHeader("Content-Type")))
+	result, err := h.oci.PutManifest(repo, image, reference, body, defaultContentType(c.GetHeader("Content-Type")), bindAdmission(c.Request.Context(), h.admission, candP, candRow))
 	if err != nil {
 		h.auditRejected(c, "oci.manifest.put", repo, ociManifestPolicyPath(image, reference), publishRejectionDetail(err))
 		writeOCIErr(c, err, "manifest 发布失败")
 		return
 	}
-	h.ociAdmissionMark(c, candP, candRow, result.AssetID)
 	settle(true)
 	c.Header("Docker-Distribution-API-Version", "registry/2.0")
 	c.Header("Location", "/v2/"+repo+"/"+image+"/manifests/"+result.Digest)
@@ -386,13 +384,12 @@ func (h *OCIHandler) completeUpload(c *gin.Context, repo, image, id string) {
 	if candSrc, ok := blobSrc.(io.ReadCloser); ok {
 		defer func() { _ = candSrc.Close() }()
 	}
-	asset, err := h.oci.PutBlob(repo, digest, blobSrc)
+	_, err = h.oci.PutBlob(repo, digest, blobSrc, bindAdmission(c.Request.Context(), h.admission, candP, candRow))
 	if err != nil {
 		h.auditRejected(c, "oci.blob.put", repo, path, publishRejectionDetail(err))
 		writeOCIErr(c, err, "blob 发布失败")
 		return
 	}
-	h.ociAdmissionMark(c, candP, candRow, asset.ID)
 	closeErr := file.Close()
 	cleanup = h.closeUploadLocked(id, session, true)
 	if closeErr != nil {
@@ -429,14 +426,13 @@ func (h *OCIHandler) completeDirectUpload(c *gin.Context, repo, image, digest st
 	if candSrc, ok := blobSrc.(io.ReadCloser); ok {
 		defer func() { _ = candSrc.Close() }()
 	}
-	asset, err := h.oci.PutBlob(repo, digest, blobSrc)
+	asset, err := h.oci.PutBlob(repo, digest, blobSrc, bindAdmission(c.Request.Context(), h.admission, candP, candRow))
 	if err != nil {
 		h.auditRejected(c, "oci.blob.put", repo, path, publishRejectionDetail(err))
 		h.recordQuotaRejection(err)
 		writeOCIErr(c, err, "blob 发布失败")
 		return
 	}
-	h.ociAdmissionMark(c, candP, candRow, asset.ID)
 	settle(true, asset.Size)
 	c.Header("Location", "/v2/"+repo+"/"+image+"/blobs/"+digest)
 	c.Header("Docker-Content-Digest", digest)
@@ -606,7 +602,22 @@ func writeOCIUnauthorized(c *gin.Context) {
 }
 
 func ociStatus(err error) int {
+	var review *domain.ReviewRequired
+	if errors.As(err, &review) {
+		return http.StatusConflict
+	}
 	switch {
+	case errors.Is(err, domain.ErrAdmissionUnavailable):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, domain.ErrAdmissionIntegrityRejected):
+		return http.StatusUnprocessableEntity
+	case errors.Is(err, domain.ErrAdmissionForbidden):
+		return http.StatusForbidden
+	case errors.Is(err, domain.ErrAdmissionUnauthenticated):
+		return http.StatusUnauthorized
+	case errors.Is(err, domain.ErrAdmissionLimit):
+		return http.StatusTooManyRequests
+
 	case errors.Is(err, domain.ErrPublishPathDenied):
 		return http.StatusForbidden
 	case errors.Is(err, domain.ErrImmutableRelease), errors.Is(err, domain.ErrConflict):
@@ -627,7 +638,22 @@ func ociStatus(err error) int {
 }
 
 func ociCode(err error) string {
+	var review *domain.ReviewRequired
+	if errors.As(err, &review) {
+		return "pending_review"
+	}
 	switch {
+	case errors.Is(err, domain.ErrAdmissionUnavailable):
+		return "admission_unavailable"
+	case errors.Is(err, domain.ErrAdmissionIntegrityRejected):
+		return "admission_rejected"
+	case errors.Is(err, domain.ErrAdmissionForbidden):
+		return "admission_forbidden"
+	case errors.Is(err, domain.ErrAdmissionUnauthenticated):
+		return "unauthenticated"
+	case errors.Is(err, domain.ErrAdmissionLimit):
+		return "admission_limit"
+
 	case errors.Is(err, domain.ErrPublishPathDenied), errors.Is(err, domain.ErrImmutableRelease), errors.Is(err, domain.ErrQuotaExceeded):
 		return "DENIED"
 	case errors.Is(err, domain.ErrNotFound):
@@ -686,14 +712,4 @@ func (h *OCIHandler) ociAdmissionIntakeRC(c *gin.Context, repoName, path, conten
 		return nil, repository.AdmissionCandidateRow{}, p, err
 	}
 	return prc, row, p, nil
-}
-
-// ociAdmissionMark 提升后把候选标为 published 并记录资产号。
-func (h *OCIHandler) ociAdmissionMark(c *gin.Context, p *auth.Principal, row repository.AdmissionCandidateRow, assetID int64) {
-	if row.OperationID == "" {
-		return
-	}
-	if _, err := h.admission.MarkPublished(c.Request.Context(), p, row, assetID); err != nil {
-		log.Printf("准入候选提升后标记失败（operation=%s）：%v", row.OperationID, err)
-	}
 }

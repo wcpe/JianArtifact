@@ -75,7 +75,7 @@ repository.UserRepo（新增 auth_source / external_subject 列）
 - [x] **前端登录页**：登录弹窗按 `oidcEnabled` 展示「使用 OIDC 登录」入口（顶层跳转）、回调片段处理（成功令牌 → `/auth/me` 取身份快照；失败错误码 → 弹出登录框提示）与 zh/en 双语文案
 - [x] 测试：单元（claim / state / nonce / 绑定与供给分支）、集成（本地假 IdP）、端点（含状态标志与 `/auth/me`）、前端（入口可见性与片段建立会话）、安全用例（明文不入库 / 日志脱敏 / 防锁死）
 - [x] 文档同步：ARCHITECTURE、API、OPERATIONS、CHANGELOG、规格索引
-- [x] 质量门 `scripts/check.ps1` 全绿
+- [x] 质量门 `make check` 全绿
 - [ ] 实机验收（需用户确认环境，见 §5）→ PR 合入
 
 ### LDAP 段（FR-35）验收记录
@@ -92,7 +92,7 @@ repository.UserRepo（新增 auth_source / external_subject 列）
 - **绑定与供给（单元）**：`external_subject` 命中 / 用户名绑定 / 新建三路径；`disabled` 与 `web_login_disabled` 一律拒绝；建号角色恒为 `user` 且无口令。
 - **防锁死（单元 + 真实运行）**：IdP 与目录均不可达时，本地管理员仍可登录；bootstrap 与 `admin reset` 不受影响。
 - **安全**：client secret 与 bind 密码仅来自环境变量；令牌 / 口令 / ID Token 不出现于日志、审计与库；白名单命中与拒绝两条路径均被测试覆盖。
-- **质量门**：`scripts/check.ps1` 全绿。
+- **质量门**：`make check` 全绿。
 - **实机（已执行）**：以**本地真 IdP**（Keycloak 26.7.4，Maven 中央仓发行包，Java 21）+ **真实浏览器**（Chrome，自动化驱动）完成一次完整登录：
   - 授权请求携带 **PKCE S256 / nonce / state**，`redirect_uri` 与 IdP 注册逐字符一致；discovery 的 issuer 与本方配置 **MATCH**；
   - 回调后建号：`auth_source=oidc`、`role=user`、**无本地口令**、`external_subject` 为 IdP 的 `sub`；界面显示登录身份且会话可实际使用（非仅界面状态）；服务端**零失败日志**；

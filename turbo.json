@@ -10,15 +10,42 @@
     },
     "test": {
       "dependsOn": ["^build"],
-      "outputs": ["coverage/**"]
+      "outputs": [],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/api/openapi.yaml"]
     },
     "build": {
       "dependsOn": ["^build"],
-      "outputs": ["dist/**"]
+      "outputs": ["dist/**"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/VERSION",
+        "$TURBO_ROOT$/scripts/generate-licenses.mjs",
+        "$TURBO_ROOT$/apps/server/go.mod",
+        "$TURBO_ROOT$/pnpm-lock.yaml"
+      ]
     },
     "dev": {
       "cache": false,
       "persistent": true
+    },
+    "test:isolation": {
+      "cache": false
+    },
+    "@jianartifact/devmock#build": {
+      "outputs": ["src/schema.gen.ts", "src/licenses.gen.ts"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/api/openapi.yaml",
+        "$TURBO_ROOT$/apps/server/internal/licenses/licenses.json",
+        "!src/*.gen.ts"
+      ]
+    },
+    "@jianartifact/ui#build": {
+      "outputs": []
+    },
+    "@jianartifact/web#test": {
+      "dependsOn": ["^build"],
+      "cache": false
     }
   }
 }

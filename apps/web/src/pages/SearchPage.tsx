@@ -13,6 +13,7 @@ import {
   Collapse,
   Group,
   Paper,
+  Pagination,
   Popover,
   Select,
   SimpleGrid,
@@ -58,7 +59,6 @@ import {
   initialViewState,
   packageKey,
   resolveSelection,
-  sortPackages,
   toggleInSet,
   versionKey,
   type SearchSortKey,
@@ -96,6 +96,7 @@ interface SortPreference {
 
 /** 一次搜索的取数结果 + 它所属的关键词与取数主体（用于判定当前展示结果是否已切到新口径）。 */
 interface SearchPayload {
+  scope: string;
   query: string;
   /**
    * 这份结果所属的会话身份（`user:<id>` / `anon`）。
@@ -129,7 +130,7 @@ function isSortKey(value: unknown): value is SearchSortKey {
 
 /**
  * 校验持久化排序值：localStorage 可能残留脏值 / 旧版本值（结构不符或键越界），
- * 一律回退到默认排序，避免非法排序语义在前端重排出莫名其妙的结果。
+ * 一律回退到默认排序，避免非法排序语义下推到服务端。
  *
  * `order:"relevance"` 只与 `by:"relevance"` 搭配时才合法（规格 §3.8）：
  * 旧值（如 `{by:"updated",order:"desc"}`）继续有效，不会被一次性清空。
@@ -165,7 +166,17 @@ export function SearchPage() {
   const navigate = useNavigate();
   // 会话身份：既是取数依赖也是缓存键的一部分（私有仓库可见性随登录态变化）。
   const { user } = useAuth();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const pageSize = 20;
+  const page = Math.max(1, parseInt(searchParams.get("page") ?? "1", 10) || 1);
+  const memberPage = Math.max(1, parseInt(searchParams.get("member_page") ?? "1", 10) || 1);
+  const changePage = (p: number, member = 1) => {
+    const params = new URLSearchParams(searchParams);
+    params.set("page", String(p));
+    params.set("member_page", String(member));
+    setSearchParams(params);
+  };
+
   const q = searchParams.get("q") ?? "";
   const [input, setInput] = useState(q);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -178,10 +189,11 @@ export function SearchPage() {
   });
   const { by: sortBy, order: sortOrder } = sanitizeSort(sortPref);
   // 排序口径的稳定标识：用于判定「排序是否真的变了」，避免把同一次渲染里的对象重建当成变化。
-  const sortToken = `${sortBy}:${sortOrder}`;
-  // 排序是纯前端重排，不发请求；主从视图的重置由下面的排序世代 effect 负责。
+  const pageScope = `${sortBy}:${sortOrder}:${page}:${memberPage}`;
+  // 切换排序时返回包首页，重新请求后再更新选择。
   const changeSort = (value: string | null) => {
     const next = isSortKey(value) ? value : "relevance";
+    if (page !== 1 || memberPage !== 1) changePage(1);
     setSortPref({ by: next, order: defaultOrderFor(next) });
   };
 
@@ -194,15 +206,7 @@ export function SearchPage() {
   // 与 AuthContext 的身份口径保持一致（`user:<id>` / 匿名为 `anon`）。
   const identity = user ? `user:${user.id}` : "anon";
 
-  // 取数口径固定为「包级聚合 + 相关度」：其余排序键全部在前端重排（规格 §3.9），
-  // 因此切换排序不触发请求，也就不用进依赖数组。
-  //
-  // 不带 page / page_size：包级聚合**没有分页**——后端聚合每次扫描固定的候选预算
-  // （不受 limit 影响），`total` 是 COUNT(*) 的精确文件数，而 `items` 只是同一段 WHERE
-  // 下的文件级切片。本页只消费 packages / packageTotal / aggregation / facets / total，
-  // 从不渲染 items，请求分页既换不出新内容，又会多打一次全量聚合。要文件级分页就得有
-  // 文件级视图，那是另一套口径，不在本页。
-  //
+  // 排序在数据库分页前完成，页号、成员页和排序都属于请求与缓存身份。
   // 返回值把「这份数据属于哪个关键词、哪个身份」一并带上：主从视图的重置要靠它判断当前
   // 展示的是新口径的结果还是 keepPreviousData 暂留的旧结果（见下面重置 effect）。
   //
@@ -213,23 +217,34 @@ export function SearchPage() {
   const state = useAsync<SearchPayload>(
     (signal: AbortSignal | undefined) =>
       q
-        ? searchAssets({ q, group_by: "package", order: "relevance", signal }).then((result) => ({
+        ? searchAssets({
+            q,
+            group_by: "package",
+            sort: sortBy === "relevance" ? undefined : sortBy,
+            order: sortOrder,
+            page,
+            page_size: pageSize,
+            member_page: memberPage,
+            signal,
+          }).then((result) => ({
             query: q,
+            scope: pageScope,
             identity,
             result,
           }))
         : Promise.resolve<SearchPayload>({
             query: q,
+            scope: pageScope,
             identity,
             result: { items: [], total: 0, facets: [] },
           }),
     // 登录身份必须进依赖：私有仓库的可见性由会话决定，身份变了取数口径就变了。
     // 少了它，登录后本页不会重拉，刚登录的用户看不到自己的私有仓库命中。
-    [q, user],
+    [q, user, pageScope],
     {
       // 缓存键同样要带身份：asyncCache 是模块级 Map，只在 AuthContext 观察到身份变化时整体清空；
       // 键里不带身份时，匿名与登录两种口径会共用同一条缓存，切账号后可能先回放上一个身份的结果。
-      cacheKey: `search:package:${identity}:${q}`,
+      cacheKey: `search:package:${identity}:${pageScope}:${q}`,
       // keepPreviousData：换关键词 / 后台刷新时保留旧结果、仅后台刷新，避免整块内容被骨架替换。
       keepPreviousData: true,
       // 但旧数据的保留**不得跨身份**：缓存键只隔离得了 asyncCache，隔离不了本组件手里的
@@ -314,12 +329,12 @@ export function SearchPage() {
   // 让下游 useMemo（重排）与默认展开 effect 的依赖永远"在变"，进而 setState → 重渲染 → 再变，
   // 形成无限渲染循环。这里按结果对象本身缓存兜底空数组。
   const packages = useMemo(() => result?.packages ?? [], [result]);
-  const sortedPackages = useMemo(
-    () => sortPackages(packages, sortBy, sortOrder),
-    [packages, sortBy, sortOrder],
+  const sortedPackages = packages;
+  const pageCount = Math.ceil((result?.packageTotal ?? 0) / pageSize);
+  const memberPages = Math.ceil(
+    Math.max(0, ...packages.map((p) => p.fileCount)) / (result?.memberPageSize ?? 100),
   );
 
-  // —— 主从联动状态 ——
   const [view, setView] = useState<SearchViewState>(() => initialViewState([]));
   const [detailOpen, setDetailOpen] = useState(false);
 
@@ -331,8 +346,8 @@ export function SearchPage() {
   // 判定「换代」而不是「数据对象变了」：keepPreviousData 期间 state.data 会先换成旧口径的
   // 结果再换成新口径的，靠对象身份判断会在切换途中误重置。payload 自带所属关键词与身份，
   // 只有「关键词 + 身份」都对得上，才算「这份结果已经属于当前口径」。
-  const resultReady = dataQuery === q;
-  const viewScope = `${q}::${sortToken}`;
+  const resultReady = dataQuery === q && payload?.scope === pageScope;
+  const viewScope = `${q}::${pageScope}`;
   const appliedScopeRef = useRef<string | null>(null);
   useEffect(() => {
     // 新口径的数据还没到（或当前口径本身无命中）：都不算「已套用默认视图」。
@@ -591,6 +606,11 @@ export function SearchPage() {
       }
       return (
         <Stack align="center" gap={4} py="xl" data-testid="search-empty">
+          {page > 1 && (
+            <Button size="xs" onClick={() => changePage(1)}>
+              {t("portal.firstPage")}
+            </Button>
+          )}
           <Text c="dimmed">{t("search.noResults")}</Text>
           <Text c="dimmed" size="xs">
             {t("search.emptyHint")}
@@ -662,6 +682,28 @@ export function SearchPage() {
                 />
               </Group>
             </Box>
+            {pageCount > 1 && (
+              <Pagination
+                size="xs"
+                mx="sm"
+                my="xs"
+                total={pageCount}
+                value={page}
+                onChange={(n) => changePage(n)}
+                siblings={1}
+              />
+            )}
+            {memberPages > 1 && (
+              <Group gap="xs" mx="sm" my="xs">
+                <Text size="xs">{t("portal.memberPage")}</Text>
+                <Pagination
+                  size="xs"
+                  value={memberPage}
+                  total={memberPages}
+                  onChange={(n) => changePage(page, n)}
+                />
+              </Group>
+            )}
             <PackageSearchTree
               packages={sortedPackages}
               keywords={keywords}

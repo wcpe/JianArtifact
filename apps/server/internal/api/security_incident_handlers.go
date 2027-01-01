@@ -143,15 +143,27 @@ func (h *Handlers) IncidentWriteLockGate() gin.HandlerFunc {
 			return
 		}
 		path := c.Request.URL.Path
-		// 安全出口：事故处置与强认证链路不放行业务写之外的检查会导致死锁。
-		if hasPrefixAny(path, "/api/v1/security/", "/api/v1/auth/mfa", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/bootstrap") {
+		// 探针由各自的检查器判定，不能依赖业务数据库连接。
+		if path == "/healthz" || path == "/readyz" || path == "/metrics" {
 			c.Next()
 			return
 		}
-		// 恢复隔离中：公网管理/协议/下载一律 503 recovery_isolated（读也拦）。
-		if isolated, ierr := h.incident.RecoveryIsolated(c.Request.Context()); ierr == nil && isolated {
+		// 隔离期间仅放行恢复核验和登录所需的强认证链路。读取隔离状态失败一律拒绝。
+		isolated, ierr := h.incident.RecoveryIsolated(c.Request.Context())
+		recoveryPath := path == "/api/v1/security/recovery" || path == "/api/v1/security/recovery/report" || path == "/api/v1/security/recovery/confirm"
+		authPath := path == "/api/v1/auth/login" || path == "/api/v1/auth/logout" || strings.HasPrefix(path, "/api/v1/auth/mfa/")
+		if ierr != nil && strings.HasPrefix(path, "/api/v1/security/admission/candidates/") {
+			auth.WriteError(c, http.StatusServiceUnavailable, "admission_unavailable", "候选处理暂不可确认")
+			c.Abort()
+			return
+		}
+		if ierr != nil || isolated && !(recoveryPath || authPath) {
 			auth.WriteError(c, http.StatusServiceUnavailable, "recovery_isolated", "恢复隔离中，仅受控安全出口可用")
 			c.Abort()
+			return
+		}
+		if authPath || hasPrefixAny(path, "/api/v1/security/", "/api/v1/auth/bootstrap") {
+			c.Next()
 			return
 		}
 		readOnly := c.Request.Method == http.MethodGet || c.Request.Method == http.MethodHead || c.Request.Method == http.MethodOptions

@@ -394,6 +394,17 @@ func TestMeasureDriftDetectsMissingAndOrphanEntries(t *testing.T) {
 	}
 
 	// 构造「asset 有行但索引缺失」：只给前两行写索引，第三行故意漏掉。
+	// 下面只制造 FTS 漂移。先通过真实回填建立结构化投影，再单独清空全文索引。
+	rows, err := repo.FetchBatch(0, 10000, 10)
+	if err != nil || len(rows) != 3 {
+		t.Fatal(rows, err)
+	}
+	if err := repo.WriteBatch(rows, rows[2].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO asset_path_fts(asset_path_fts) VALUES('delete-all')`); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO asset_path_fts(rowid, path)
 		SELECT id, path FROM asset WHERE path <> 'drift/c-3.0.0.jar'`); err != nil {
 		t.Fatalf("灌入部分索引：%v", err)

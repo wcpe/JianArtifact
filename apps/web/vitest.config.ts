@@ -11,7 +11,7 @@ export default defineConfig({
     setupFiles: ["./test/setup.ts"],
     // ViteMockIsolation 会 spawn 一次**真实 vite build**（60–120s，取决于 CPU 争抢），
     // 与 281 个单元测试并行时既拖慢整体、又因抢不到 CPU 而超时（多次实测 120s 撞线）。
-    // 它本质是构建集成验证而非单元测试，故移出并行套件，由 check.sh 在单元测试**之后**
+    // 它本质是构建集成验证而非单元测试，故移出并行套件，由 task check 在单元测试**之后**
     // 串行单独执行（那时 CPU 空闲）。
     exclude: ["**/node_modules/**", "**/dist/**", "test/ViteMockIsolation.test.ts"],
     // 并行全量跑时，含图表（recharts）的套件在低配/负载下可能逼近默认 5s 阈值；
@@ -23,11 +23,14 @@ export default defineConfig({
     // 并发上限：默认按 CPU 数开 fork（本机 32 核 → 31 个），而每个 fork 都要建 jsdom、
     // 加载 Mantine 8 与中英双语资源（各 1093 键）。实测 31 个并发时内存/CPU 峰值过高，
     // 会把需要渲染与请求的用例拖过等待上限，出现"找不到文本/构建超时"这类**负载敏感抖动**；
-    // 本机限到 16 后全量稳定通过。
+    // Windows 下多个重渲染套件并发仍可能超时，按实测限制为 4 个 worker。
     // 注意 maxWorkers 是**直接设定的并发上限**，vitest 不会按 CPU 数夹取：写死 16 会让 4 核
     // CI 也开 16 个 fork、互相抢 CPU——实测 CI 上 14 个用例因此撞 15s 超时而全红。故取
-    // min(16, CPU−1)：CI 回到 3 个，本机仍是 16。
-    maxWorkers: Math.min(16, Math.max(1, availableParallelism() - 1)),
+    // 按可用核心数保留一个核，Windows 最多 4 个，其余平台最多 16 个。
+    maxWorkers: Math.min(
+      process.platform === "win32" ? 4 : 16,
+      Math.max(1, availableParallelism() - 1),
+    ),
     coverage: {
       // 覆盖率只产出、不做阈值门禁：存量覆盖水平未知，一上来设阈值会卡死质量门。
       provider: "v8",

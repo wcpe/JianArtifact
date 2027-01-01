@@ -29,6 +29,18 @@ func adminCmd(args []string) error {
 		return fmt.Errorf("用法：jianartifact admin <reset|backfill-checksums|backfill-times> [参数]")
 	}
 	switch args[0] {
+	case "recovery":
+		if len(args) > 1 && args[1] == "rebuild" {
+			return adminRebuild(args[2:])
+		}
+		if len(args) != 2 {
+			return fmt.Errorf("用法：admin recovery init|challenge|seal|rebuild")
+		}
+		cfg, err := config.Load()
+		if err != nil {
+			return err
+		}
+		return domain.OfflineRecovery(cfg.DataDir, cfg.DBPath, args[1])
 	case "reset":
 		return adminReset(args[1:])
 	case "backfill-checksums":
@@ -412,4 +424,45 @@ func statusURL() string {
 // decodeJSON 解析 JSON 响应体到 dst。
 func decodeJSON(r io.Reader, dst any) error {
 	return json.NewDecoder(bufio.NewReader(r)).Decode(dst)
+}
+
+// adminRebuild 只从终端或显式标准输入读取新口令，避免把秘密放到命令行。
+func adminRebuild(args []string) error {
+	fs := flag.NewFlagSet("admin recovery rebuild", flag.ContinueOnError)
+	src := fs.String("archive", "", "隔离保存的完整备份")
+	name := fs.String("username", "", "重新认领的管理员账号")
+	reason := fs.String("reason", "", "重建原因")
+	stdin := fs.Bool("password-stdin", false, "从标准输入读取一行新口令")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 || *src == "" || *name == "" || *reason == "" {
+		return errors.New("请明确提供 --archive、--username 和 --reason")
+	}
+	var pw string
+	var err error
+	if *stdin {
+		raw, e := io.ReadAll(io.LimitReader(os.Stdin, 259))
+		if e != nil {
+			return e
+		}
+		pw = strings.TrimSuffix(strings.TrimSuffix(string(raw), "\n"), "\r")
+		if len(raw) > 258 || strings.ContainsAny(pw, "\r\n") {
+			return errors.New("口令须为单行")
+		}
+	} else {
+		pw, err = readPasswordTwice()
+		if err != nil {
+			return err
+		}
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if err = domain.RebuildOffline(cfg.DataDir, cfg.DBPath, *src, *name, pw, *reason); err != nil {
+		return err
+	}
+	fmt.Println("原包已隔离，旧账号、权限和制品未导入。请从本机审核入口完成 MFA 后确认新库。")
+	return nil
 }

@@ -10,7 +10,8 @@
     "build": "node ../../scripts/generate-licenses.mjs && tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings 0",
-    "test": "vitest run --coverage"
+    "test": "vitest run --coverage",
+    "test:isolation": "vitest run --config vitest.build.config.ts --reporter=json --outputFile=../../.tmp/build-isolation.json"
   },
   "dependencies": {
     "@jianartifact/ui": "workspace:*",

@@ -66,7 +66,7 @@ internal/metrics（新叶子包）
 - [x] 插桩：协议钩子计数、调度器快照注入、运行时读取
 - [x] devmock 同步 `/metrics`（契约比对绿）
 - [x] 文档同步：PRD FR-39 状态、ARCHITECTURE §5、OPERATIONS（抓取示例与口径）、CHANGELOG 未发布段、`docs/specs/README.md`
-- [x] 质量门：`scripts/check.ps1` 全绿
+- [x] 质量门：`make check` 全绿
 - [ ] PR 评审 → squash 合入 main
 
 ## 5. 验收标准
@@ -75,7 +75,7 @@ internal/metrics（新叶子包）
 - **计数与并发（单测，`-race`）**：协议计数按标签累加；`/metrics` 渲染与计数更新并发无数据竞争。
 - **契约**：openapi ↔ devmock 一致性检查通过；生成产物与契约同步（`task gen` 后无未生成差异）。
 - **真实运行（集成维度）**：真实二进制启动后 `GET /metrics` 返回 200 与 `text/plain; version=0.0.4`；输出包含三类指标；连续两次抓取计数单调不减；匿名可访问且**不含版本**；维护作业执行一次后 `scheduler_job_runs_total` 递增。
-- **质量门**：`scripts/check.ps1` 全绿（前端 + Go 全链路 + govulncheck）。
+- **质量门**：`make check` 全绿（前端 + Go 全链路 + govulncheck）。
 
 ## 6. 风险 / 待定
 

@@ -1,6 +1,6 @@
 // Command release-assets 生成 JianArtifact 的跨平台发布资产。
 //
-// 发布逻辑集中在 Go 工具中，供 Windows PowerShell、Unix shell、Make 和 Task
+// 发布逻辑集中在 Go 工具中，供 本地、CI、Make 和 Task
 // 共用，避免 Windows 发布依赖 WSL 或与 CI 使用不同的目标清单。
 package main
 
@@ -34,11 +34,22 @@ func main() {
 	root := flag.String("root", ".", "仓库根目录")
 	version := flag.String("version", "", "发布版本；为空时读取 VERSION")
 	output := flag.String("output", "dist/release", "发布资产输出目录")
+	syncOnly := flag.Bool("sync-web", false, "只同步前端构建产物")
+	checkOnly := flag.Bool("check-embed", false, "只校验 CI 下载的内嵌产物并处理多余的一层 dist")
 	flag.Parse()
 
 	rootAbs, err := filepath.Abs(*root)
 	if err != nil {
 		fail(err)
+	}
+	if *syncOnly || *checkOnly {
+		if *syncOnly && *checkOnly {
+			fail(errors.New("不能同时指定同步与校验"))
+		}
+		if err = syncWeb(rootAbs, *checkOnly); err != nil {
+			fail(err)
+		}
+		return
 	}
 	versionValue := strings.TrimSpace(*version)
 	if versionValue == "" {
@@ -88,12 +99,8 @@ func buildRelease(root, output, version string) error {
 		return err
 	}
 
-	webDist := filepath.Join(root, "apps", "server", "web", "dist")
-	if err := os.RemoveAll(webDist); err != nil {
-		return fmt.Errorf("清理内嵌前端目录：%w", err)
-	}
-	if err := copyDir(filepath.Join(root, "apps", "web", "dist"), webDist); err != nil {
-		return fmt.Errorf("同步内嵌前端资源：%w", err)
+	if err := syncWeb(root, false); err != nil {
+		return err
 	}
 
 	ldflags := "-s -w -X main.version=" + version
@@ -136,6 +143,45 @@ func run(dir, name string, args ...string) error {
 	return nil
 }
 
+// syncWeb 构建时从前端产物同步，分片优先验证下载的文件，本地仅有前端构建时也能补齐内嵌资源。
+func syncWeb(root string, checkOnly bool) error {
+	parent := filepath.Join(root, "apps", "server", "web")
+	dst := filepath.Join(parent, "dist")
+	src := filepath.Join(root, "apps", "web", "dist")
+	if checkOnly {
+		if validIndex(dst) {
+			return nil
+		}
+		if nested := filepath.Join(dst, "dist"); validIndex(nested) {
+			src = nested
+		}
+	}
+	if !validIndex(src) {
+		return fmt.Errorf("缺少有效的 %s，请先运行 task gate:build-dist 或下载 web-dist", filepath.Join(src, "index.html"))
+	}
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return err
+	}
+	// 先复制到同一文件系统；缺文件和复制错误不能清空原有可用资源。
+	staging, err := os.MkdirTemp(parent, ".embed-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(staging) }()
+	if err = copyDir(src, staging); err != nil {
+		return fmt.Errorf("同步内嵌前端资源：%w", err)
+	}
+	if err = os.RemoveAll(dst); err != nil {
+		return fmt.Errorf("清理旧内嵌资源：%w", err)
+	}
+	return os.Rename(staging, dst)
+}
+
+func validIndex(dir string) bool {
+	info, err := os.Lstat(filepath.Join(dir, "index.html"))
+	return err == nil && info.Mode().IsRegular() && info.Size() > 0
+}
+
 func copyDir(src, dst string) error {
 	return filepath.Walk(src, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
@@ -148,6 +194,9 @@ func copyDir(src, dst string) error {
 		target := filepath.Join(dst, rel)
 		if info.IsDir() {
 			return os.MkdirAll(target, info.Mode().Perm())
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("前端产物不是普通文件：%s", rel)
 		}
 		if err := copyFile(path, target, info.Mode().Perm()); err != nil {
 			return err

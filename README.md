@@ -77,18 +77,22 @@ Release 附带以下目标与校验和：`linux/amd64`、`linux/arm64`、`window
 ```bash
 make install    # 安装前端依赖（pnpm workspace）
 make dev        # 本地开发（前端 + 后端）
-make check      # 运行全部质量门（Windows 自动选 PowerShell，其它平台用容器）
+make check      # 委托 Go Task 执行质量门
 make build      # 前端构建 + 后端 embed 编译单二进制
 make release    # 产出多平台发布物（校验和 / 签名 / SBOM）
 ```
 
-Windows 上直接跑原生质量门：
+Windows、Linux 和 macOS 均可从项目根目录使用 Go Task。完整质量门的工具链及分片说明见[贡献指南](docs/CONTRIBUTING.md#质量门与实例验收)。
 
-```powershell
-pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1
+```sh
+task check
+task smoke         # 新建临时空实例执行写入冒烟
+task spotcheck     # 抽查 BASE 指定的站点，默认仅匿名检查
+make security-test
+make load-test LOAD_ARGS="--scenario proxy-singleflight"
 ```
 
-后端任务经 Go Task 编排（`task gen` = oapi-codegen、`task lint/test/vet/vuln`、`task build`）。`make help` 可列出全部目标。
+在 `apps/server` 内执行后端任务（`task gen` = oapi-codegen、`task lint/test/vet/vuln`、`task build`）。`make help` 可列出全部目标。
 
 ## 部署形态
 
