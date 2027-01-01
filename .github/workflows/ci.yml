@@ -1,4 +1,4 @@
-# 质量门只在 PR 上运行；主线发布由 release.yml 统一跑质量门并发布预览。
+# 质量门只在 PR 上运行；主线推送由 latest.yml 调用 publish.yml 发布预览。
 #
 # 为什么拆成多个 job：单 job 串行跑完约 17 分钟（前端 ~5.5 分、后端 ~11 分），而后端
 # 里 Go 测试占绝对主体（api ~320s、repository ~350s、domain ~220s…）。拆开后各 job 在
@@ -46,6 +46,8 @@ jobs:
         uses: actions/checkout@v7
       - name: 需求编号不得进入代码
         run: bash scripts/check-fr-numbers.sh
+      - name: 验证发布版本与标签
+        run: bash .github/scripts/test-release-meta.sh
 
   # 前端格式/静态/类型/测试：不依赖任何构建产物，可与「构建产物」并行。
   frontend:

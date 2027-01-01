@@ -1,19 +1,16 @@
-# main 自动发布 latest 开发预览版。稳定版本仍由 release.yml 的 v* tag 触发。
-name: Latest Preview
+# 只有默认分支的推送更新滚动预览。
+name: Latest
 
 on:
   push:
     branches:
       - main
 
-concurrency:
-  group: latest-preview
-  cancel-in-progress: false
-
 jobs:
-  release:
-    uses: ./.github/workflows/release.yml
+  publish:
+    permissions:
+      contents: write
+      packages: write
+    uses: ./.github/workflows/publish.yml
     with:
       channel: latest
-      ref: ${{ github.sha }}
-    secrets: inherit
