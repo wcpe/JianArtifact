@@ -38,6 +38,7 @@ import {
   type MavenPackageVersion,
 } from "../../api/endpoints";
 import { DestructiveConfirmModal } from "./DestructiveConfirmModal";
+import { exactTime, formatUtcToLocal, localMidnight, localZone } from "../../lib/timeFormat";
 import { formatBytes } from "../../lib/format";
 
 export interface MavenPackageBatchPanelProps {
@@ -70,6 +71,8 @@ export function MavenPackageBatchPanel({ repositories, onTrashed }: MavenPackage
   const [versionPattern, setVersionPattern] = useState("");
   const [snapshotOnly, setSnapshotOnly] = useState(false);
   const [updatedBefore, setUpdatedBefore] = useState("");
+  const cutoff = localMidnight(updatedBefore.trim());
+  const beforeUTC = cutoff?.toISOString().slice(0, 19).replace("T", " ");
   const [minBytes, setMinBytes] = useState<number | string>("");
   const [maxBytes, setMaxBytes] = useState<number | string>("");
 
@@ -85,7 +88,7 @@ export function MavenPackageBatchPanel({ repositories, onTrashed }: MavenPackage
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [trashing, setTrashing] = useState(false);
 
-  // 切换仓库必须清空上一仓库的搜索结果与勾选：留着旧清单确认时，
+  // 切换仓库或日期必须清空上一仓库的搜索结果与勾选：留着旧清单确认时，
   // 会把未经预览的同坐标制品提交给新仓库，等于盲删。
   useEffect(() => {
     setVersions([]);
@@ -94,7 +97,8 @@ export function MavenPackageBatchPanel({ repositories, onTrashed }: MavenPackage
     setTruncated(false);
     setTotalVersions(0);
     setError(null);
-  }, [repo]);
+    setConfirmOpen(false);
+  }, [repo, updatedBefore]);
 
   const search = useCallback(() => {
     if (!repo) {
@@ -105,6 +109,10 @@ export function MavenPackageBatchPanel({ repositories, onTrashed }: MavenPackage
       setError(t("maintenance.pkgErrNoCoordinate"));
       return;
     }
+    if (updatedBefore.trim() && !beforeUTC) {
+      setError(t("risk.invalidDate"));
+      return;
+    }
     setLoading(true);
     setError(null);
     searchMavenPackageVersions(repo, {
@@ -112,7 +120,7 @@ export function MavenPackageBatchPanel({ repositories, onTrashed }: MavenPackage
       artifactId: artifactId.trim(),
       version: versionPattern.trim() || undefined,
       snapshotOnly,
-      updatedBefore: updatedBefore.trim() || undefined,
+      updatedBefore: beforeUTC,
       minBytes: typeof minBytes === "number" ? minBytes : undefined,
       maxBytes: typeof maxBytes === "number" ? maxBytes : undefined,
       limit: 500,
@@ -139,6 +147,7 @@ export function MavenPackageBatchPanel({ repositories, onTrashed }: MavenPackage
     versionPattern,
     snapshotOnly,
     updatedBefore,
+    beforeUTC,
     minBytes,
     maxBytes,
   ]);
@@ -256,7 +265,9 @@ export function MavenPackageBatchPanel({ repositories, onTrashed }: MavenPackage
           <SimpleGrid cols={{ base: 1, sm: 2, lg: 4 }} spacing="sm">
             <TextInput
               label={t("maintenance.pkgUpdatedBefore")}
+              description={t("risk.beforeHint", { zone: localZone() })}
               placeholder={t("maintenance.pkgUpdatedBeforePlaceholder")}
+              disabled={loading || trashing}
               value={updatedBefore}
               onChange={(e) => setUpdatedBefore(e.currentTarget.value)}
             />
@@ -285,6 +296,11 @@ export function MavenPackageBatchPanel({ repositories, onTrashed }: MavenPackage
             </Stack>
           </SimpleGrid>
 
+          {beforeUTC && (
+            <Text role="status" size="xs">
+              {t("risk.beforePreview", { time: exactTime(beforeUTC) })}
+            </Text>
+          )}
           <Group justify="flex-end">
             <Button leftSection={<IconSearch size={16} />} onClick={search} loading={loading}>
               {t("maintenance.pkgSearch")}
@@ -373,8 +389,8 @@ export function MavenPackageBatchPanel({ repositories, onTrashed }: MavenPackage
                       <Table.Td>{v.fileCount}</Table.Td>
                       <Table.Td>{formatBytes(v.bytes)}</Table.Td>
                       <Table.Td>
-                        <Text size="xs" c="dimmed">
-                          {v.updatedAt}
+                        <Text size="xs" c="dimmed" title={exactTime(v.updatedAt)}>
+                          {formatUtcToLocal(v.updatedAt)}
                         </Text>
                       </Table.Td>
                       <Table.Td>

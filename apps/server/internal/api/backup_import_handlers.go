@@ -117,7 +117,7 @@ func (h *Handlers) RestoreFromLocalPackage(c *gin.Context, id BackupIdParam) {
 		writeBackupImportErr(c, err)
 		return
 	}
-	h.AuditLog(c, auditActionBackupRestore, "backup_package", string(id), "", "", "ok")
+	h.AuditLog(c, auditActionBackupRestore, "backup_package", string(id), "", "importId="+imp.ImportID, "ok")
 	c.JSON(http.StatusAccepted, toAPIBackupImport(imp))
 }
 
@@ -152,6 +152,8 @@ func (h *Handlers) ImportBackupFromURL(c *gin.Context) {
 		writeBackupImportErr(c, err)
 		return
 	}
+	// URL 可能含签名参数。只写服务器生成的导入标识，不记录地址、请求体或操作者输入。
+	h.AuditLog(c, "backup.import", "backup_import", rec.ImportID, "", "", "ok")
 	c.JSON(http.StatusAccepted, toAPIBackupImport(rec))
 }
 

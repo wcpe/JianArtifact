@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +25,7 @@ import (
 type repoListTestEnv struct {
 	handlers *Handlers
 	repos    *repository.RepoRepo
+	assets   *repository.AssetRepo
 }
 
 func newRepoListTestEnv(t *testing.T) *repoListTestEnv {
@@ -50,7 +52,7 @@ func newRepoListTestEnv(t *testing.T) *repoListTestEnv {
 			Repos:    repoSvc,
 			Settings: domain.NewSettingService(repository.NewSettingRepo(db)),
 		}),
-		repos: repoRepo,
+		repos: repoRepo, assets: repository.NewAssetRepo(db),
 	}
 }
 
@@ -149,4 +151,131 @@ func TestListPublicRepositoriesReturnsAllVisibleRepositories(t *testing.T) {
 			t.Fatalf("公开列表不应泄漏私有仓库：%+v", item)
 		}
 	}
+}
+
+func TestRepoListSortVisibleBeforePaging(t *testing.T) {
+	e := newRepoListTestEnv(t)
+	// 创建顺序刻意不同于各列顺序，私有仓位于统计值中间，同时覆盖同值分界。
+	for _, row := range []struct {
+		name, kind, vis string
+		sizes           []int64
+	}{
+		{"z", "proxy", "public", []int64{1, 1}},
+		{"hidden", "hosted", "private", []int64{4}},
+		{"a", "hosted", "public", []int64{8}},
+		{"m", "group", "public", nil},
+		{"b", "hosted", "public", []int64{3}},
+	} {
+		id, err := e.repos.Create(row.name, "raw", row.kind, row.vis, "{}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, size := range row.sizes {
+			if err := e.assets.Upsert(id, fmt.Sprintf("item-%d", i), "hash", size, "text/plain", "", ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, who := range []*auth.Principal{nil, repoListMember(), sessionPrincipal(1, "admin")} {
+		expected := map[string]string{"artifact_count": "m,a,b,z", "total_size": "m,z,b,a", "type": "m,a,b,z", "name": "a,b,m,z", "created_at": "z,a,m,b"}
+		if who != nil && who.IsAdmin() {
+			expected = map[string]string{"artifact_count": "m,hidden,a,b,z", "total_size": "m,z,b,hidden,a", "type": "m,hidden,a,b,z", "name": "a,b,hidden,m,z", "created_at": "z,hidden,a,m,b"}
+		}
+		for field, asc := range expected {
+			for _, order := range []string{"asc", "desc"} {
+				names := strings.Split(asc, ",")
+				if order == "desc" {
+					slices.Reverse(names)
+				}
+				for i, n := range names {
+					rec := serveRepoList(e, who, fmt.Sprintf("/api/v1/repositories?sort=%s&order=%s&page_size=1&page=%d", field, order, i+1))
+					var out RepositoryList
+					if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil || out.Total != len(names) || len(out.Items) != 1 || out.Items[0].Name != n {
+						t.Fatalf("%s %s page %d want %s, got %s", field, order, i+1, n, rec.Body.String())
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestUsagePublishBySessionAndRepo(t *testing.T) {
+	e := newRepoListTestEnv(t)
+	e.seed(t, "space repo", "public")
+	admin := &auth.Principal{UserID: 1, Kind: auth.KindSession, Role: "admin"}
+	test := func(who *auth.Principal, publish bool) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		if who != nil {
+			c.Set("auth.principal", who)
+		}
+		c.Request = httptest.NewRequest("GET", "https://example.test/api/v1/repositories/space%20repo/usage", nil)
+		e.handlers.GetRepositoryUsage(c, "space repo")
+		var out struct {
+			CanPublish    bool
+			RepositoryURL string
+			Snippets      []UsageSnippet
+		}
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
+			t.Fatalf("usage: %s", rec.Body.String())
+		}
+		writes := strings.Contains(rec.Body.String(), "\"group\":\"publish\"")
+		if out.CanPublish != publish || writes != publish || !strings.HasSuffix(out.RepositoryURL, "/repository/space%20repo/") {
+			t.Fatalf("publish=%v, got %s", publish, rec.Body.String())
+		}
+	}
+	test(nil, false)
+	test(repoListMember(), false)
+	test(admin, true)
+	if _, err := e.handlers.repos.SetAcl("space repo", []repository.Acl{{SubjectType: repository.SubjectTypeUser, SubjectID: 2, Action: repository.ActionPublish}}); err != nil {
+		t.Fatal(err)
+	}
+	test(repoListMember(), true)
+	if err := e.repos.SetOnline("space repo", false); err != nil {
+		t.Fatal(err)
+	}
+	test(admin, false)
+}
+
+type usageFrozenGate struct{}
+
+func (usageFrozenGate) RequireBusinessWrite() error { return fmt.Errorf("test freeze") }
+
+func TestUsageGroupPublishingAndFreeze(t *testing.T) {
+	e := newRepoListBatchEnv(t)
+	id := e.seedUser(t, "publish-member", "user")
+	group, err := e.groups.Create("publish-team", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.groups.AddMember(group, id); err != nil {
+		t.Fatal(err)
+	}
+	r := e.seedRepo(t, "shared", "private")
+	check := func(grant string, expected bool) {
+		t.Helper()
+		if err := e.acls.Replace(r.ID, []repository.Acl{{SubjectType: repository.SubjectTypeGroup, SubjectGroupID: group, Action: grant}}); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Set("auth.principal", sessionPrincipal(id, "user"))
+		c.Request = httptest.NewRequest("GET", "https://example.test/api/v1/repositories/shared/usage", nil)
+		e.handlers.GetRepositoryUsage(c, r.Name)
+		var result UsageInfo
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.CanPublish == nil || *result.CanPublish != expected {
+			t.Fatalf("grant=%s expected publication %v, status %d", grant, expected, w.Code)
+		}
+		for _, s := range result.Snippets {
+			if !expected && s.Group == domain.UsageGroupPublish {
+				t.Fatal("read-only principal received publishing example")
+			}
+		}
+	}
+	check(repository.ActionRead, false)
+	check(repository.ActionWrite, true)
+	check(repository.ActionAdmin, true)
+	e.repoSvc.SetBusinessWriteGate(usageFrozenGate{})
+	check(repository.ActionWrite, false)
 }

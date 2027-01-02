@@ -197,3 +197,35 @@ describe("访问令牌页", () => {
     await waitFor(() => expect(capturedBody).toEqual({ name: "ci-bot", expiresDays: 30 }));
   });
 });
+describe("吊销访问令牌", () => {
+  it("可见动作与读屏名称一致，取消不会修改令牌，确认后刷新列表", async () => {
+    let revoked = false;
+    server.use(
+      http.get("*/api/v1/tokens", () =>
+        HttpResponse.json({
+          items: revoked ? [] : [{ id: 7, name: "qa-builder", createdAt: "2026-01-01 00:00:00" }],
+        }),
+      ),
+      http.delete("*/api/v1/tokens/7", () => {
+        revoked = true;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderWithProviders(<TokensPage />, { authenticated: true });
+    const revoke = await screen.findByRole("button", { name: "吊销令牌 qa-builder" });
+    await user.click(revoke);
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("qa-builder");
+    expect(dialog.textContent).toContain("失效");
+    await user.click(within(dialog).getByRole("button", { name: "取消" }));
+    expect(revoked).toBe(false);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await user.click(revoke);
+    await user.click(
+      within(await screen.findByRole("dialog")).getByRole("button", { name: "吊销令牌" }),
+    );
+    await waitFor(() => expect(revoked).toBe(true));
+    await waitFor(() => expect(screen.queryByText("qa-builder")).toBeNull());
+  });
+});

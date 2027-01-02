@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
@@ -267,6 +269,44 @@ func usageTextsFor(lang string) usageTexts {
 	return usageTextsByLang["zh"]
 }
 
+// CanOfferPublish 只决定展示发布入口。路径策略、冻结、配额和准入在写入时仍须重新检查。
+func (s *RepositoryService) CanOfferPublish(repo *repository.Repository, subject repository.Subject, admin bool) (bool, error) {
+	if repo.Type != "hosted" || !repo.Online || !s.enabled.Has(repo.Format) || requireBusinessWrite(s.writeGate) != nil {
+		return false, nil
+	}
+	if admin {
+		return true, nil
+	}
+	if subject.IsAnonymous() {
+		return false, nil
+	}
+	return s.CanAccessResolved(repo, subject, repository.ActionPublish)
+}
+
+// 仓库标识同时用于 XML、sbt 与命令参数，不能直接插入未经处理的用户文本。
+// 常用名称原样保留；其余使用只含安全字符且前缀保留的标识，settings 和 deploy 一致。
+func usageID(name string) string {
+	const prefix = "jian-encoded-"
+	if name != "" && !strings.HasPrefix(name, prefix) && strings.IndexFunc(name, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-')
+	}) < 0 {
+		return name
+	}
+	return prefix + hex.EncodeToString([]byte(name))
+}
+
+// 严格编码一个路径段，包括 URL 路径虽然允许、但脚本或 XML 中有特殊含义的符号。
+func usageSegment(name string) string { return strings.ReplaceAll(url.QueryEscape(name), "+", "%20") }
+
+// UsageURL 返回当前协议的对外接入地址，保留 public URL 上的路径前缀。
+func UsageURL(repo *repository.Repository, base string) string {
+	segment := map[string]string{"npm": "npm", "pypi": "pypi", "cargo": "cargo", "gomod": "go", "nuget": "nuget", "docker": "v2"}[repo.Format]
+	if segment == "" {
+		segment = "repository"
+	}
+	return strings.TrimRight(base, "/") + "/" + segment + "/" + usageSegment(repo.Name) + "/"
+}
+
 // buildUsage 依仓库 format 与 type、对外基址组装客户端接入片段，文案按 lang 本地化。
 // hosted 额外给出发布 / 上传片段；proxy/group 仅给出解析 / 下载片段。
 func buildUsage(repo *repository.Repository, baseURL, lang string) []UsageSnippet {
@@ -277,15 +317,18 @@ func buildUsage(repo *repository.Repository, baseURL, lang string) []UsageSnippe
 		return mavenUsage(repo.Name, baseURL, writable, texts)
 	case "npm":
 		return npmUsage(repo.Name, baseURL, writable, texts)
-	default:
+	case "raw":
 		return rawUsage(repo.Name, baseURL, writable, texts)
+	default:
+		// 专用协议不能用 Raw PUT 命令代替。
+		return nil
 	}
 }
 
 // rawUsage 组装 Raw 仓库的下载 / 上传片段：
 // 下载给出 Basic 与 Bearer 两种认证写法并附 wget 等价命令，上传同样给出 curl 的两种写法。
 func rawUsage(name, base string, writable bool, t usageTexts) []UsageSnippet {
-	repoURL := fmt.Sprintf("%s/repository/%s", base, name)
+	repoURL := fmt.Sprintf("%s/repository/%s", strings.TrimRight(base, "/"), usageSegment(name))
 	snippets := []UsageSnippet{
 		{
 			Title:       t.rawDownloadTitle,
@@ -333,7 +376,8 @@ func rawUsage(name, base string, writable bool, t usageTexts) []UsageSnippet {
 // 解析给出 pom.xml、Gradle（Groovy / Kotlin DSL）、sbt、一行式 mvn 参数、Ivy 与 Ant；
 // 发布给出 pom.xml、Gradle（Groovy / Kotlin DSL）与一行式 mvn deploy。
 func mavenUsage(name, base string, writable bool, t usageTexts) []UsageSnippet {
-	repoURL := fmt.Sprintf("%s/repository/%s", base, name)
+	repoURL := fmt.Sprintf("%s/repository/%s", strings.TrimRight(base, "/"), usageSegment(name))
+	name = usageID(name)
 	snippets := []UsageSnippet{
 		{
 			Title:       t.mavenAuthTitle,
@@ -342,8 +386,8 @@ func mavenUsage(name, base string, writable bool, t usageTexts) []UsageSnippet {
 			Tool:        UsageToolMaven,
 			Code: fmt.Sprintf(`<server>
   <id>%s</id>
-  <username><user></username>
-  <password><token></password>
+  <username>YOUR_USER</username>
+  <password>YOUR_TOKEN</password>
 </server>`, name),
 		},
 		// gradle.properties 与 DSL 无关：Groovy 与 Kotlin 两种 DSL 都用同一份用户级凭据文件。
@@ -427,7 +471,7 @@ repositories {
 			// 界面的工具下拉是「你用哪个构建工具」，不该把同工具的两种用法拆成两个选项；
 			// 选中 Maven 时这两段一起展示。
 			Tool: UsageToolMaven,
-			Code: fmt.Sprintf("mvn dependency:get -Dartifact=<groupId>:<artifactId>:<version> -DremoteRepositories=%s", repoURL),
+			Code: fmt.Sprintf("mvn dependency:get -Dartifact=GROUP_ID:ARTIFACT_ID:VERSION -DremoteRepositories=%s", repoURL),
 		},
 		{
 			Title:       t.mavenIvyTitle,
@@ -521,7 +565,7 @@ func npmRegistryAuthLine(registryURL string) string {
 // 认证给出全局 registry 配置与 .npmrc 写法；解析给出 npm / pnpm / Yarn / bun 四种客户端的等价配置；
 // 发布给出命令行与 package.json 的 publishConfig 两种方式。
 func npmUsage(name, base string, writable bool, t usageTexts) []UsageSnippet {
-	registryURL := fmt.Sprintf("%s/npm/%s/", base, name)
+	registryURL := fmt.Sprintf("%s/npm/%s/", strings.TrimRight(base, "/"), usageSegment(name))
 	snippets := []UsageSnippet{
 		{
 			Title:       t.npmRegistryTitle,

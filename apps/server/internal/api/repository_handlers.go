@@ -111,7 +111,13 @@ func (h *Handlers) ListRepositories(c *gin.Context, params ListRepositoriesParam
 		rows, statsMap, total, err = h.repos.ListWithStats(limit, offset, sortBy, order)
 	} else {
 		var allRows []repository.Repository
-		allRows, statsMap, err = h.listAllRepositories(sortBy, order)
+		// 非管理员先批量读取统计并过滤 ACL。统计排序复用快照，避免每 100 个仓库重新聚合全库资产。
+		statsOrder := sortBy == "artifact_count" || sortBy == "total_size"
+		sourceOrder := sortBy
+		if statsOrder {
+			sourceOrder = ""
+		}
+		allRows, statsMap, err = h.listAllRepositories(sourceOrder, order)
 		if err == nil {
 			// 可见性判定走一次批量 ACL：行已在手上，逐仓调 CanAccessResolved 会按仓库
 			// 各发一条 COUNT 查询（N 个仓库 = N 条，公开列表端点无需认证，是可放大的路径）。
@@ -125,6 +131,24 @@ func (h *Handlers) ListRepositories(c *gin.Context, params ListRepositoriesParam
 					if readable[allRows[i].ID] {
 						visible = append(visible, allRows[i])
 					}
+				}
+				if statsOrder {
+					metric := func(id int64) int64 {
+						if sortBy == "total_size" {
+							return statsMap[id].TotalSize
+						}
+						return statsMap[id].Count
+					}
+					sort.Slice(visible, func(i, j int) bool {
+						a, b := visible[i].ID, visible[j].ID
+						if order == "desc" {
+							a, b = b, a
+						}
+						if metric(a) == metric(b) {
+							return a < b
+						}
+						return metric(a) < metric(b)
+					})
 				}
 				total = len(visible)
 				if offset < len(visible) {
@@ -495,11 +519,19 @@ func (h *Handlers) RecheckRepositoryConnection(c *gin.Context, name RepoNamePara
 }
 
 // DeleteRepository 删除仓库，仅管理员。
-func (h *Handlers) DeleteRepository(c *gin.Context, name RepoNameParam) {
+func (h *Handlers) DeleteRepository(c *gin.Context, name RepoNameParam, params DeleteRepositoryParams) {
 	if _, ok := requireAdmin(c); !ok {
 		return
 	}
-	if err := h.repos.Delete(name); err != nil {
+	var revision string
+	if params.Revision != nil {
+		if len(*params.Revision) != 64 {
+			writeDomainErr(c, domain.ErrValidation)
+			return
+		}
+		revision = *params.Revision
+	}
+	if err := h.repos.DeleteWithRevision(name, revision); err != nil {
 		writeDomainErr(c, err)
 		return
 	}
@@ -531,19 +563,36 @@ func (h *Handlers) ListRepositoryAssets(c *gin.Context, name RepoNameParam, para
 
 // GetRepositoryUsage 返回仓库客户端接入片段（据 format/type 与对外基址组装）：需 read 权限。
 func (h *Handlers) GetRepositoryUsage(c *gin.Context, name RepoNameParam) {
-	if _, ok := h.requireRepoRead(c, name); !ok {
+	principal, ok := h.requireRepoRead(c, name)
+	if !ok {
 		return
 	}
-	repo, snippets, err := h.repos.Usage(name, h.apiBaseURL(c), requestLang(c))
+	base := h.apiBaseURL(c)
+	repo, snippets, err := h.repos.Usage(name, base, requestLang(c))
+	if err != nil {
+		writeDomainErr(c, err)
+		return
+	}
+	subject, err := h.subjectOf(principal)
+	if err != nil {
+		writeDomainErr(c, err)
+		return
+	}
+	publish, err := h.repos.CanOfferPublish(repo, subject, principal != nil && principal.IsAdmin())
 	if err != nil {
 		writeDomainErr(c, err)
 		return
 	}
 	items := make([]UsageSnippet, 0, len(snippets))
 	for _, s := range snippets {
+		if s.Group == domain.UsageGroupPublish && !publish {
+			continue
+		}
 		items = append(items, toAPIUsageSnippet(s))
 	}
-	out := UsageInfo{Format: repo.Format, Type: repo.Type, Snippets: items}
+	address := domain.UsageURL(repo, base)
+	c.Header("Cache-Control", "private, no-store")
+	out := UsageInfo{Format: repo.Format, Type: repo.Type, Snippets: items, CanPublish: &publish, RepositoryUrl: &address}
 	// 匿名详情页经 usage 端点取仓库基本信息，描述一并带出。
 	if repo.Description != "" {
 		desc := repo.Description

@@ -137,6 +137,7 @@ func newProtocolEnvConfigured(t *testing.T, publicURL string, enabled formats.Se
 		PublicURL:       publicURL,
 		PublishPolicies: publishPolicySvc,
 	})
+	handlers.SetWebTransfers(rawHandler, nil)
 	rawHandler.SetAudit(handlers.AuditLog)
 	rawHandler.SetOperationAudit(handlers.ProtocolAssetOperationAudit)
 

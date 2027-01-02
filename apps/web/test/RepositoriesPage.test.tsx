@@ -135,9 +135,11 @@ describe("仓库管理", () => {
     const rawRow = (await screen.findByText("raw-hosted")).closest("tr")!;
 
     await user.click(within(rawRow).getByLabelText("删除"));
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
-    );
+    const modal = within(await screen.findByRole("dialog"));
+    const confirm = await modal.findByRole("button", { name: "删除仓库" });
+    const input = modal.queryByLabelText("输入仓库名以确认");
+    if (input) await user.type(input, "raw-hosted");
+    await user.click(confirm);
 
     expect(await screen.findByText("删除成功")).toBeTruthy();
     await waitFor(() => expect(screen.queryByText("raw-hosted")).toBeNull());
@@ -157,9 +159,11 @@ describe("仓库管理", () => {
     const rawRow = (await screen.findByText("raw-hosted")).closest("tr")!;
 
     await user.click(within(rawRow).getByLabelText("删除"));
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
-    );
+    const modal = within(await screen.findByRole("dialog"));
+    const confirm = await modal.findByRole("button", { name: "删除仓库" });
+    const input = modal.queryByLabelText("输入仓库名以确认");
+    if (input) await user.type(input, "raw-hosted");
+    await user.click(confirm);
 
     expect(await screen.findByText("仓库删除失败")).toBeTruthy();
     expect(screen.getByText("raw-hosted")).toBeTruthy();
@@ -443,9 +447,11 @@ describe("窄屏仓库列表（手机）", () => {
 
     await user.click(within(row).getByLabelText("更多操作"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
-    await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
-    );
+    const modal = within(await screen.findByRole("dialog"));
+    const confirm = await modal.findByRole("button", { name: "删除仓库" });
+    const input = modal.queryByLabelText("输入仓库名以确认");
+    if (input) await user.type(input, "raw-hosted");
+    await user.click(confirm);
 
     expect(await screen.findByText("删除成功")).toBeTruthy();
     await waitFor(() => expect(screen.queryByText("raw-hosted")).toBeNull());

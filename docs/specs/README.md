@@ -47,6 +47,11 @@
 | FR-184        | [`public-portal.md`](public-portal.md)                                                   | 公开制品门户与管理入口分离       | 开发完成，待用户验收       |
 | FR-185        | [`package-catalog.md`](package-catalog.md)                                               | 结构化索引与包分页               | 开发完成，待用户验收       |
 
+### 后台可靠性修复（独立分支，待用户验收）
+
+- FR-186 [管理网页文件传输](web-artifact-transfer.md)、[删除复核](admin-reliability.md) 与 [统一制品操作](asset-operations-api.md)。
+- FR-187 [任务与可靠性](admin-reliability.md)、[仓库浏览与使用说明](browse-usage.md) 和 [风险调查](security-investigation.md)。
+
 ### M3 存储与运维（2027-01-01 用户确认验收通过）
 
 | 需求  | 规格                                                                     | 内容                        | 状态                       |

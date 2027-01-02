@@ -659,7 +659,7 @@ func TestMigrationStartAuditsInitiatorWithoutSourceSecrets(t *testing.T) {
 		t.Fatalf("迁移启动审计异常：entries=%+v err=%v", entries, err)
 	}
 	entry := entries[0]
-	if entry.Actor != "migration-admin" || entry.UserID == nil || entry.AuthSource == "" {
+	if !strings.Contains(entry.Detail, "migration="+itoa64(task.Id)+";") || entry.Actor != "migration-admin" || entry.UserID == nil || entry.AuthSource == "" {
 		t.Fatalf("迁移审计未记录发起人：%+v", entry)
 	}
 	if strings.Contains(entry.Detail, "secret-token") || strings.Contains(entry.Detail, "/private/source") {

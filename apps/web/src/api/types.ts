@@ -180,7 +180,9 @@ export interface AssetOperationTarget {
   path: string;
 }
 
+export type DeletePreview = Schemas["DeletePreview"];
 export interface AssetOperationInput {
+  revision?: string;
   action: "delete" | "move" | "rename";
   targets: AssetOperationTarget[];
   destinationPath?: string;

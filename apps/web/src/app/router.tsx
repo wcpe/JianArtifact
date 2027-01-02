@@ -40,6 +40,9 @@ const MigrationsPage = lazy(() =>
 const MaintenancePage = lazy(() =>
   import("../pages/MaintenancePage").then((m) => ({ default: m.MaintenancePage })),
 );
+const TaskCenterPage = lazy(() =>
+  import("../pages/TaskCenterPage").then((m) => ({ default: m.TaskCenterPage })),
+);
 const MigrationWizardPage = lazy(() =>
   import("../pages/MigrationWizardPage").then((m) => ({ default: m.MigrationWizardPage })),
 );
@@ -178,6 +181,16 @@ export function AppRoutes() {
               <RequireAuth>
                 <RequireAdmin>
                   <HostMonitoringPage />
+                </RequireAdmin>
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/tasks"
+            element={
+              <RequireAuth>
+                <RequireAdmin>
+                  <TaskCenterPage />
                 </RequireAdmin>
               </RequireAuth>
             }

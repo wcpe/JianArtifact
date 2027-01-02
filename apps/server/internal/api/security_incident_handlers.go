@@ -182,6 +182,9 @@ func (h *Handlers) IncidentWriteLockGate() gin.HandlerFunc {
 			}
 		}
 		repo, prefix := incidentTargetOf(c.Request.Method, path)
+		if c.FullPath() == "/api/v1/repositories/:name/content" {
+			prefix = c.Query("path")
+		}
 		if readOnly {
 			// 读/下载侧：目标受 repository/path/version 限制即拒绝，隔离字节不可读。
 			restricted, rerr := h.incident.BusinessReadVerdict(c.Request.Context(), repo, prefix)

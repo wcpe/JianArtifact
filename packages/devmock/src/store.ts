@@ -1042,7 +1042,8 @@ function canAccessRepository(
   if (!granted) return false;
   const grantedRank = accessRank[granted.action];
   const wantedRank = accessRank[action];
-  if (granted.action === action) return true;
+  if (granted.action === action || (action === "publish" && granted.action === "write"))
+    return true;
   // admin（最高档）蕴含全部；其余档位只有"严格更高且不在独立档集合内"才蕴含。
   return granted.action === "admin" || (wantedRank > 0 && grantedRank > wantedRank);
 }
@@ -2036,6 +2037,28 @@ export const store = {
   },
 
   /** 开发态统一资产操作：先在副本上规划，全部通过后一次替换内存态。 */
+  previewDelete(name: string, targets?: MockAssetOperationTarget[]) {
+    const repo = state.repositories.find((item) => item.name === name);
+    if (!repo) return null;
+    const all = state.assets[name] ?? [];
+    const chosen = targets
+      ? new Set(targets.flatMap((target) => targetAssetPaths(all, target)))
+      : undefined;
+    const rows = chosen ? all.filter((row) => chosen.has(row.path)) : all;
+    return {
+      repository: name,
+      type: repo.type,
+      format: repo.format,
+      aliases: targets ? [] : (repo.aliases ?? []),
+      aclCount: targets ? 0 : (this.getAcl(name)?.length ?? 0),
+      paths: rows.map((row) => row.path),
+      rewrites: [],
+      deleted: rows.length,
+      bytes: rows.reduce((sum, row) => sum + row.size, 0),
+      revision: "a".repeat(64),
+    };
+  },
+
   applyAssetOperation(
     name: string,
     operation: MockAssetOperation,
@@ -2416,6 +2439,11 @@ export const store = {
       format: repo.format,
       type: repo.type,
       ...(repo.description ? { description: repo.description } : {}),
+      repositoryUrl:
+        baseURL +
+        (repo.format === "npm" ? "/npm/" : "/repository/") +
+        usageSegment(repo.name) +
+        "/",
       snippets: buildUsage(repo, baseURL),
     };
   },
@@ -2644,15 +2672,28 @@ function migrationSourceAuthType(input: unknown): MigrationSourceAuthType | unde
 /** buildUsage 依仓库 format/type 与对外基址组装接入片段（与后端 domain 层一致）。
  *  片段顺序、分组（group）与工具（tool）必须与 `apps/server/internal/domain/usage.go` 对齐——
  *  使用说明按分组折叠、在组内用下拉切换工具，mock 与后端不一致会让契约测试与界面断言都失真。 */
+function usageSegment(name: string) {
+  return encodeURIComponent(name).replace(
+    /[!'()*]/g,
+    (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase(),
+  );
+}
+function usageId(name: string) {
+  return /^[a-zA-Z0-9_.-]+$/.test(name) && !name.startsWith("jian-encoded-")
+    ? name
+    : "jian-encoded-" +
+        Array.from(new TextEncoder().encode(name), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 function buildUsage(repo: Repository, base: string): UsageSnippet[] {
   const writable = repo.type === "hosted";
-  const repoURL = `${base}/repository/${repo.name}`;
+  const repoURL = `${base}/repository/${usageSegment(repo.name)}`;
   if (repo.format === "maven") {
     const snippets: UsageSnippet[] = [
       {
         title: "认证（~/.m2/settings.xml）",
         description: "在 <servers> 中配置凭据。",
-        code: `<server>\n  <id>${repo.name}</id>\n  <username><user></username>\n  <password><token></password>\n</server>`,
+        code: `<server>\n  <id>${usageId(repo.name)}</id>\n  <username>YOUR_USER</username>\n  <password>YOUR_TOKEN</password>\n</server>`,
         group: "auth",
         tool: "maven",
       },
@@ -2675,7 +2716,7 @@ function buildUsage(repo: Repository, base: string): UsageSnippet[] {
       {
         title: "解析依赖（pom.xml）",
         description: "在 <repositories> 中声明该仓库。",
-        code: `<repository>\n  <id>${repo.name}</id>\n  <url>${repoURL}</url>\n</repository>`,
+        code: `<repository>\n  <id>${usageId(repo.name)}</id>\n  <url>${repoURL}</url>\n</repository>`,
         group: "resolve",
         tool: "maven",
       },
@@ -2696,21 +2737,21 @@ function buildUsage(repo: Repository, base: string): UsageSnippet[] {
       {
         title: "解析依赖（sbt）",
         description: "在 ~/.sbt/repositories 中声明该仓库。",
-        code: `[repositories]\n  ${repo.name}: ${repoURL}`,
+        code: `[repositories]\n  ${usageId(repo.name)}: ${repoURL}`,
         group: "resolve",
         tool: "sbt",
       },
       {
         title: "解析依赖（一行式 mvn 参数）",
         description: "不改 pom.xml，仅本次命令指定仓库。",
-        code: `mvn dependency:get -Dartifact=<group>:<artifact>:<version> -DremoteRepositories=${repo.name}::default::${repoURL}`,
+        code: `mvn dependency:get -Dartifact=GROUP_ID:ARTIFACT_ID:VERSION -DremoteRepositories=${usageId(repo.name)}::default::${repoURL}`,
         group: "resolve",
         tool: "maven",
       },
       {
         title: "解析依赖（Ivy）",
         description: "在 ivy.xml 的 resolvers 中声明该仓库。",
-        code: `<!-- ivy.xml -->\n<resolvers>\n  <ibiblio name="${repo.name}" m2compatible="true" root="${repoURL}/"/>\n</resolvers>`,
+        code: `<!-- ivy.xml -->\n<resolvers>\n  <ibiblio name="${usageId(repo.name)}" m2compatible="true" root="${repoURL}/"/>\n</resolvers>`,
         group: "resolve",
         tool: "ivy",
       },
@@ -2726,7 +2767,7 @@ function buildUsage(repo: Repository, base: string): UsageSnippet[] {
       snippets.push({
         title: "发布制品（pom.xml + mvn deploy）",
         description: "在 <distributionManagement> 声明部署目标（仅 hosted 可写）。",
-        code: `<distributionManagement>\n  <repository>\n    <id>${repo.name}</id>\n    <url>${repoURL}</url>\n  </repository>\n</distributionManagement>`,
+        code: `<distributionManagement>\n  <repository>\n    <id>${usageId(repo.name)}</id>\n    <url>${repoURL}</url>\n  </repository>\n</distributionManagement>`,
         group: "publish",
         tool: "maven",
       });
@@ -2747,7 +2788,7 @@ function buildUsage(repo: Repository, base: string): UsageSnippet[] {
       snippets.push({
         title: "发布制品（一行式 mvn deploy）",
         description: "无需改动 pom.xml 即可部署。",
-        code: `mvn deploy -DaltDeploymentRepository=${repo.name}::default::${repoURL}`,
+        code: `mvn deploy -DaltDeploymentRepository=${usageId(repo.name)}::default::${repoURL}`,
         group: "publish",
         tool: "maven",
       });
@@ -2755,7 +2796,7 @@ function buildUsage(repo: Repository, base: string): UsageSnippet[] {
     return snippets;
   }
   if (repo.format === "npm") {
-    const registryURL = `${base}/npm/${repo.name}/`;
+    const registryURL = `${base}/npm/${usageSegment(repo.name)}/`;
     const snippets: UsageSnippet[] = [
       {
         title: "配置 registry",

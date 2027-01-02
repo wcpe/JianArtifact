@@ -261,6 +261,7 @@ func newApplicationHandler(cfg *config.Config, svc *appServices, assets fs.FS) h
 		rawHandler.SetOperationAudit(apiHandlers.ProtocolAssetOperationAudit)
 		rawHandler.SetSecurityAudit(svc.securityAudit)
 		rawHandler.SetAdmission(svc.admission) // hosted Raw 写入走私有候选准入
+		apiHandlers.SetWebTransfers(rawHandler, svc.assetDownloadSvc)
 	}
 
 	var dispatcher *protocol.Dispatcher

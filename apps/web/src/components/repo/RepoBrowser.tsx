@@ -47,17 +47,20 @@ import {
   uploadRawAsset,
 } from "../../api/endpoints";
 import type { AssetSummary, Repository, UsageInfo, UsageSnippet } from "../../api/types";
-import { useAsync, REFRESH_EVENT } from "../../hooks/useAsync";
+import { useAsync, REFRESH_EVENT, useVisibleRefresh } from "../../hooks/useAsync";
+import { repositoryChanged, useRepositoryRefresh } from "../../hooks/useRepositoryRefresh";
 import type { AssetTreeNode } from "../../lib/assetTree";
 import { buildAssetTree } from "../../lib/assetTree";
 import { assetOperationTarget, operationSupportsPathMutation } from "../../lib/assetOperations";
-import { confirmDanger, notifyError, notifySuccess } from "../../lib/feedback";
+import { DeletePlan } from "./DeletePlan";
+import { notifyError, notifySuccess } from "../../lib/feedback";
 import { useAuth } from "../../auth/AuthContext";
 import { density } from "../../theme/density";
 import { AsyncBoundary } from "../AsyncBoundary";
 import { CopyTextButton } from "../CopyTextButton";
 import { MavenUploadCard } from "./MavenUploadCard";
 import { RepoAssetTree } from "./RepoAssetTree";
+import { transferError } from "./WebTransfer";
 import { RepoFileDetail } from "./RepoFileDetail";
 import { TrendChart } from "../observability/TrendChart";
 
@@ -251,9 +254,13 @@ export function RepoBrowser({
   const [searchPage, setSearchPage] = useState(1);
   const [searching, setSearching] = useState(false);
 
+  // 授权随会话、仓库状态和用户组变化。能力不从跨页缓存恢复，取数失败时隐藏写入入口。
+  const identity = JSON.stringify([repoName, user?.id, user?.role]);
   const usageState = useAsync(() => getRepositoryUsage(repoName), [repoName], {
-    cacheKey: `repo:usage:${repoName}`,
+    identityKey: identity,
   });
+  useVisibleRefresh(usageState.reload);
+  const usage = usageState.refreshError ? null : usageState.data;
   const repoState = useAsync(
     () =>
       publicMode
@@ -266,22 +273,38 @@ export function RepoBrowser({
     // 公开态不发请求，**不能**与管理态共用缓存键：useAsync 的同键在途去重会把
     // 「立刻 resolve(null)」的 Promise 复用给真正要仓库数据的调用方（详情页页头），
     // 表现为仓库信息永远停在骨架、徽章不出现。
-    publicMode ? undefined : { cacheKey: `repo:detail:${repoName}:managed` },
+    publicMode
+      ? undefined
+      : {
+          cacheKey: `repo:detail:${repoName}:managed:${identity}`,
+          identityKey: identity,
+          abortable: true,
+        },
   );
 
   const format = forcedFormat || repoState.data?.format || usageState.data?.format || "raw";
   const repoType = forcedType || repoState.data?.type || usageState.data?.type || "hosted";
-  const canUpload = allowUpload && format === "raw" && repoType === "hosted" && !publicMode;
+  const writable =
+    allowUpload &&
+    !publicMode &&
+    repoType === "hosted" &&
+    usage?.type === "hosted" &&
+    usage.canPublish === true;
+  const canUpload = writable && format === "raw";
   // Maven hosted 走 GAV 表单网页上传
-  const canMavenUpload = allowUpload && format === "maven" && repoType === "hosted" && !publicMode;
+  const canMavenUpload = writable && format === "maven";
   // 资产写操作（删除/移动/重命名）只对 hosted 仓库成立：proxy 的制品是上游缓存、group 的是
   // 成员聚合，二者都不承载本地写入。此前这里只判 isAdmin，于是管理员在 proxy/group 仓库里
   // 能选中制品并点删除，请求打到后端才被拒——且回的是「资源已存在」，与真实原因无关。
   const canMutateAssets = isAdmin && repoType === "hosted";
 
   // 加载根目录；: 仅仓库切换时清空重置，刷新（上传/全局刷新）保留旧树避免整页重刷
+  const treeEpoch = useRef(0);
+  const searchEpoch = useRef(0);
   const prevRepoRef = useRef<string | null>(null);
   useEffect(() => {
+    const generation = ++treeEpoch.current;
+    const controller = new AbortController();
     const repoChanged = prevRepoRef.current !== repoName;
     prevRepoRef.current = repoName;
     if (repoChanged) {
@@ -295,12 +318,22 @@ export function RepoBrowser({
     }
     setTreeLoading(true);
     setTreeError(null);
-    getRepositoryTree(repoName, "")
+    getRepositoryTree(repoName, "", { signal: controller.signal })
       .then((entry) => {
+        if (generation !== treeEpoch.current) return;
         setTreeNodes(treeEntryToNodes(entry.directories, entry.files));
       })
-      .catch((e: Error) => setTreeError(e.message))
-      .finally(() => setTreeLoading(false));
+      .catch((e: Error) => {
+        if (generation === treeEpoch.current) setTreeError(e.message);
+      })
+      .finally(() => {
+        if (generation === treeEpoch.current) setTreeLoading(false);
+      });
+    return () => {
+      treeEpoch.current++;
+      searchEpoch.current++;
+      controller.abort();
+    };
   }, [repoName, reloadNonce]);
 
   // 目录懒加载回调——递归更新树状态
@@ -320,17 +353,20 @@ export function RepoBrowser({
 
   const handleExpandDir = useCallback(
     (node: AssetTreeNode) => {
+      const generation = treeEpoch.current;
       const prefix = node.path.endsWith("/") ? node.path : node.path + "/";
       setTreeActionError(null);
       // 返回本次加载出的子节点（的逐级定位需要按序等待；既有调用忽略返回值，兼容）。
       return getRepositoryTree(repoName, prefix)
         .then((entry) => {
+          if (generation !== treeEpoch.current) return undefined;
           const children = treeEntryToNodes(entry.directories, entry.files);
           setTreeNodes((prev) => updateNodeChildren(prev, node.path, children));
           return children;
         })
         .catch((error: unknown) => {
-          setTreeActionError(error instanceof Error ? error.message : t("common.error"));
+          if (generation === treeEpoch.current)
+            setTreeActionError(error instanceof Error ? error.message : t("common.error"));
           return undefined;
         });
     },
@@ -339,6 +375,7 @@ export function RepoBrowser({
 
   // 仓库内搜索（结果拼成目录树展示，而非拍平列表）
   const handleInRepoSearch = () => {
+    const generation = ++searchEpoch.current;
     const q = searchQuery.trim();
     setSelectedPaths(new Set());
     setSelectionAnchor(null);
@@ -346,6 +383,7 @@ export function RepoBrowser({
       setSearchResults(null);
       setSearchLoaded([]);
       setSearchTotal(0);
+      setSearching(false);
       return;
     }
     setTreeActionError(null);
@@ -354,6 +392,7 @@ export function RepoBrowser({
     // （表现为「仓库内搜索只能搜到前几个结果」）；超出部分由「加载更多」翻页补齐。
     searchAssets({ q, repository: repoName, page: 1, page_size: 100 })
       .then((res) => {
+        if (generation !== searchEpoch.current) return;
         const assets: AssetSummary[] = res.items.map((item) => ({
           path: item.path,
           size: item.size,
@@ -367,19 +406,24 @@ export function RepoBrowser({
         setSearchResults(buildAssetTree(assets));
       })
       .catch((error: unknown) => {
-        setTreeActionError(error instanceof Error ? error.message : t("common.error"));
+        if (generation === searchEpoch.current)
+          setTreeActionError(error instanceof Error ? error.message : t("common.error"));
       })
-      .finally(() => setSearching(false));
+      .finally(() => {
+        if (generation === searchEpoch.current) setSearching(false);
+      });
   };
 
   // 「加载更多」：命中数超过单页上限（100）时逐页追加，直至翻完 searchTotal。
   const handleLoadMoreSearch = () => {
+    const generation = ++searchEpoch.current;
     const q = searchQuery.trim();
     if (!q) return;
     setTreeActionError(null);
     setSearching(true);
     searchAssets({ q, repository: repoName, page: searchPage + 1, page_size: 100 })
       .then((res) => {
+        if (generation !== searchEpoch.current) return;
         const added: AssetSummary[] = res.items.map((item) => ({
           path: item.path,
           size: item.size,
@@ -393,12 +437,17 @@ export function RepoBrowser({
         setSearchResults(buildAssetTree(merged));
       })
       .catch((error: unknown) => {
-        setTreeActionError(error instanceof Error ? error.message : t("common.error"));
+        if (generation === searchEpoch.current)
+          setTreeActionError(error instanceof Error ? error.message : t("common.error"));
       })
-      .finally(() => setSearching(false));
+      .finally(() => {
+        if (generation === searchEpoch.current) setSearching(false);
+      });
   };
 
-  const clearSearch = () => {
+  const clearSearch = useCallback(() => {
+    searchEpoch.current++;
+    setSearching(false);
     setSearchQuery("");
     setSearchResults(null);
     setSearchLoaded([]);
@@ -406,7 +455,7 @@ export function RepoBrowser({
     setTreeActionError(null);
     setSelectedPaths(new Set());
     setSelectionAnchor(null);
-  };
+  }, []);
 
   const onSelectFile = (node: AssetTreeNode) => {
     if (node.asset) {
@@ -468,18 +517,13 @@ export function RepoBrowser({
     setContextMenu({ x: event.clientX, y: event.clientY });
   };
 
-  const submitDelete = (paths: string[]) => {
-    setOperationBusy(true);
-    applyAssetOperation(repoName, { action: "delete", targets: selectedTargets(paths) })
-      .then((res) => {
-        notifySuccess(t("repoDetail.batchDeleteOk", { count: res.affected }));
-        setSelectedPaths(new Set());
-        setSelectionAnchor(null);
-        setSelected(null);
-        setReloadNonce((n) => n + 1);
-      })
-      .catch(notifyError)
-      .finally(() => setOperationBusy(false));
+  const [deleteTargets, setDeleteTargets] = useState<ReturnType<typeof selectedTargets>>();
+  const deleted = (count: number) => {
+    notifySuccess(t("repoDetail.batchDeleteOk", { count }));
+    setSelectedPaths(new Set());
+    setSelectionAnchor(null);
+    setSelected(null);
+    repositoryChanged();
   };
 
   // 统一删除事务成功后才清空选择；失败时保留选择以便重试。
@@ -492,13 +536,7 @@ export function RepoBrowser({
       notifyError(t("repoDetail.batchDeleteEmptySelection"));
       return;
     }
-    confirmDanger({
-      title: t("common.delete"),
-      message: t("repoDetail.batchDeleteConfirm", { count: paths.length }),
-      confirmLabel: t("common.delete"),
-      cancelLabel: t("common.cancel"),
-      onConfirm: () => submitDelete(paths),
-    });
+    setDeleteTargets(selectedTargets(paths));
   };
 
   const openPathOperation = (action: "move" | "rename") => {
@@ -525,7 +563,7 @@ export function RepoBrowser({
         setSelectedPaths(new Set());
         setSelectionAnchor(null);
         setSelected(null);
-        setReloadNonce((n) => n + 1);
+        repositoryChanged();
       })
       .catch(notifyError)
       .finally(() => setOperationBusy(false));
@@ -545,9 +583,9 @@ export function RepoBrowser({
       .then(() => {
         notifySuccess(t("repoDetail.uploadOk"));
         setUploadPath("");
-        setReloadNonce((n) => n + 1);
+        repositoryChanged();
       })
-      .catch((e: Error) => notifyError(e.message || t("common.error")))
+      .catch((e: unknown) => notifyError(transferError(t, e)))
       .finally(() => setUploading(false));
   };
 
@@ -556,8 +594,15 @@ export function RepoBrowser({
   const isEmpty = !treeLoading && !treeError && treeNodes.length === 0;
 
   // 全局刷新事件监听
-  const reloadNonceRef = useRef(reloadNonce);
-  reloadNonceRef.current = reloadNonce;
+  const afterWrite = useCallback(() => {
+    treeEpoch.current++;
+    clearSearch();
+    setSelected(null);
+    setReloadNonce((n) => n + 1);
+  }, [clearSearch]);
+  useRepositoryRefresh(afterWrite);
+  useRepositoryRefresh(usageState.reload);
+  useRepositoryRefresh(repoState.reload);
   useEffect(() => {
     const handler = () => setReloadNonce((n) => n + 1);
     window.addEventListener(REFRESH_EVENT, handler);
@@ -648,11 +693,17 @@ export function RepoBrowser({
           repoName={repoName}
           format={format}
           asset={selected}
-          usage={usageState.data}
+          usage={usage}
           showDownload
         />
       ) : (
-        <UsagePanel usageState={usageState} />
+        <UsagePanel
+          usageState={
+            usageState.refreshError
+              ? { ...usageState, error: usageState.refreshError, data: null }
+              : usageState
+          }
+        />
       )}
     </ScrollArea>
   );
@@ -708,10 +759,7 @@ export function RepoBrowser({
               )}
               {/* Maven hosted 网页上传（GAV 表单，服务端生成 pom/校验和/metadata） */}
               {canMavenUpload && (
-                <MavenUploadCard
-                  repoName={repoName}
-                  onUploaded={() => setReloadNonce((n) => n + 1)}
-                />
+                <MavenUploadCard repoName={repoName} onUploaded={repositoryChanged} />
               )}
             </Box>
           </Collapse>
@@ -720,12 +768,22 @@ export function RepoBrowser({
 
       {/* 客户端发布提示收纳为紧凑小字 + 跳使用说明链接，不占大块。
           窄屏用短文案（完整版要折两行、约 48px；短版本一行约 22px），链接照旧可点。 */}
-      {allowUpload && !canUpload && !canMavenUpload && (
+      {allowUpload && usage && !canUpload && !canMavenUpload && (
         <Text size="xs" c="dimmed">
-          {isNarrow
-            ? t("repoDetail.uploadClientOnlyShort", { defaultValue: "仅支持客户端发布" })
-            : t("repoDetail.uploadClientOnly")}{" "}
-          <Anchor size="xs" component="button" type="button" onClick={() => setSelected(null)}>
+          {!writable
+            ? t("repoDetail.readOnly")
+            : isNarrow
+              ? t("repoDetail.uploadClientOnlyShort")
+              : t("repoDetail.uploadClientOnly")}{" "}
+          <Anchor
+            size="xs"
+            component="button"
+            type="button"
+            onClick={() => {
+              setSelected(null);
+              if (isNarrow) setUsageDrawerOpen(true);
+            }}
+          >
             {t("repoDetail.uploadClientOnlyLink")}
           </Anchor>
         </Text>
@@ -751,14 +809,7 @@ export function RepoBrowser({
           右侧详情区看起来是空的，与列表页的首载口径保持一致。 */}
       {treeLoading && treeNodes.length === 0 && <ContentSkeleton rows={6} />}
 
-      {isEmpty && (
-        <EmptyState
-          message={t("repoDetail.assetsEmpty")}
-          description={canUpload ? t("repoDetail.assetsEmptyUploadHint") : undefined}
-        />
-      )}
-
-      {!treeError && treeNodes.length > 0 && (
+      {!treeError && (isEmpty || treeNodes.length > 0) && (
         <Box
           style={{
             display: "flex",
@@ -807,79 +858,88 @@ export function RepoBrowser({
                 loaderProps={{ size: "sm" }}
                 transitionProps={{ duration: 150 }}
               />
-              {/* 仓库内搜索栏 */}
-              <TextInput
-                size="xs"
-                placeholder={t("repoDetail.searchPlaceholder", {
-                  defaultValue: "搜索制品，支持 -排除词 ext:jar 等表达式",
-                })}
-                leftSection={<IconSearch size={14} />}
-                rightSection={
-                  searchQuery ? (
-                    <IconX size={14} style={{ cursor: "pointer" }} onClick={clearSearch} />
-                  ) : undefined
-                }
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.currentTarget.value)}
-                onKeyDown={(e) => e.key === "Enter" && handleInRepoSearch()}
-                mb="xs"
-              />
-              {searching && (
-                <Group justify="center" py="xs">
-                  <Loader size={14} />
-                </Group>
-              )}
-              {searchResults !== null && (
-                <Group justify="space-between" align="center" gap="xs" mb="xs" wrap="nowrap">
-                  <Text size="xs" c="dimmed" truncate>
-                    {searchLoaded.length < searchTotal
-                      ? t("repoDetail.searchPartial", {
-                          shown: searchLoaded.length,
-                          total: searchTotal,
-                          defaultValue: `已显示 ${searchLoaded.length} / 共 ${searchTotal} 条结果`,
-                        })
-                      : t("repoDetail.searchResultCount", {
-                          count: searchLoaded.length,
-                          defaultValue: `找到 ${searchLoaded.length} 条结果`,
-                        })}
-                  </Text>
-                  {searchLoaded.length < searchTotal ? (
-                    <Button
-                      size="compact-xs"
-                      variant="light"
-                      loading={searching}
-                      onClick={handleLoadMoreSearch}
-                    >
-                      {t("repoDetail.searchLoadMore", { defaultValue: "加载更多" })}
-                    </Button>
-                  ) : null}
-                </Group>
-              )}
-              {treeActionError && (
-                <Alert color="red" py="xs" mb="xs">
-                  {treeActionError}
-                </Alert>
-              )}
-              {/* 树卡高度受约束（宽屏由树宽/窄屏由 flex: 1 决定），超出部分必须靠内层滚动，
-                所以这里必须 minHeight: 0，否则 ScrollArea 会被内容顶高、撑破卡片而不是内滚。 */}
-              <ScrollArea style={{ flex: 1, minHeight: 0 }} type="auto" offsetScrollbars>
-                <RepoAssetTree
-                  key={searchResults === null ? "browse" : `search:${searchQuery}`}
-                  nodes={displayNodes}
-                  selectedPath={selected?.path ?? null}
-                  onSelectFile={onSelectFile}
-                  onSelectDir={onSelectDir}
-                  onExpandDir={searchResults === null ? handleExpandDir : undefined}
-                  maxHeight="none"
-                  defaultExpanded={searchResults !== null}
-                  highlightPath={highlightPath}
-                  showSize={searchResults !== null}
-                  selectable={canMutateAssets}
-                  selectedPaths={selectedPaths}
-                  onNodeInteraction={canMutateAssets ? onNodeInteraction : undefined}
-                  onContextMenu={canMutateAssets ? handleContextMenu : undefined}
+              {isEmpty ? (
+                <EmptyState
+                  message={t("repoDetail.assetsEmpty")}
+                  description={canUpload ? t("repoDetail.assetsEmptyUploadHint") : undefined}
                 />
-              </ScrollArea>
+              ) : (
+                <>
+                  {/* 仓库内搜索栏 */}
+                  <TextInput
+                    size="xs"
+                    placeholder={t("repoDetail.searchPlaceholder", {
+                      defaultValue: "搜索制品，支持 -排除词 ext:jar 等表达式",
+                    })}
+                    leftSection={<IconSearch size={14} />}
+                    rightSection={
+                      searchQuery ? (
+                        <IconX size={14} style={{ cursor: "pointer" }} onClick={clearSearch} />
+                      ) : undefined
+                    }
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.currentTarget.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleInRepoSearch()}
+                    mb="xs"
+                  />
+                  {searching && (
+                    <Group justify="center" py="xs">
+                      <Loader size={14} />
+                    </Group>
+                  )}
+                  {searchResults !== null && (
+                    <Group justify="space-between" align="center" gap="xs" mb="xs" wrap="nowrap">
+                      <Text size="xs" c="dimmed" truncate>
+                        {searchLoaded.length < searchTotal
+                          ? t("repoDetail.searchPartial", {
+                              shown: searchLoaded.length,
+                              total: searchTotal,
+                              defaultValue: `已显示 ${searchLoaded.length} / 共 ${searchTotal} 条结果`,
+                            })
+                          : t("repoDetail.searchResultCount", {
+                              count: searchLoaded.length,
+                              defaultValue: `找到 ${searchLoaded.length} 条结果`,
+                            })}
+                      </Text>
+                      {searchLoaded.length < searchTotal ? (
+                        <Button
+                          size="compact-xs"
+                          variant="light"
+                          loading={searching}
+                          onClick={handleLoadMoreSearch}
+                        >
+                          {t("repoDetail.searchLoadMore", { defaultValue: "加载更多" })}
+                        </Button>
+                      ) : null}
+                    </Group>
+                  )}
+                  {treeActionError && (
+                    <Alert color="red" py="xs" mb="xs">
+                      {treeActionError}
+                    </Alert>
+                  )}
+                  {/* 树卡高度受约束（宽屏由树宽/窄屏由 flex: 1 决定），超出部分必须靠内层滚动，
+                所以这里必须 minHeight: 0，否则 ScrollArea 会被内容顶高、撑破卡片而不是内滚。 */}
+                  <ScrollArea style={{ flex: 1, minHeight: 0 }} type="auto" offsetScrollbars>
+                    <RepoAssetTree
+                      key={searchResults === null ? "browse" : `search:${searchQuery}`}
+                      nodes={displayNodes}
+                      selectedPath={selected?.path ?? null}
+                      onSelectFile={onSelectFile}
+                      onSelectDir={onSelectDir}
+                      onExpandDir={searchResults === null ? handleExpandDir : undefined}
+                      maxHeight="none"
+                      defaultExpanded={searchResults !== null}
+                      highlightPath={highlightPath}
+                      showSize={searchResults !== null}
+                      selectable={canMutateAssets}
+                      selectedPaths={selectedPaths}
+                      onNodeInteraction={canMutateAssets ? onNodeInteraction : undefined}
+                      onContextMenu={canMutateAssets ? handleContextMenu : undefined}
+                    />
+                  </ScrollArea>
+                </>
+              )}
             </Box>
           </Card>
 
@@ -996,6 +1056,15 @@ export function RepoBrowser({
         </Box>
       )}
 
+      {deleteTargets && (
+        <DeletePlan
+          key={repoName}
+          name={repoName}
+          targets={deleteTargets}
+          onClose={() => setDeleteTargets(undefined)}
+          onDone={deleted}
+        />
+      )}
       <Modal
         opened={pathOperation !== null}
         onClose={() => setPathOperation(null)}
@@ -1155,6 +1224,22 @@ function UsagePanel({ usageState }: { usageState: ReturnType<typeof useAsync<Usa
         return (
           <Stack gap="sm" data-testid="repo-usage-panel">
             <Title order={5}>{t("repoDetail.usageTitle")}</Title>
+            {usage.repositoryUrl && (
+              <Group gap="xs" wrap="wrap">
+                <Text
+                  size="sm"
+                  data-testid="repo-usage-address"
+                  style={{ overflowWrap: "anywhere", minWidth: 0 }}
+                >
+                  {usage.repositoryUrl}
+                </Text>
+                <CopyTextButton
+                  value={usage.repositoryUrl}
+                  label={t("repoDetail.copyRepositoryUrl")}
+                  aria-label={t("repoDetail.copyRepositoryUrl")}
+                />
+              </Group>
+            )}
             {grouped.length === 0 ? (
               <Text size="xs" c="dimmed">
                 {t("repoDetail.usageEmpty", { defaultValue: "该仓库暂无使用说明" })}

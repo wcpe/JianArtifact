@@ -295,3 +295,22 @@ func TestRepositoryRenameValidation(t *testing.T) {
 		t.Errorf("不存在仓库应 ErrNotFound，得 %v", err)
 	}
 }
+
+func TestRepositoryNamesAreSinglePathSegments(t *testing.T) {
+	s := newAliasService(t)
+	cfg := repository.RepositoryConfig{}
+	if _, err := s.Create("中文 仓库", "raw", "hosted", "public", "", cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{".", "..", "a/b", "a\\b", "a\nb", "bad\x00name"} {
+		if _, err := s.Create(bad, "raw", "hosted", "public", "", cfg); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("create accepted %q: %v", bad, err)
+		}
+		if _, err := s.Rename("中文 仓库", bad); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("rename accepted %q: %v", bad, err)
+		}
+		if _, err := s.Create("alias-original", "raw", "hosted", "public", "", cfg, bad); !errors.Is(err, domain.ErrValidation) {
+			t.Errorf("alias accepted %q: %v", bad, err)
+		}
+	}
+}

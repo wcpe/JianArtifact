@@ -22,6 +22,14 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
+import "dayjs/locale/zh-cn";
+import {
+  exactTime,
+  calendarRangeUTC,
+  formatUtcToLocalDate,
+  lastIncludedDay,
+  localZone,
+} from "../../lib/timeFormat";
 import { DatePickerInput } from "@mantine/dates";
 import {
   IconChevronDown,
@@ -117,6 +125,8 @@ export function RecordsStream({ model, onInvestigate, onOpenAttention }: Records
   const [eventDetails, setEventDetails] = useState<Record<string, AuditEventDetail | "loading">>(
     {},
   );
+  // 第一击只选择起始日，尚不改变实际审计范围。直到选定结束日才提交一对半开边界。
+  const [startDay, setStartDay] = useState<string | null>(null);
   const [ipDraft, setIpDraft] = useState(model.filters.clientIp ?? "");
   // 外部联动（KPI 卡等）改写 filters 时同步回显；否则卡片清掉的 IP 残留在
   // 输入框，下次失焦又把旧值写回筛选。
@@ -388,7 +398,10 @@ export function RecordsStream({ model, onInvestigate, onOpenAttention }: Records
             aria-label={t("auditWorkbench.rangeLabel")}
             data={RANGE_OPTIONS}
             value={model.range}
-            onChange={(value) => model.setRange(value as AuditRange)}
+            onChange={(value) => {
+              setStartDay(null);
+              model.setRange(value as AuditRange);
+            }}
           />
           {/* 自定义时间段：组件库日期区间选择器（type=range），任一区间选定即切换 custom。
               locale 跟随全局语言：日期面板的月份/星期标题随界面语言切换。 */}
@@ -397,17 +410,28 @@ export function RecordsStream({ model, onInvestigate, onOpenAttention }: Records
             size="xs"
             clearable
             w={236}
-            locale={currentLocaleTag()}
+            locale={currentLocaleTag().toLowerCase()}
+            title={t("risk.calendarHint", { zone: localZone() })}
             aria-label={t("auditWorkbench.rangeCustom")}
             placeholder={t("auditWorkbench.rangeCustom")}
-            value={[
-              model.customRange.from ? new Date(model.customRange.from) : null,
-              model.customRange.to ? new Date(model.customRange.to) : null,
-            ]}
+            allowSingleDateInRange
+            value={
+              startDay
+                ? [startDay, null]
+                : model.range === "custom"
+                  ? [
+                      model.customRange.from ? formatUtcToLocalDate(model.customRange.from) : null,
+                      model.customRange.to ? lastIncludedDay(model.customRange.to) : null,
+                    ]
+                  : [null, null]
+            }
             onChange={(value) => {
               const [from, to] = value;
+              setStartDay(from && !to ? from : null);
+              if (!from && !to) model.setRange("24h");
               if (from && to) {
-                model.setCustomRange(new Date(from).toISOString(), new Date(to).toISOString());
+                const bounds = calendarRangeUTC(from, to);
+                if (bounds) model.setCustomRange(bounds.from, bounds.to);
               }
             }}
             style={{ flexShrink: 0 }}
@@ -711,7 +735,7 @@ function EventRow({
       >
         <Table.Td c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>
           {/* 窄屏只留时刻：日期在分区标题的时间范围内已表达，全量时间戳会把主列挤没。 */}
-          <Text size="xs">
+          <Text size="xs" title={exactTime(event.occurredAt)}>
             {isNarrow ? formatClock(event.occurredAt) : formatTableTime(event.occurredAt)}
           </Text>
         </Table.Td>
@@ -881,7 +905,7 @@ function OperationRow({
         style={{ cursor: "pointer" }}
       >
         <Table.Td c="dimmed" style={{ fontVariantNumeric: "tabular-nums" }}>
-          <Text size="xs">
+          <Text size="xs" title={exactTime(head.occurredAt)}>
             {isNarrow ? formatClock(head.occurredAt) : formatTableTime(head.occurredAt)}
           </Text>
         </Table.Td>

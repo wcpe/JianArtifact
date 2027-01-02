@@ -1,16 +1,16 @@
 // 文件详情：元数据 + 多校验和 + 下载/HTML View + 依赖坐标 + usage 片段可复制。点文件夹时不渲染。
 import { useState } from "react";
 import { useMediaQuery } from "@mantine/hooks";
-import { Button, Card, Code, Group, Select, Stack, Text, Title } from "@mantine/core";
-import { IconDownload, IconExternalLink } from "@tabler/icons-react";
+import { Card, Code, Group, Select, Stack, Text, Title } from "@mantine/core";
 import { useTranslation } from "react-i18next";
 
 import type { AssetSummary, RepoFormat, UsageInfo } from "../../api/types";
-import { assetDownloadUrl, formatBytes } from "../../lib/assetTree";
-import { buildCoordinateSnippets, htmlViewUrl } from "../../lib/coordinates";
+import { formatBytes } from "../../lib/assetTree";
+import { buildCoordinateSnippets } from "../../lib/coordinates";
 import { formatUtcToLocal } from "../../lib/timeFormat";
 import { currentLocaleTag } from "../../i18n/current";
 import { CopyTextButton } from "../CopyTextButton";
+import { WebDownload, WebDirectory } from "./WebTransfer";
 
 interface Props {
   repoName: string;
@@ -23,8 +23,6 @@ interface Props {
 
 export function RepoFileDetail({ repoName, format, asset, usage, showDownload = true }: Props) {
   const { t } = useTranslation();
-  const downloadUrl = assetDownloadUrl(repoName, format, asset.path);
-  const viewUrl = htmlViewUrl(repoName, asset.path);
   const coordinates = buildCoordinateSnippets(format as RepoFormat, asset.path);
 
   return (
@@ -70,29 +68,9 @@ export function RepoFileDetail({ repoName, format, asset, usage, showDownload = 
       <Group gap="xs" wrap="wrap">
         <CopyTextButton value={asset.path} label={t("repoDetail.copyPath")} />
         {showDownload && (
-          <Button
-            size="xs"
-            component="a"
-            href={downloadUrl}
-            target="_blank"
-            rel="noreferrer"
-            leftSection={<IconDownload size={14} />}
-            variant="light"
-          >
-            {t("repoDetail.download")}
-          </Button>
+          <WebDownload repo={repoName} path={asset.path} format={format} size={asset.size} />
         )}
-        <Button
-          size="xs"
-          component="a"
-          href={viewUrl}
-          target="_blank"
-          rel="noreferrer"
-          leftSection={<IconExternalLink size={14} />}
-          variant="light"
-        >
-          {t("repoDetail.htmlView")}
-        </Button>
+        <WebDirectory key={asset.path} repo={repoName} path={asset.path} format={format} />
       </Group>
 
       {/* Maven 制品的多格式依赖坐标卡片（下拉切换 + 复制） */}

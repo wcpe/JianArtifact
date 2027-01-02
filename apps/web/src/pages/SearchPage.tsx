@@ -16,6 +16,7 @@ import {
   Pagination,
   Popover,
   Select,
+  MultiSelect,
   SimpleGrid,
   Stack,
   Text,
@@ -67,6 +68,7 @@ import {
 } from "../lib/searchPackage";
 import {
   buildSearchExpression,
+  expressionParts,
   CHECKSUM_EXTS,
   parseSearchExpression,
   splitCsv,
@@ -74,7 +76,35 @@ import {
 } from "../lib/searchQuery";
 import { currentLocaleTag } from "../i18n/current";
 
-const FORMAT_OPTIONS = ["maven", "raw", "npm"];
+const FORMAT_OPTIONS = ["maven", "raw", "npm", "docker", "cargo", "pypi", "gomod", "nuget"];
+
+// 编辑中的尾逗号、空白和大小写由控件保存，失焦后才采用表达式的规范化展示。
+function CsvFilter({
+  label,
+  placeholder,
+  values,
+  update,
+}: {
+  label: string;
+  placeholder: string;
+  values: string[];
+  update: (items: string[]) => void;
+}) {
+  const [draft, setDraft] = useState<string>();
+  return (
+    <TextInput
+      label={label}
+      placeholder={placeholder}
+      size="xs"
+      value={draft ?? values.join(", ")}
+      onChange={(e) => {
+        setDraft(e.currentTarget.value);
+        update(splitCsv(e.currentTarget.value));
+      }}
+      onBlur={() => setDraft(undefined)}
+    />
+  );
+}
 
 /** 本页唯一的窄屏断点：820px（规格 §3.10 要求同页不并存两套断点）。 */
 const NARROW_QUERY = "(max-width: 51.25em)";
@@ -158,6 +188,7 @@ const SYNTAX_ROWS: [string, string, string][] = [
   ['"my lib"', "search.helpPhrase", "引号内空格不切分"],
   ["repo:maven-releases", "search.helpRepo", "限定仓库（-repo: 排除）"],
   ["format:maven", "search.helpFormat", "限定仓库格式 raw/maven/npm"],
+  ["version:1.0", "search.helpVersion", "指定版本（-version: 排除）"],
   ["ext:jar", "search.helpExt", "按扩展名筛选（-ext:sha1 排除）"],
 ];
 
@@ -280,7 +311,9 @@ export function SearchPage() {
 
   // 确认一次搜索。override 供 suggest 的「包名候选」直接带着候选值发起搜索使用——
   // 那条路径上 setInput 与提交发生在同一帧，读 input 状态会读到旧值。
+  const dismissRef = useRef<() => void>(null);
   const handleSubmit = (override?: string) => {
+    dismissRef.current?.();
     const next = (override ?? input).trim();
     if (!next) {
       return;
@@ -774,6 +807,7 @@ export function SearchPage() {
               候选列表又只存在组件自己的 state 里——换身份时强制重挂即可清空，不必在组件内
               再造一套身份判定。重挂不丢输入：input 由本页持有并继续作为 value 传入。 */}
           <SearchSuggestInput
+            dismissRef={dismissRef}
             key={identity}
             placeholder={t("search.placeholder")}
             value={input}
@@ -811,10 +845,15 @@ export function SearchPage() {
             </Popover.Dropdown>
           </Popover>
           <Button
+            aria-expanded={filtersOpen}
+            aria-controls="search-filters"
             variant={filtersOpen ? "filled" : "light"}
             leftSection={<IconFilter size={14} />}
             rightSection={filtersOpen ? <IconChevronUp size={14} /> : <IconChevronDown size={14} />}
-            onClick={() => setFiltersOpen((o) => !o)}
+            onClick={() => {
+              dismissRef.current?.();
+              setFiltersOpen((o) => !o);
+            }}
           >
             {t("search.filters")}
           </Button>
@@ -823,53 +862,44 @@ export function SearchPage() {
           </Button>
         </Group>
 
-        <Collapse expanded={filtersOpen}>
-          <Paper withBorder radius="md" p="sm">
+        <Collapse id="search-filters" expanded={filtersOpen}>
+          <Paper withBorder radius="md" p="sm" mah="40dvh" style={{ overflowY: "auto" }}>
             <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
-              <Select
-                label={t("search.filterFormat")}
-                placeholder={t("search.filterFormatAll")}
-                data={FORMAT_OPTIONS}
-                value={expr.formats[0] ?? null}
-                onChange={(v) => updateExpr({ formats: v ? [v] : [] })}
-                clearable
-                size="xs"
-              />
-              <TextInput
-                label={t("search.filterRepo")}
-                placeholder={t("search.filterCsvHint")}
-                value={expr.repos.join(", ")}
-                onChange={(e) => updateExpr({ repos: splitCsv(e.currentTarget.value) })}
-                size="xs"
-              />
-              <TextInput
-                label={t("search.filterNotRepo")}
-                placeholder={t("search.filterCsvHint")}
-                value={expr.notRepos.join(", ")}
-                onChange={(e) => updateExpr({ notRepos: splitCsv(e.currentTarget.value) })}
-                size="xs"
-              />
-              <TextInput
-                label={t("search.filterExcludeTerms")}
-                placeholder={t("search.filterCsvHint")}
-                value={expr.excludeTerms.join(", ")}
-                onChange={(e) => updateExpr({ excludeTerms: splitCsv(e.currentTarget.value) })}
-                size="xs"
-              />
-              <TextInput
-                label={t("search.filterIncludeExt")}
-                placeholder={t("search.filterExtHint")}
-                value={expr.exts.join(", ")}
-                onChange={(e) => updateExpr({ exts: splitCsv(e.currentTarget.value) })}
-                size="xs"
-              />
-              <TextInput
-                label={t("search.filterExcludeExt")}
-                placeholder={t("search.filterExtHint")}
-                value={expr.notExts.join(", ")}
-                onChange={(e) => updateExpr({ notExts: splitCsv(e.currentTarget.value) })}
-                size="xs"
-              />
+              {(["formats", "notFormats"] as const).map((key) => (
+                <MultiSelect
+                  key={key}
+                  label={t(key === "formats" ? "search.filterFormat" : "search.filterNotFormat")}
+                  placeholder={key === "formats" ? t("search.filterFormatAll") : undefined}
+                  data={[...new Set([...FORMAT_OPTIONS, ...expr[key]])]}
+                  value={[...new Set(expr[key])]}
+                  onChange={(values) => updateExpr({ [key]: values })}
+                  clearable
+                  size="xs"
+                />
+              ))}
+              {(
+                [
+                  ["repos", "filterRepo"],
+                  ["notRepos", "filterNotRepo"],
+                  ["excludeTerms", "filterExcludeTerms"],
+                  ["exts", "filterIncludeExt"],
+                  ["notExts", "filterExcludeExt"],
+                  ["versions", "filterVersion"],
+                  ["notVersions", "filterNotVersion"],
+                ] as const
+              ).map(([key, label]) => (
+                <CsvFilter
+                  key={key}
+                  label={t(`search.${label}`)}
+                  values={expr[key]}
+                  update={(items) => updateExpr({ [key]: items })}
+                  placeholder={t(
+                    key === "exts" || key === "notExts"
+                      ? "search.filterExtHint"
+                      : "search.filterCsvHint",
+                  )}
+                />
+              ))}
             </SimpleGrid>
             <Checkbox
               mt="sm"
@@ -878,6 +908,21 @@ export function SearchPage() {
               checked={checksumsHidden}
               onChange={(e) => toggleChecksums(e.currentTarget.checked)}
             />
+            <Group gap={6} mt="xs">
+              {expressionParts(expr).map(({ key, index, label }) => (
+                <Button
+                  key={key + "-" + index}
+                  variant="light"
+                  size="compact-xs"
+                  aria-label={t("portal.removeFilter") + " " + label}
+                  style={{ maxWidth: "100%" }}
+                  title={label}
+                  onClick={() => updateExpr({ [key]: expr[key].filter((_, i) => i !== index) })}
+                >
+                  {label} ×
+                </Button>
+              ))}
+            </Group>
           </Paper>
         </Collapse>
 

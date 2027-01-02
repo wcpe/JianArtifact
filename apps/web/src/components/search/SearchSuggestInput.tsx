@@ -18,6 +18,8 @@ import {
   useCallback,
   useEffect,
   useId,
+  useImperativeHandle,
+  type Ref,
   useRef,
   useState,
   type CSSProperties,
@@ -45,6 +47,7 @@ export interface SearchSuggestInputProps {
   onSearch: (value: string) => void;
   /** 确认仓库名候选：调用方写回 `repo:` 表达式，但**不**立即搜索。 */
   onPickRepository: (name: string) => void;
+  dismissRef?: Ref<() => void>;
   placeholder: string;
   style?: CSSProperties;
 }
@@ -55,6 +58,7 @@ export function SearchSuggestInput({
   onSearch,
   onPickRepository,
   placeholder,
+  dismissRef,
   style,
 }: SearchSuggestInputProps) {
   const { t } = useTranslation();
@@ -67,97 +71,67 @@ export function SearchSuggestInput({
   // （例如适配层已把结果放进微任务队列），序号不匹配也不会写进状态。
   const controllerRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
-  // 是否允许为「这一次值变化」发请求。
-  //
-  // 只在用户真的改动输入框时放行，用来挡掉两类非用户来源的变化：
-  //   - 首屏 / 路由跳转把 URL 的 q 同步进输入框（否则进搜索页就自动弹一块候选面板）；
-  //   - 确认候选后父组件回填表达式（否则面板会在 250ms 后自己重新弹出来，而此刻用户
-  //     要的是「继续追加关键词」或「立刻看结果」）。
-  const allowFetchRef = useRef(false);
+  const composing = useRef(false);
+  const [draft, setDraft] = useState<string>();
   const listboxId = useId();
-
+  const timer = useRef<number | undefined>(undefined);
+  const typed = useRef<string | null>(null);
+  // 关闭既撤销计时器也使已进入微任务队列的结果失效。只有下一次真实编辑才允许再次打开。
+  const cancel = useCallback(() => {
+    seqRef.current++;
+    window.clearTimeout(timer.current);
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    typed.current = null;
+  }, []);
   const close = useCallback(() => {
+    cancel();
+    setItems([]);
     setOpen(false);
     setActiveIndex(-1);
-  }, []);
-
-  // 输入变化：去空白后足够长才发请求；否则立刻作废在途请求并清空候选。
+  }, [cancel]);
+  useImperativeHandle(dismissRef, () => close, [close]);
+  useEffect(() => cancel, [cancel]);
   useEffect(() => {
-    // 非用户来源的值变化（URL 同步 / 候选回填）：不发请求，也不弹面板。
-    const fromTyping = allowFetchRef.current;
-    allowFetchRef.current = false;
-    const q = value.trim();
-    const pending = controllerRef.current;
-    if (!fromTyping || q.length < SUGGEST_MIN_CHARS) {
-      // 短输入、清空或非用户变化：不必等防抖，立即收面板并中止上一次
-      // （否则旧候选会在 250ms 后才消失）。
-      seqRef.current += 1;
-      pending?.abort();
-      controllerRef.current = null;
-      setItems([]);
-      setOpen(false);
-      setActiveIndex(-1);
-      return;
-    }
-    const seq = seqRef.current + 1;
-    seqRef.current = seq;
-    // 输入一变就丢掉旧高亮：否则方向键会从「上一个输入的高亮项」继续移动，落到语义不同的候选上。
-    setActiveIndex(-1);
-    const timer = window.setTimeout(() => {
-      // 每次发起前中止上一次：旧请求的响应不再有任何价值。
-      // 必须读 ref 的**当前值**而不是 effect 运行时捕获的快照——连续键入时
-      // 定时器可能晚于 Effect 执行 250ms，届时 ref 已被后续 Effect 更新，
-      // 用旧快照会 abort 一个早已结束的 controller，而在途的新请求跑完全程。
-      controllerRef.current?.abort();
+    if (typed.current !== null && typed.current !== value) close();
+  }, [value, close]);
+
+  const edit = (next: string) => {
+    close();
+    onChange(next);
+    const q = next.trim();
+    if (q.length < SUGGEST_MIN_CHARS) return;
+    typed.current = next;
+    const seq = seqRef.current;
+    timer.current = window.setTimeout(() => {
+      if (seq !== seqRef.current) return;
       const controller = new AbortController();
       controllerRef.current = controller;
-      void suggestSearch({ q, limit: SUGGEST_LIMIT, signal: controller.signal })
-        .then((result) => {
-          // 乱序保护：序号不是最新的一律丢弃（旧响应晚回不得覆盖新候选）。
-          if (seqRef.current !== seq) {
-            return;
-          }
+      void suggestSearch({ q, limit: SUGGEST_LIMIT, signal: controller.signal }).then(
+        (result) => {
+          if (seq !== seqRef.current) return;
           setItems(result.items);
-          // 无候选不弹面板：空列表等于「没有建议」，不渲染占位行。
           setOpen(result.items.length > 0);
-          setActiveIndex(-1);
-        })
-        .catch(() => {
-          if (seqRef.current !== seq) {
-            return;
-          }
-          // suggest 是辅助功能：失败时静默收起，不弹错误——用户仍可直接回车搜索。
-          setItems([]);
-          setOpen(false);
-          setActiveIndex(-1);
-        });
+        },
+        () => {
+          if (seq === seqRef.current) close();
+        },
+      );
     }, SUGGEST_DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer);
-    };
-  }, [value]);
+  };
 
-  // 卸载时中止在途请求。
+  // 防抖期间还没有面板，点击工具条也必须撤销请求。保留鼠标与触屏事件兼容。
   useEffect(() => {
+    const onOutside = (event: Event) => {
+      if (typed.current !== null && !rootRef.current?.contains(event.target as Node)) close();
+    };
+    document.addEventListener("pointerdown", onOutside);
+    document.addEventListener("mousedown", onOutside);
     return () => {
-      controllerRef.current?.abort();
+      document.removeEventListener("pointerdown", onOutside);
+      document.removeEventListener("mousedown", onOutside);
     };
-  }, []);
-
-  // 点击外部收起（规格 §3.9）。用 mousedown 而不是 click：后者在输入框失焦后仍会到达，
-  // 会让「点候选」与「点外部」的判定顺序变得依赖浏览器实现。
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onPointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
-        close();
-      }
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [open, close]);
+  }, [close]);
 
   const pick = (item: SearchSuggestion) => {
     close();
@@ -172,6 +146,7 @@ export function SearchSuggestInput({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (composing.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     switch (event.key) {
       case "ArrowDown":
         if (items.length === 0) {
@@ -198,14 +173,13 @@ export function SearchSuggestInput({
           return;
         }
         // 没有高亮项时回车就是「提交搜索」，与既有行为一致。
+        close();
         onSearch(value);
         return;
       }
       case "Escape":
-        if (open) {
-          event.preventDefault();
-          close();
-        }
+        if (open) event.preventDefault();
+        close();
         return;
       default:
     }
@@ -213,6 +187,9 @@ export function SearchSuggestInput({
 
   const activeId = activeIndex >= 0 ? `${listboxId}-option-${activeIndex}` : undefined;
 
+  useEffect(() => {
+    if (open && activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
+  }, [activeId, open]);
   // 焦点整体离开组件时收起面板（键盘 Tab 走开的主路径）。
   //
   // 只用 mousedown 判断「点击外部」是不够的：键盘用户按 Tab 离开不会产生 mousedown，
@@ -235,11 +212,20 @@ export function SearchSuggestInput({
         // 且 placeholder 会随输入消失。统一用搜索框的既有文案键。
         aria-label={t("search.placeholder")}
         leftSection={<IconSearch size={16} />}
-        value={value}
+        value={draft ?? value}
+        enterKeyHint="search"
+        onCompositionStart={() => {
+          composing.current = true;
+          close();
+        }}
+        onCompositionEnd={(e) => {
+          composing.current = false;
+          setDraft(undefined);
+          edit(e.currentTarget.value);
+        }}
         onChange={(e) => {
-          // 用户键入：放行这一次值变化对应的 suggest 请求。
-          allowFetchRef.current = true;
-          onChange(e.currentTarget.value);
+          if (composing.current) setDraft(e.currentTarget.value);
+          else edit(e.currentTarget.value);
         }}
         onKeyDown={handleKeyDown}
         // 组合框语义：展开态、候选列表与高亮项都要能被读屏软件跟随。

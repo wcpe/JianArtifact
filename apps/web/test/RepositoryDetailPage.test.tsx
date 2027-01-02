@@ -1,6 +1,6 @@
 // 仓库详情集成测试：目录树逐级展开点选文件后渲染详情/使用说明；匿名访问 private 仓库报未认证。
 // 整页固定布局（面板内滚）、未登录仅页眉一个登录入口、客户端发布提示收纳为紧凑小字。
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
@@ -16,6 +16,9 @@ import { AppRoutes } from "../src/app/router";
 import { RepositoryDetailPage } from "../src/pages/RepositoryDetailPage";
 import { formatCount } from "../src/lib/format";
 import { formatUtcToLocalDate } from "../src/lib/timeFormat";
+import { repositoryChanged } from "../src/hooks/useRepositoryRefresh";
+import { readAsyncCache, writeAsyncCache } from "../src/hooks/useAsync";
+import { validRepositoryName } from "../src/lib/repositoryName";
 import { renderWithProviders } from "./harness";
 
 function renderDetail(name: string, authenticated: boolean, query = "") {
@@ -832,4 +835,193 @@ describe("仓库详情", () => {
       }
     });
   });
+});
+
+describe("仓库写入口和空仓接入", () => {
+  it("只有读权限时隐藏上传和发布片段", async () => {
+    renderWithProviders(
+      <Routes>
+        <Route path="/repositories/:name" element={<RepositoryDetailPage />} />
+      </Routes>,
+      {
+        route: "/repositories/maven-releases",
+        authenticated: true,
+        user: MEMBER_USER,
+        token: "mock.jwt.token:user",
+      },
+    );
+    await screen.findByTestId("repo-usage-panel");
+    expect(screen.queryByRole("button", { name: "上传制品" })).toBeNull();
+    expect(screen.queryByTestId("repo-usage-group-publish")).toBeNull();
+    expect(screen.getByText("当前仅可读取，无法发布制品。")).toBeTruthy();
+  });
+  it("代理仓库不引导发布", async () => {
+    renderDetail("npm-proxy", true);
+    await screen.findByTestId("repo-usage-panel");
+    expect(screen.queryByText(/请使用客户端命令发布/)).toBeNull();
+    expect(screen.queryByTestId("repo-usage-group-publish")).toBeNull();
+  });
+  it.each([false, true])("空 Maven 托管仓可复制地址和发布配置，窄屏 %s", async (narrow) => {
+    const mock = narrow ? mockNarrowViewport() : null;
+    try {
+      server.use(
+        http.get("*/api/v1/repositories/:name/tree", () =>
+          HttpResponse.json({ directories: [], files: [] }),
+        ),
+      );
+      renderDetail("maven-releases", true);
+      await screen.findByText("暂无制品");
+      if (narrow) await userEvent.setup().click(await screen.findByTestId("repo-usage-entry"));
+      expect(await screen.findByTestId("repo-usage-group-publish")).toBeTruthy();
+      expect(screen.getByTestId("repo-usage-address").textContent).toContain(
+        "/repository/maven-releases/",
+      );
+    } finally {
+      mock?.mockRestore();
+    }
+  });
+  it("撤销发布权限后刷新即移除已有表单", async () => {
+    let writable = true;
+    const user = userEvent.setup();
+    server.use(
+      http.get("*/api/v1/repositories/:name/usage", () =>
+        HttpResponse.json({ canPublish: writable, format: "maven", type: "hosted", snippets: [] }),
+      ),
+    );
+    renderDetail("maven-releases", true);
+    await user.click(await screen.findByRole("button", { name: "上传制品" }));
+    writable = false;
+    fireEvent(document, new Event("visibilitychange"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "上传制品" })).toBeNull());
+  });
+});
+
+describe("变更后的仓库统计", () => {
+  it("Raw 上传后页头、树和缓存同步，统计拉取失败不误报零并支持重试", async () => {
+    let wrote = false,
+      fail = false;
+    const user = userEvent.setup();
+    server.use(
+      http.get("*/api/v1/repositories", () =>
+        fail
+          ? HttpResponse.json(
+              { error: { code: "internal", message: "模拟统计失败" } },
+              { status: 503 },
+            )
+          : HttpResponse.json({
+              items: [
+                {
+                  id: 1,
+                  name: "raw-hosted",
+                  format: "raw",
+                  type: "hosted",
+                  online: true,
+                  visibility: "private",
+                  artifactCount: wrote ? 33 : 32,
+                  totalSize: wrote ? 1234 : 1231,
+                  createdAt: "2026-01-01T00:00:00Z",
+                },
+              ],
+              total: 1,
+            }),
+      ),
+      http.get("*/api/v1/repositories/:name/tree", () =>
+        HttpResponse.json({
+          directories: [],
+          files: wrote
+            ? [{ path: "uploaded.bin", size: 3, hash: "abcdef", updatedAt: "2026-01-02T00:00:00Z" }]
+            : [],
+        }),
+      ),
+      http.put("*", () => {
+        wrote = true;
+        fail = true;
+        return HttpResponse.json({ path: "uploaded.bin", size: 3, hash: "abcdef" });
+      }),
+    );
+    renderDetail("raw-hosted", true);
+    await screen.findByText("32");
+    await user.click(await screen.findByRole("button", { name: "上传制品" }));
+    const picker = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await user.upload(picker, new File(["XYZ"], "uploaded.bin"));
+    await screen.findByText("uploaded.bin");
+    expect(await screen.findByTestId("repo-stats-error")).toBeTruthy();
+    expect(screen.getByText("32")).toBeTruthy();
+    fail = false;
+    await user.click(within(screen.getByTestId("repo-stats-error")).getByRole("button"));
+    expect(await screen.findByText("33")).toBeTruthy();
+    expect(screen.queryByTestId("repo-stats-error")).toBeNull();
+  });
+});
+
+it("变更后的新树和统计不会被迟到的旧响应覆盖，旧列表缓存一并失效", async () => {
+  const user = userEvent.setup();
+  let delayed = false;
+  let waiting = 0;
+  let unblock = () => {};
+  const blocked = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  const wait = async () => {
+    if (delayed) {
+      waiting++;
+      await blocked;
+      return "old";
+    }
+    return "current";
+  };
+  let count = 45;
+  server.use(
+    http.get("*/api/v1/repositories", async () => {
+      const gen = await wait();
+      return HttpResponse.json({
+        items: [
+          {
+            id: 1,
+            name: "raw-hosted",
+            type: "hosted",
+            format: "raw",
+            visibility: "private",
+            online: true,
+            createdAt: "2025-01-01",
+            artifactCount: gen === "old" ? 10 : count,
+            totalSize: 55,
+          },
+        ],
+        total: 1,
+      });
+    }),
+    http.get("*/api/v1/repositories/:name/tree", async () =>
+      HttpResponse.json({
+        directories: [],
+        files: [
+          { path: (await wait()) + "-list.bin", size: 7, hash: "abcdef", updatedAt: "2025-01-01" },
+        ],
+      }),
+    ),
+  );
+  renderDetail("raw-hosted", true);
+  await screen.findByText("45");
+  await screen.findByText("current-list.bin");
+  writeAsyncCache("repositories:all:name:asc:1", { count: 45 });
+  delayed = true;
+  try {
+    act(() => repositoryChanged());
+    await waitFor(() => expect(waiting).toBeGreaterThanOrEqual(2));
+    expect(readAsyncCache("repositories:all:name:asc:1")).toBeNull();
+    count = 64;
+    delayed = false;
+    act(() => repositoryChanged());
+    await screen.findByText("64");
+  } finally {
+    unblock();
+  }
+  await user.tab();
+  expect(screen.queryByText("old-list.bin")).toBeNull();
+  expect(screen.getByText("64")).toBeTruthy();
+});
+it("仓库主名、别名和重命名保留合法字符，禁止路径分隔符与控制字符", () => {
+  expect(validRepositoryName("团队 repo + qa")).toBe(true);
+  for (const bad of [" ", ".", "..", "a/b", "a\\b", "a\nb"])
+    expect(validRepositoryName(bad)).toBe(false);
 });

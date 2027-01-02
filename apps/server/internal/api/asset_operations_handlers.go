@@ -32,11 +32,18 @@ func (h *Handlers) ApplyRepositoryAssetOperation(c *gin.Context, name RepoNamePa
 		writeAssetOperationError(c, http.StatusBadRequest, "bad_request", "overrideReason 必填且长度不得超过 512", operationID)
 		return
 	}
+	if req.Revision != nil && len(*req.Revision) != 64 {
+		writeAssetOperationError(c, http.StatusBadRequest, "bad_request", "无效的预览版本", operationID)
+		return
+	}
 	action := assetOperationAction(domain.AssetOperationAction(req.Action))
 	op := domain.AssetOperation{
 		Action:  domain.AssetOperationAction(req.Action),
 		Targets: make([]domain.AssetOperationTarget, 0, len(req.Targets)),
 		Audit:   h.assetOperationAudit(c, action, string(name), strings.TrimSpace(req.OverrideReason)),
+	}
+	if req.Revision != nil {
+		op.Revision = *req.Revision
 	}
 	if req.DestinationPath != nil {
 		op.DestinationPath = *req.DestinationPath
@@ -160,4 +167,40 @@ func mapLegacyBatchDelete(req BatchDeleteAssetsRequest) domain.AssetOperation {
 		targets = append(targets, domain.AssetOperationTarget{Type: domain.AssetTargetRawPath, Path: strings.TrimSpace(p)})
 	}
 	return domain.AssetOperation{Action: domain.AssetOperationDelete, Targets: targets}
+}
+
+// PreviewRepositoryDeletion 与删除接口执行相同的管理员检查，不返回授权主体或登录数据。
+func (h *Handlers) PreviewRepositoryDeletion(c *gin.Context, name RepoNameParam) {
+	if _, ok := requireAdmin(c); !ok {
+		return
+	}
+	var req DeletePreviewRequest
+	if !bindJSON(c, &req) {
+		return
+	}
+	var plan *domain.DeletePreview
+	var err error
+	switch {
+	case req.Scope == "repository" && req.Targets == nil:
+		plan, err = h.repos.PreviewDelete(name)
+	case req.Scope == "assets" && req.Targets != nil:
+		if h.assets == nil {
+			writeDomainErr(c, domain.ErrConflict)
+			return
+		}
+		targets := make([]domain.AssetOperationTarget, 0, len(*req.Targets))
+		for _, v := range *req.Targets {
+			targets = append(targets, domain.AssetOperationTarget{Type: domain.AssetOperationTargetType(v.Type), Path: v.Path})
+		}
+		plan, err = h.assets.PreviewDelete(name, targets)
+	default:
+		writeDomainErr(c, domain.ErrValidation)
+		return
+	}
+	if err != nil {
+		writeDomainErr(c, err)
+		return
+	}
+	c.Header("Cache-Control", "no-store")
+	c.JSON(http.StatusOK, plan)
 }

@@ -109,16 +109,16 @@ export function TokensPage() {
       .finally(() => setCreating(false));
   });
 
-  const handleDelete = (id: number) => {
+  const handleRevoke = (id: number, name: string) => {
     confirmDanger({
-      title: t("common.delete"),
-      message: t("tokens.deleteConfirm"),
-      confirmLabel: t("common.delete"),
+      title: t("tokens.revoke"),
+      message: t("tokens.deleteConfirm", { name }),
+      confirmLabel: t("tokens.revoke"),
       cancelLabel: t("common.cancel"),
       onConfirm: () => {
         deleteToken(id)
           .then(() => {
-            notifySuccess(t("common.deleted"));
+            notifySuccess(t("tokens.revoked"));
             state.reload();
           })
           .catch(notifyError);
@@ -247,10 +247,10 @@ export function TokensPage() {
                             variant="subtle"
                             color="red"
                             leftSection={<IconTrash size={14} />}
-                            onClick={() => handleDelete(token.id)}
-                            aria-label={t("common.delete")}
+                            onClick={() => handleRevoke(token.id, token.name)}
+                            aria-label={t("tokens.revokeNamed", { name: token.name })}
                           >
-                            {t("tokens.revoke", { defaultValue: "吊销" })}
+                            {t("tokens.revoke")}
                           </Button>
                         );
                         return (

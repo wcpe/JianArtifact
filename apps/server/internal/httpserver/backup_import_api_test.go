@@ -131,6 +131,7 @@ func TestBackupImportCreatesQueuedRecord(t *testing.T) {
 	if err := json.Unmarshal(body, &rec); err != nil {
 		t.Fatalf("解析导入响应：%v（原文 %s）", err, body)
 	}
+	env.assertAccepted(t, "backup.import", rec.ImportId)
 	if rec.ImportId == "" {
 		t.Fatal("导入响应缺少 importId")
 	}
@@ -299,6 +300,7 @@ func startImport(t *testing.T, env *backupEnv, token, sourceURL string, overwrit
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		t.Fatalf("解析导入响应：%v（原文 %s）", err, raw)
 	}
+	env.assertAccepted(t, "backup.import", rec.ImportId)
 	if rec.ImportId == "" {
 		t.Fatal("导入响应缺少 importId")
 	}

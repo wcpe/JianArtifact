@@ -389,3 +389,20 @@ func hasUsageGroup(snippets []UsageSnippet, group string) bool {
 	}
 	return false
 }
+
+func TestUsageEscapesRepositoryName(t *testing.T) {
+	for _, format := range []string{"maven", "raw", "npm"} {
+		repo := &repository.Repository{Name: "demo one中文", Format: format, Type: "hosted"}
+		for _, v := range buildUsage(repo, "https://example.test", "en") {
+			if strings.Contains(v.Code, repo.Name) {
+				t.Errorf("raw name in %s", v.Code)
+			}
+			if strings.Contains(v.Code, "https://example.test/") && !strings.Contains(v.Code, "demo%20one%E4%B8%AD%E6%96%87") {
+				t.Errorf("unescaped URL: %s", v.Code)
+			}
+			if strings.HasPrefix(v.Code, "mvn deploy ") && len(strings.Fields(v.Code)) != 3 {
+				t.Errorf("invalid CLI boundary: %s", v.Code)
+			}
+		}
+	}
+}

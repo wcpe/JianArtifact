@@ -14,14 +14,15 @@ import {
   Title,
   UnstyledButton,
 } from "@mantine/core";
-import { IconArrowLeft, IconDownload, IconExternalLink } from "@tabler/icons-react";
+import { IconArrowLeft, IconExternalLink } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { SearchPackage, SearchPackageFile, SearchPackageVersion } from "../../api/endpoints";
-import { assetDownloadUrl, formatBytes } from "../../lib/assetTree";
+import { WebDownload } from "../repo/WebTransfer";
+import { formatBytes } from "../../lib/assetTree";
 import { fileKey, precisionMeta } from "../../lib/searchPackage";
-import { formatUtcToLocal } from "../../lib/timeFormat";
+import { exactTime, formatUtcToLocal } from "../../lib/timeFormat";
 import { CopyTextButton } from "../CopyTextButton";
 
 /** 元数据行：左标签右值，值允许换行（路径 / 哈希会很长）。 */
@@ -61,7 +62,6 @@ export function SearchDetailPanel({
 }: SearchDetailPanelProps) {
   const { t } = useTranslation();
   const meta = precisionMeta(version?.precision);
-  const downloadUrl = assetDownloadUrl(file.repository, "", file.path);
   // SHA1 截断显示：完整值在 title 与复制按钮里，列表里不必占满一行。
   const sha1 = file.sha1 ?? "";
   const sha1Short = sha1.length > 16 ? `${sha1.slice(0, 16)}…` : sha1 || "—";
@@ -148,7 +148,9 @@ export function SearchDetailPanel({
             <Text size="xs">{formatBytes(file.size)}</Text>
           </MetaRow>
           <MetaRow label={t("search.detailUpdated")}>
-            <Text size="xs">{formatUtcToLocal(file.updatedAt)}</Text>
+            <Text size="xs" title={exactTime(file.updatedAt)}>
+              {formatUtcToLocal(file.updatedAt)}
+            </Text>
           </MetaRow>
           <MetaRow label={t("search.detailSha1")}>
             <Group gap={6} wrap="nowrap">
@@ -168,17 +170,7 @@ export function SearchDetailPanel({
       </Paper>
 
       <Group gap="xs" wrap="wrap">
-        <Button
-          component="a"
-          href={downloadUrl}
-          target="_blank"
-          rel="noreferrer"
-          size="xs"
-          variant="light"
-          leftSection={<IconDownload size={14} />}
-        >
-          {t("repoDetail.download")}
-        </Button>
+        <WebDownload repo={file.repository} path={file.path} size={file.size} />
         {/* 带命中路径进仓库详情，进仓库后直接定位到该文件。 */}
         <Button
           size="xs"
@@ -229,19 +221,7 @@ export function SearchDetailPanel({
                     </Text>
                   </Group>
                 </UnstyledButton>
-                <Button
-                  component="a"
-                  href={assetDownloadUrl(item.repository, "", item.path)}
-                  target="_blank"
-                  rel="noreferrer"
-                  size="compact-xs"
-                  variant="subtle"
-                  leftSection={<IconDownload size={12} />}
-                  aria-label={`${t("repoDetail.download")} ${item.name}`}
-                  style={{ flexShrink: 0 }}
-                >
-                  {t("repoDetail.download")}
-                </Button>
+                <WebDownload repo={item.repository} path={item.path} size={item.size} compact />
               </Group>
             );
           })}

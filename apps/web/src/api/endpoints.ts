@@ -3,12 +3,15 @@
 import {
   deleteProtocolAsset,
   postProtocolForm,
-  putProtocolAsset,
+  requestDownload,
   request,
   requestBinary,
 } from "./client";
+import type { components } from "@jianartifact/devmock/schema";
 import type {
   AssetOperationInput,
+  DeletePreview,
+  AssetOperationTarget,
   AssetOperationResponse,
   AcknowledgeAuditAttentionResponse,
   AclEntry,
@@ -543,7 +546,10 @@ export function updateRepository(
     cacheRetentionDays?: number;
   },
 ): Promise<Repository> {
-  return request<Repository>(`/repositories/${name}`, { method: "PATCH", body: patch });
+  return request<Repository>(`/repositories/${encodeURIComponent(name)}`, {
+    method: "PATCH",
+    body: patch,
+  });
 }
 
 /**
@@ -558,18 +564,36 @@ export function renameRepository(name: string, newName: string): Promise<Reposit
   });
 }
 
-export function deleteRepository(name: string): Promise<void> {
-  return request<void>(`/repositories/${name}`, { method: "DELETE" });
+export function previewDeletion(
+  name: string,
+  targets: AssetOperationTarget[] | undefined,
+  signal: AbortSignal,
+): Promise<DeletePreview> {
+  return request<DeletePreview>("/repositories/" + encodeURIComponent(name) + "/delete-preview", {
+    method: "POST",
+    body: targets ? { scope: "assets", targets } : { scope: "repository" },
+    signal,
+  });
+}
+
+export function deleteRepository(name: string, revision?: string): Promise<void> {
+  return request<void>("/repositories/" + encodeURIComponent(name), {
+    method: "DELETE",
+    query: { revision },
+  });
 }
 
 /** 设置仓库 online/offline 状态（仅管理员；本地运维状态，不参与复制）。 */
 export function setRepositoryOnline(name: string, online: boolean): Promise<Repository> {
-  return request<Repository>(`/repositories/${name}/online`, { method: "PUT", body: { online } });
+  return request<Repository>(`/repositories/${encodeURIComponent(name)}/online`, {
+    method: "PUT",
+    body: { online },
+  });
 }
 
 /** 手动重测仓库上游连接（仅管理员；仅 online proxy 可重测），返回最新状态。 */
 export function recheckConnection(name: string): Promise<ConnectionStatus> {
-  return request<ConnectionStatus>(`/repositories/${name}/recheck-connection`, {
+  return request<ConnectionStatus>(`/repositories/${encodeURIComponent(name)}/recheck-connection`, {
     method: "POST",
   });
 }
@@ -619,11 +643,14 @@ export function getUpstreamHealthRecent(name: string, limit = 50): Promise<Upstr
 }
 
 export function getAcl(name: string): Promise<AclList> {
-  return request<AclList>(`/repositories/${name}/acl`);
+  return request<AclList>(`/repositories/${encodeURIComponent(name)}/acl`);
 }
 
 export function setAcl(name: string, items: AclEntry[]): Promise<AclList> {
-  return request<AclList>(`/repositories/${name}/acl`, { method: "PUT", body: { items } });
+  return request<AclList>(`/repositories/${encodeURIComponent(name)}/acl`, {
+    method: "PUT",
+    body: { items },
+  });
 }
 
 export interface AssetQuery extends Pagination {
@@ -632,7 +659,7 @@ export interface AssetQuery extends Pagination {
 
 /** 制品浏览：分页列出仓库内 asset 路径/大小/hash/更新时间，支持前缀过滤。 */
 export function listRepositoryAssets(name: string, params: AssetQuery = {}): Promise<AssetList> {
-  return request<AssetList>(`/repositories/${name}/assets`, {
+  return request<AssetList>(`/repositories/${encodeURIComponent(name)}/assets`, {
     query: { page: params.page, page_size: params.page_size, prefix: params.prefix },
   });
 }
@@ -675,22 +702,55 @@ export async function listAllRepositoryAssets(
 
 /** 使用说明：据 format/type 返回 curl/mvn/npm 客户端配置片段。 */
 export function getRepositoryUsage(name: string): Promise<UsageInfo> {
-  return request<UsageInfo>(`/repositories/${name}/usage`);
+  return request<UsageInfo>(`/repositories/${encodeURIComponent(name)}/usage`);
 }
 
-/** Raw hosted 协议上传（PUT /repository/{name}/{path}）。 */
+// 原生协议禁止使用 Web 会话；管理端必须经契约中的独立文件端点传输。
+function webContentPath(repo: string, path: string) {
+  return "/repositories/" + encodeURIComponent(repo) + "/content?" + new URLSearchParams({ path });
+}
 export function uploadRawAsset(
   repo: string,
   path: string,
   file: File,
-): Promise<{ repository: string; path: string; hash: string; size: number; contentType: string }> {
-  const enc = path
-    .split("/")
-    .filter(Boolean)
-    .map((s) => encodeURIComponent(s))
-    .join("/");
-  const url = `/repository/${encodeURIComponent(repo)}/${enc}`;
-  return putProtocolAsset(url, file, file.type || "application/octet-stream");
+): Promise<components["schemas"]["WebRawUploadResult"]> {
+  return requestBinary(webContentPath(repo, path), {
+    body: file,
+    contentType: file.type || "application/octet-stream",
+    redirect: "error",
+    timeoutMs: 15 * 60 * 1000,
+  });
+}
+
+export interface DownloadTarget {
+  createWritable(): Promise<WritableStream<Uint8Array>>;
+}
+
+export async function downloadWebArtifact(
+  repo: string,
+  path: string,
+  target?: DownloadTarget,
+  signal = AbortSignal.timeout(30 * 60 * 1000),
+) {
+  return requestDownload(webContentPath(repo, path), signal, async (response) => {
+    if (target) {
+      const stream = await target.createWritable();
+      await response.body!.pipeTo(stream, { signal });
+      return;
+    }
+    // 普通下载由浏览器的 Blob 存储接管，不拼接 JS 字节数组。下载名称只取末段。
+    const file = await response.blob();
+    if (signal.aborted) return;
+    const href = URL.createObjectURL(file);
+    try {
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = path.split("/").at(-1) || "download";
+      a.click();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(href), 60000);
+    }
+  });
 }
 
 /** 协议层删除制品（DELETE /repository/{name}/{path}；元数据删除，blob 内容保留）。 */
@@ -2497,7 +2557,7 @@ export async function markSecurityCaseRead(
 ): Promise<void> {
   return request(`/security/cases/${encodeURIComponent(caseId)}/read`, {
     method: "PUT",
-    body: JSON.stringify(body),
+    body,
   });
 }
 

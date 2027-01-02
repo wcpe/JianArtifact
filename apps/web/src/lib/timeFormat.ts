@@ -44,3 +44,34 @@ export function formatUtcToLocalDate(value: string | null | undefined): string {
   if (!date) return typeof value === "string" ? value : "";
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
+
+/** 日期选择器以本地自然日为准，传给后端的是 UTC 半开边界。 */
+export const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+export function localMidnight(day: string, offset = 0): Date | null {
+  const match = /^(\d{4})-(\d\d)-(\d\d)$/.exec(day);
+  if (!match) return null;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  if (
+    date.getFullYear() !== Number(match[1]) ||
+    date.getMonth() + 1 !== Number(match[2]) ||
+    date.getDate() !== Number(match[3])
+  )
+    return null;
+  if (offset) date.setDate(date.getDate() + offset);
+  return date;
+}
+export function calendarRangeUTC(start: string, end: string) {
+  const a = localMidnight(start),
+    b = localMidnight(end, 1);
+  return a && b && a < b ? { from: a.toISOString(), to: b.toISOString() } : null;
+}
+export function lastIncludedDay(end: string) {
+  const date = parseUtc(end);
+  return date ? formatUtcToLocalDate(new Date(date.getTime() - 1).toISOString()) : "";
+}
+export function exactTime(value: string | null | undefined) {
+  const date = parseUtc(value);
+  return date
+    ? formatUtcToLocal(value) + " (" + localZone() + ") · " + date.toISOString()
+    : undefined;
+}
