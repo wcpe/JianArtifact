@@ -16,7 +16,7 @@ require (
 	github.com/jmoiron/sqlx v1.4.0
 	github.com/klauspost/compress v1.20.2
 	github.com/minio/minio-go/v7 v7.4.1
-	github.com/oapi-codegen/runtime v1.9.1
+	github.com/oapi-codegen/runtime v1.11.0
 	github.com/vjeantet/ldapserver v1.0.1
 	golang.org/x/crypto v0.60.0
 	golang.org/x/net v0.64.0
