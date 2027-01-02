@@ -5,6 +5,16 @@
   "description": "JianArtifact monorepo（前端管理端 + 共享包），后端见 apps/server（Go）。",
   "license": "MIT",
   "packageManager": "pnpm@9.12.0",
+  "pnpm": {
+    "overrides": {
+      "cross-spawn@>=7 <7.1.1": "7.1.1",
+      "es-toolkit@>=1.26 <1.53.1": "1.54.0",
+      "js-yaml@>=4 <4.3.3": "4.3.3",
+      "parse5@>=8 <8.1.1": "8.1.1",
+      "source-map-js@>=1 <1.2.2": "1.2.2",
+      "undici@>=8 <8.12.2": "8.14.1"
+    }
+  },
   "engines": {
     "node": ">=22"
   },
