@@ -14,6 +14,22 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && strings.HasPrefix(os.Args[1], "container-") {
+		if os.Getenv("JIAN_TEST_PRIVATE_SETTING") != "" {
+			os.Exit(11)
+		}
+		if RestrictContainerWorker() != nil {
+			os.Exit(9)
+		}
+		os.Args[1] = strings.TrimPrefix(os.Args[1], "container-")
+		if os.Args[1] == "layer-worker" {
+			n, err := strconv.ParseInt(os.Args[2], 10, 64)
+			if err != nil || LayerWorker(os.Stdin, os.Stdout, n) != nil {
+				os.Exit(10)
+			}
+			os.Exit(0)
+		}
+	}
 	if len(os.Args) != 3 || os.Args[1] != "scan-worker" {
 		os.Exit(m.Run())
 	}
@@ -55,6 +71,11 @@ func TestLinuxSandbox(t *testing.T) {
 	if os.Getenv("JIAN_TEST_SYSTEMD") != "1" {
 		t.Skip("本用例需要非 root systemd 用户服务")
 	}
+	checkLinuxSandbox(t)
+}
+
+func checkLinuxSandbox(t *testing.T) {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

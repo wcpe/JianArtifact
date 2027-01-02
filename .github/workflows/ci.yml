@@ -159,6 +159,10 @@ jobs:
         run: task gate:deployment
       - name: 后端静态检查
         run: task gate:go-static
+      - name: 验证 Linux 容器扫描隔离与失败拒绝
+        run: |
+          test "$(id -u)" != 0
+          CGO_ENABLED=0 go -C apps/server test -count=1 -run '^TestContainer' ./internal/contentscan
 
   # 测试分片共用 server:shard，新增包自动归入第 4 片。
   # 目前 4 片（api / repository / domain / 其余），最慢分片决定后端测试墙上时间。
