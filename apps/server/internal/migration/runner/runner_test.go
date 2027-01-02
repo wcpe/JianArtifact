@@ -66,6 +66,7 @@ func setupWithOnlineHTTP(t *testing.T, onlineHTTP *upstream.Client) (*domain.Mig
 func writeBundle(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[{"name":"raw-data","format":"raw","type":"hosted"}]}`
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
@@ -178,6 +179,7 @@ func TestRunnerConflictSkip(t *testing.T) {
 func TestRunnerConflictSkipCoversMetadataPaths(t *testing.T) {
 	mig, assets, repos, _, _ := setup(t)
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[{"name":"raw-data","format":"raw","type":"hosted"}]}`
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)

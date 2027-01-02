@@ -122,7 +122,7 @@ func (s *MigrationService) OfflineIndexStatus(root string) (*repository.OfflineD
 	}
 	meta, err := s.offlineScan.Status(root)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, mapDiscoverErr(err)
 	}
 	counts := map[string]int64{}
 	if meta.Status == repository.OfflineIndexReady {
@@ -131,6 +131,7 @@ func (s *MigrationService) OfflineIndexStatus(root string) (*repository.OfflineD
 			counts = c
 		}
 	}
+	meta.RootPath = root
 	return meta, counts, nil
 }
 
@@ -530,7 +531,7 @@ func (s *MigrationService) Discover(ctx context.Context, in MigrationDiscoverInp
 	if in.SourceType == repository.MigrationSourceOfflineDir && s.offlineIndex != nil && cfg.Path != "" {
 		p, ok, err := offindex.PlanFromIndex(s.offlineIndex, cfg.Path, cfg.IncludeRepositories, cfg.RepositoryFormats, cfg.RepositoryTypes)
 		if err != nil {
-			return nil, err
+			return nil, mapDiscoverErr(err)
 		}
 		if ok {
 			plan = p

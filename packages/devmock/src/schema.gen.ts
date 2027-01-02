@@ -5048,7 +5048,7 @@ export interface components {
             sourceRef: string;
         };
         MigrationOfflineSourceConfig: {
-            /** @description 离线目录或离线导出包路径。 */
+            /** @description 离线来源相对于部署目录 JIAN_MIGRATION_OFFLINE_ROOT 的路径，或该目录以内的绝对路径。未配置部署目录时拒绝离线发现。 */
             path: string;
         };
         MigrationPlanRepository: {

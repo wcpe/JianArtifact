@@ -16,6 +16,7 @@ func TestRunnerCreatesProxyBeforeGroupFromMigrationPlan(t *testing.T) {
 	mig, _, repos, _, _ := setup(t)
 	repos.SetEnabledFormats(formats.New(formats.Known...))
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[
 		{"name":"raw-source","format":"raw","type":"hosted"},
 		{"name":"docker-proxy","format":"docker","type":"proxy","remoteUrl":"https://registry.example"},
@@ -71,6 +72,7 @@ func TestRunnerStartRejectsIncompleteProxyPlanBeforeWriting(t *testing.T) {
 	mig, _, repos, _, _ := setup(t)
 	repos.SetEnabledFormats(formats.New(formats.Known...))
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[{"name":"docker-proxy","format":"docker","type":"proxy"}]}`
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
@@ -94,6 +96,7 @@ func TestRunnerStartRejectsIncompleteProxyPlanBeforeWriting(t *testing.T) {
 func TestRunnerStartRejectsDisabledFormatBeforeWriting(t *testing.T) {
 	mig, _, repos, _, _ := setup(t)
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[{"name":"docker-proxy","format":"docker","type":"proxy","remoteUrl":"https://registry.example"}]}`
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
@@ -118,6 +121,7 @@ func TestRunnerMigratesGoProxyConfigWithoutCacheAssets(t *testing.T) {
 	mig, assets, repos, _, _ := setup(t)
 	repos.SetEnabledFormats(formats.New(formats.Known...))
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[{"name":"go-proxy","format":"gomod","type":"proxy","remoteUrl":"https://proxy.example"}]}`
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)

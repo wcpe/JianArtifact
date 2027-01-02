@@ -16,6 +16,7 @@ import (
 
 func TestOfflineDirPreservesTrustedProxyAndGroupConfig(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	for _, name := range []string{"docker-proxy", "docker-group"} {
 		if err := os.MkdirAll(filepath.Join(root, "repositories", name, "content"), 0o755); err != nil {
 			t.Fatal(err)

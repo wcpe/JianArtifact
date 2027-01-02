@@ -11,6 +11,7 @@ import (
 
 func TestOfflineDirFixture(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	// repositories/maven-releases
 	repo := filepath.Join(root, "repositories", "maven-releases")
 	mustWrite(t, filepath.Join(repo, ".format"), []byte("maven2"))
@@ -55,6 +56,7 @@ func TestOfflineDirMissing(t *testing.T) {
 
 func TestOfflineDirNexusBlobStore(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	// content/vol-01/chap-01/{uuid}.properties + .bytes
 	chap := filepath.Join(root, "content", "vol-01", "chap-01")
 	if err := os.MkdirAll(chap, 0o755); err != nil {

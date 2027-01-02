@@ -8,7 +8,7 @@ JianArtifact 是自托管、单二进制交付的多格式制品仓库，提供�
 
 - Raw、Maven、npm、Docker/OCI、Cargo、PyPI、Go modules、NuGet 等制品托管、代理和聚合；
 - 管理端、原生协议端点、用户/仓库/ACL 和 API Token；
-- Nexus OSS 在线 REST、离线目录和离线包迁移；
+- Nexus OSS 在线 REST、离线目录和离线包迁移。离线扫描、索引和实际读取使用同一[目录授权机制](adr/0039-offline-migration-root.md)。
 - SQLite 元数据、默认本地或可选 S3 blob、单实例部署，以及以一致性备份包为单位的备份与搬迁。
 
 它不是 CI/CD 平台、代码托管平台、制品构建器或公共 SaaS。

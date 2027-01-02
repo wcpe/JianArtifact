@@ -707,7 +707,6 @@ func TestMigrationAPIDirectURLPersistsEncryptedBasicAuth(t *testing.T) {
 }
 
 func TestMigrationAPIPersistsRequestPrincipalForCreateAndDiscover(t *testing.T) {
-	t.Parallel()
 	e := newTestEnv(t)
 	var boot api.LoginResponse
 	if code := e.do(t, http.MethodPost, "/api/v1/auth/bootstrap", "", api.BootstrapRequest{Username: "migration-admin", Password: "admin-pass-123"}, &boot); code != http.StatusCreated {
@@ -726,6 +725,7 @@ func TestMigrationAPIPersistsRequestPrincipalForCreateAndDiscover(t *testing.T) 
 	assertPersistedMigrationPrincipal(t, createdTask, "migration-admin")
 
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(`{"repositories":[]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -781,7 +781,6 @@ func itoa64(id int64) string {
 
 // TestMigrationDiscoverAPI 覆盖 discover 落库 planned、坏路径不落库、非 admin 403。
 func TestMigrationDiscoverAPI(t *testing.T) {
-	t.Parallel()
 	e := newTestEnv(t)
 
 	var boot api.LoginResponse
@@ -792,6 +791,7 @@ func TestMigrationDiscoverAPI(t *testing.T) {
 	adminToken := boot.Token
 
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	// 最小 offline bundle
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(`{"repositories":[{"name":"raw-data","format":"raw","type":"hosted"}]}`), 0o644); err != nil {
 		t.Fatal(err)

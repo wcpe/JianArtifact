@@ -232,13 +232,6 @@ func validateSourceURL(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-func requirePath(path string) error {
-	if path == "" {
-		return &ErrInvalidConfig{Msg: "sourceConfig.path 不能为空"}
-	}
-	return nil
-}
-
 func requireURL(u string) error {
 	if u == "" {
 		return &ErrInvalidConfig{Msg: "online_rest 来源基址为空"}

@@ -1,11 +1,13 @@
 package discover
 
 import (
-	"bufio"
 	"context"
-	"os"
-	"path/filepath"
+	"errors"
+	"io/fs"
+	"path"
 	"strings"
+
+	"github.com/wcpe/jianartifact/apps/server/internal/migration/offline"
 )
 
 // OfflineDir 扫描离线源。支持两种布局：
@@ -26,59 +28,23 @@ type OfflineDir struct{}
 
 // Discover 实现 Source。
 func (OfflineDir) Discover(ctx context.Context, cfg Config) (Plan, error) {
-	_ = ctx
-	if err := requirePath(cfg.Path); err != nil {
-		return Plan{}, err
-	}
-	root := cfg.Path
-	st, err := os.Stat(root)
+	src, err := offline.Open(cfg.Path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return Plan{}, &ErrInvalidConfig{Msg: "离线目录不存在"}
-		}
-		return Plan{}, &ErrInvalidConfig{Msg: "无法访问离线目录"}
+		return Plan{}, &ErrInvalidConfig{Msg: err.Error()}
 	}
-	if !st.IsDir() {
-		return Plan{}, &ErrInvalidConfig{Msg: "离线路径须为目录"}
+	defer src.Close()
+	dir, isBlob, err := src.BlobDir()
+	if err != nil {
+		return Plan{}, &ErrInvalidConfig{Msg: "离线来源布局无效"}
 	}
-
-	// Nexus blob store：path 为 .../blobs/default 或 .../blobs/default/content 的父
-	if isNexusBlobStore(root) {
-		return discoverNexusBlobStore(root, cfg.IncludeRepositories, cfg.RepositoryFormats, cfg.RepositoryTypes, cfg.RepositoryConfigs)
+	if isBlob {
+		return discoverNexusBlobStore(ctx, src, dir, cfg)
 	}
-
-	return discoverFixtureDir(root, cfg.IncludeRepositories, cfg.RepositoryFormats, cfg.RepositoryTypes, cfg.RepositoryConfigs)
+	return discoverFixtureDir(ctx, src, cfg)
 }
 
-func isNexusBlobStore(root string) bool {
-	// 常见：.../blobs/default 下有 content/vol-*
-	content := filepath.Join(root, "content")
-	if st, err := os.Stat(content); err == nil && st.IsDir() {
-		entries, _ := os.ReadDir(content)
-		for _, e := range entries {
-			if e.IsDir() && strings.HasPrefix(e.Name(), "vol-") {
-				return true
-			}
-		}
-	}
-	// 直接传入 content 目录
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), "vol-") {
-			return true
-		}
-	}
-	return false
-}
-
-func discoverNexusBlobStore(root string, include []string, formats, types map[string]string, configs map[string]TargetRepositoryConfig) (Plan, error) {
-	contentRoot := root
-	if st, err := os.Stat(filepath.Join(root, "content")); err == nil && st.IsDir() {
-		contentRoot = filepath.Join(root, "content")
-	}
+func discoverNexusBlobStore(ctx context.Context, src *offline.Source, contentRoot string, cfg Config) (Plan, error) {
+	include, formats, types, configs := cfg.IncludeRepositories, cfg.RepositoryFormats, cfg.RepositoryTypes, cfg.RepositoryConfigs
 	allow := includeSet(include)
 	// 真机 blob 极大：必须带 include，否则拒绝全盘扫描以免卡住
 	if len(allow) == 0 {
@@ -88,17 +54,18 @@ func discoverNexusBlobStore(root string, include []string, formats, types map[st
 		return Plan{}, &ErrInvalidConfig{Msg: "Nexus blob store 缺少可信 repositoryFormats 映射"}
 	}
 
-	repos := make([]string, 0, len(allow))
-	for name := range allow {
-		repos = append(repos, name)
-	}
-	assets, err := EnumerateNexusBlobAssets(contentRoot, repos)
-	if err != nil {
-		return Plan{}, &ErrInvalidConfig{Msg: "扫描 blob store 失败: " + err.Error()}
-	}
 	counts := map[string]int64{}
-	for _, a := range assets {
-		counts[a.Repo]++
+	err := src.WalkBlobs(ctx, contentRoot, func(b offline.Blob, ok bool) error {
+		if ok && allow[b.Repo] {
+			counts[b.Repo]++
+		}
+		return nil
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return Plan{}, ctx.Err()
+		}
+		return Plan{}, &ErrInvalidConfig{Msg: "无法读取离线索引来源"}
 	}
 
 	plan := emptyPlan()
@@ -139,13 +106,13 @@ func discoverNexusBlobStore(root string, include []string, formats, types map[st
 	return finalizePlan(plan), nil
 }
 
-func discoverFixtureDir(root string, include []string, formats, types map[string]string, configs map[string]TargetRepositoryConfig) (Plan, error) {
-	reposRoot := filepath.Join(root, "repositories")
-	if st, err := os.Stat(reposRoot); err != nil || !st.IsDir() {
-		reposRoot = root
+func discoverFixtureDir(ctx context.Context, src *offline.Source, cfg Config) (Plan, error) {
+	include, formats, types, configs := cfg.IncludeRepositories, cfg.RepositoryFormats, cfg.RepositoryTypes, cfg.RepositoryConfigs
+	reposRoot, err := src.Repositories()
+	if err != nil {
+		return Plan{}, &ErrInvalidConfig{Msg: "离线仓库根目录无效"}
 	}
-
-	entries, err := os.ReadDir(reposRoot)
+	entries, err := src.Entries(reposRoot)
 	if err != nil {
 		return Plan{}, &ErrInvalidConfig{Msg: "无法读取仓库目录"}
 	}
@@ -163,10 +130,16 @@ func discoverFixtureDir(root string, include []string, formats, types map[string
 		if len(allow) > 0 && !allow[name] {
 			continue
 		}
-		repoDir := filepath.Join(reposRoot, name)
+		if !offline.Segment(name) {
+			return Plan{}, &ErrInvalidConfig{Msg: "离线仓库名无效"}
+		}
+		repoDir := path.Join(reposRoot, name)
 		format := formats[name]
 		if format == "" {
-			format = readFormatFile(filepath.Join(repoDir, ".format"))
+			format, err = readFormatFile(src, path.Join(repoDir, ".format"))
+			if err != nil {
+				return Plan{}, err
+			}
 		}
 		if format == "" {
 			format = FormatRaw
@@ -179,7 +152,10 @@ func discoverFixtureDir(root string, include []string, formats, types map[string
 		}
 		typValue := types[name]
 		if typValue == "" {
-			typValue = readFormatFile(filepath.Join(repoDir, ".type"))
+			typValue, err = readFormatFile(src, path.Join(repoDir, ".type"))
+			if err != nil {
+				return Plan{}, err
+			}
 		}
 		typ := normalizeRepoType(typValue)
 		mode := migrationMode(mapped, typ)
@@ -187,16 +163,13 @@ func discoverFixtureDir(root string, include []string, formats, types map[string
 			plan.Warnings = append(plan.Warnings, "跳过不支持的仓库类型："+name+"（Go modules 仅允许 proxy）")
 			continue
 		}
-		content := filepath.Join(repoDir, "content")
-		if _, err := os.Stat(content); err != nil {
-			content = repoDir
+		content, err := src.Content(reposRoot, name)
+		if err != nil {
+			return Plan{}, &ErrInvalidConfig{Msg: "离线仓库内容目录不可用"}
 		}
-		count := countFilesUnder(content)
-		if _, err := os.Stat(filepath.Join(repoDir, ".format")); err == nil && content == repoDir {
-			count--
-			if count < 0 {
-				count = 0
-			}
+		count, err := countFilesUnder(ctx, src, content, content == repoDir)
+		if err != nil {
+			return Plan{}, err
 		}
 		config, configuredMode, warning := migrationConfigSummary(typ, configs[name])
 		if warning != "" {
@@ -218,38 +191,13 @@ func discoverFixtureDir(root string, include []string, formats, types map[string
 	return finalizePlan(plan), nil
 }
 
-func readFormatFile(path string) string {
-	b, err := os.ReadFile(path)
+func readFormatFile(src *offline.Source, name string) (string, error) {
+	b, err := src.Metadata(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", &ErrInvalidConfig{Msg: "离线仓库配置不可读"}
 	}
-	return strings.TrimSpace(string(b))
-}
-
-// readBlobProperties 解析 Nexus blob .properties（Java Properties 风格 key=value）。
-func readBlobProperties(path string) (map[string]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	out := map[string]string{}
-	sc := bufio.NewScanner(f)
-	// 个别 properties 可能较长
-	buf := make([]byte, 0, 64*1024)
-	sc.Buffer(buf, 1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		i := strings.IndexByte(line, '=')
-		if i <= 0 {
-			continue
-		}
-		k := strings.TrimSpace(line[:i])
-		v := strings.TrimSpace(line[i+1:])
-		out[k] = v
-	}
-	return out, sc.Err()
+	return strings.TrimSpace(string(b)), nil
 }

@@ -9,8 +9,7 @@ import (
 	"io"
 	"log"
 	"net/netip"
-	"os"
-	"path/filepath"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +20,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
 	"github.com/wcpe/jianartifact/apps/server/internal/migration/credential"
 	"github.com/wcpe/jianartifact/apps/server/internal/migration/discover"
+	"github.com/wcpe/jianartifact/apps/server/internal/migration/offline"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 	"github.com/wcpe/jianartifact/apps/server/internal/upstream"
 )
@@ -182,10 +182,17 @@ func (r *Runner) Finalize(ctx context.Context, taskID int64) error {
 	if err != nil {
 		return err
 	}
+	src, err := openOfflineSource(task)
+	if err != nil {
+		return err
+	}
+	if src != nil {
+		defer src.Close()
+	}
 	if _, err := r.topology(plan, true); err != nil {
 		return err
 	}
-	items, err := r.enumerate(ctx, task, nil)
+	items, err := r.enumerate(ctx, task, src, nil)
 	if err != nil {
 		return err
 	}
@@ -285,6 +292,14 @@ func (r *Runner) run(taskID int64) {
 		r.fail(taskID, err.Error(), loadReport(task.ReportJSON))
 		return
 	}
+	src, err := openOfflineSource(task)
+	if err != nil {
+		r.fail(taskID, err.Error(), loadReport(task.ReportJSON))
+		return
+	}
+	if src != nil {
+		defer src.Close()
+	}
 	createdRepos, err := r.plannedNewRepositories(plan)
 	if err != nil {
 		r.fail(taskID, err.Error(), loadReport(task.ReportJSON))
@@ -330,7 +345,7 @@ func (r *Runner) run(taskID int64) {
 	flushReport(true)
 	log.Printf("迁移任务 %d：正在枚举源…", taskID)
 
-	items, err := r.enumerate(ctx, task, func(found int64, repo string) {
+	items, err := r.enumerate(ctx, task, src, func(found int64, repo string) {
 		report.Found = found
 		if planEst > 0 {
 			report.Total = planEst
@@ -732,7 +747,7 @@ func (r *Runner) admissionWrap(ctx context.Context, item sourceItem, task *repos
 	return prc, nil
 }
 
-func (r *Runner) enumerate(ctx context.Context, task *repository.MigrationTask, onProg discover.EnumProgress) ([]sourceItem, error) {
+func (r *Runner) enumerate(ctx context.Context, task *repository.MigrationTask, src *offline.Source, onProg discover.EnumProgress) ([]sourceItem, error) {
 	var plan discover.Plan
 	if task.PlanJSON != "" && task.PlanJSON != "{}" {
 		if err := json.Unmarshal([]byte(task.PlanJSON), &plan); err != nil {
@@ -745,7 +760,7 @@ func (r *Runner) enumerate(ctx context.Context, task *repository.MigrationTask, 
 	if err != nil {
 		return nil, errors.New("迁移任务来源配置无效")
 	}
-	path, _ := cfg["path"].(string)
+
 	urlStr := ""
 	if task.SourceType == repository.MigrationSourceOnlineREST {
 		if directURL, ok := cfg["url"].(string); ok {
@@ -762,9 +777,9 @@ func (r *Runner) enumerate(ctx context.Context, task *repository.MigrationTask, 
 
 	switch task.SourceType {
 	case repository.MigrationSourceOfflineBundle:
-		return enumerateOfflineBundle(path, plan)
+		return enumerateOfflineBundle(ctx, src, plan)
 	case repository.MigrationSourceOfflineDir:
-		return r.enumerateOfflineDir(ctx, path, plan, onProg)
+		return r.enumerateOfflineDir(ctx, src, plan, onProg)
 	case repository.MigrationSourceOnlineREST:
 		auth, err := r.sourceAuth(task)
 		if err != nil {
@@ -805,243 +820,153 @@ func (r *Runner) sourceAuth(task *repository.MigrationTask) (credential.SourceAu
 	return auth, nil
 }
 
-func enumerateOfflineBundle(root string, plan discover.Plan) ([]sourceItem, error) {
-	if root == "" {
-		return nil, errors.New("sourceConfig.path 为空")
+// 每次启动、续传与最终增量都重新授权，枚举和延迟读取共用同一个目录句柄。
+func openOfflineSource(task *repository.MigrationTask) (*offline.Source, error) {
+	if task.SourceType != repository.MigrationSourceOfflineBundle && task.SourceType != repository.MigrationSourceOfflineDir {
+		return nil, nil
 	}
-	contentRoot := filepath.Join(root, "content")
-	// 仅处理 plan 中的仓库（支持 includeRepositories 多选后收窄）
-	formatByRepo := map[string]string{}
+	var cfg struct{ Path string }
+	if json.Unmarshal([]byte(task.SourceConfig), &cfg) != nil {
+		return nil, offline.ErrSource
+	}
+	return offline.Open(cfg.Path)
+}
+
+func offlineItem(src *offline.Source, name, format, asset, relative string) sourceItem {
+	return sourceItem{Repo: name, Path: asset, Format: format, Open: func() (io.ReadCloser, error) {
+		return src.File(relative)
+	}}
+}
+
+func offlineFormats(plan discover.Plan, fallback string) (map[string]string, error) {
+	formats := map[string]string{}
 	for _, r := range plan.Repositories {
 		if r.MigrationMode != "" && r.MigrationMode != "assets" {
 			continue
 		}
-		formatByRepo[r.Name] = r.Format
-		if formatByRepo[r.Name] == "" {
-			formatByRepo[r.Name] = "raw"
+		if !offline.Segment(r.Name) {
+			return nil, offline.ErrSource
+		}
+		formats[r.Name] = r.Format
+		if r.Format == "" {
+			formats[r.Name] = fallback
 		}
 	}
-	if len(formatByRepo) == 0 {
-		return nil, nil
+	return formats, nil
+}
+
+func enumerateOfflineBundle(ctx context.Context, src *offline.Source, plan discover.Plan) ([]sourceItem, error) {
+	formats, err := offlineFormats(plan, "raw")
+	if err != nil || len(formats) == 0 {
+		return nil, err
 	}
 	var items []sourceItem
-	err := filepath.WalkDir(contentRoot, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
+	err = src.Walk(ctx, "content", func(name string) error {
+		repo, asset, ok := strings.Cut(strings.TrimPrefix(name, "content/"), "/")
+		if format, selected := formats[repo]; ok && selected {
+			items = append(items, offlineItem(src, repo, format, asset, name))
 		}
-		if d.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(contentRoot, p)
-		if err != nil {
-			return err
-		}
-		rel = filepath.ToSlash(rel)
-		parts := strings.SplitN(rel, "/", 2)
-		if len(parts) < 2 {
-			return nil
-		}
-		repo, assetPath := parts[0], parts[1]
-		format, ok := formatByRepo[repo]
-		if !ok {
-			// 不在 plan 内的仓库整仓跳过
-			return nil
-		}
-		full := p
-		items = append(items, sourceItem{
-			Repo:   repo,
-			Path:   assetPath,
-			Format: format,
-			Open: func() (io.ReadCloser, error) {
-				return os.Open(full)
-			},
-		})
 		return nil
 	})
 	return items, err
 }
 
-func (r *Runner) enumerateOfflineDir(ctx context.Context, root string, plan discover.Plan, onProg discover.EnumProgress) ([]sourceItem, error) {
-	if root == "" {
-		return nil, errors.New("sourceConfig.path 为空")
-	}
-	formatByRepo := map[string]string{}
-	for _, pr := range plan.Repositories {
-		if pr.MigrationMode != "" && pr.MigrationMode != "assets" {
-			continue
-		}
-		formatByRepo[pr.Name] = pr.Format
-		if formatByRepo[pr.Name] == "" {
-			formatByRepo[pr.Name] = "maven"
-		}
-	}
-	if len(formatByRepo) == 0 {
-		return nil, nil
-	}
-
-	// 优先读持久化索引
-	if r.offlineIndex != nil {
-		if items, ok, err := r.enumerateFromOfflineIndex(ctx, root, formatByRepo, onProg); err != nil {
-			return nil, err
-		} else if ok {
-			return items, nil
-		}
-	}
-
-	// Nexus blob store：.../blobs/default 或 content 下 vol-*
-	if contentRoot, ok := nexusBlobContentRoot(root); ok {
-		return enumerateNexusBlobStore(ctx, contentRoot, formatByRepo, onProg)
-	}
-
-	reposRoot := filepath.Join(root, "repositories")
-	if st, err := os.Stat(reposRoot); err != nil || !st.IsDir() {
-		reposRoot = root
+func (r *Runner) enumerateOfflineDir(ctx context.Context, src *offline.Source, plan discover.Plan, onProg discover.EnumProgress) ([]sourceItem, error) {
+	formats, err := offlineFormats(plan, "maven")
+	if err != nil || len(formats) == 0 {
+		return nil, err
 	}
 	var items []sourceItem
-	var found int64
-	for name, format := range formatByRepo {
-		if err := ctx.Err(); err != nil {
+	appendItem := func(repo, asset, relative string) {
+		items = append(items, offlineItem(src, repo, formats[repo], asset, relative))
+		if onProg != nil {
+			onProg(int64(len(items)), repo)
+		}
+	}
+	if r.offlineIndex != nil {
+		if used, err := r.enumerateFromOfflineIndex(ctx, src, formats, appendItem); used || err != nil {
 			return items, err
 		}
-		content := filepath.Join(reposRoot, name, "content")
-		if _, err := os.Stat(content); err != nil {
-			content = filepath.Join(reposRoot, name)
-		}
-		_ = filepath.WalkDir(content, func(p string, d os.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return nil
-			}
-			if d.Name() == ".format" {
-				return nil
-			}
-			rel, err := filepath.Rel(content, p)
-			if err != nil {
-				return nil
-			}
-			assetPath := filepath.ToSlash(rel)
-			full := p
-			fmtName := format
-			repoName := name
-			items = append(items, sourceItem{
-				Repo:   repoName,
-				Path:   assetPath,
-				Format: fmtName,
-				Open: func() (io.ReadCloser, error) {
-					return os.Open(full)
-				},
-			})
-			found++
-			if onProg != nil {
-				onProg(found, name)
-			}
-			return nil
-		})
 	}
-	return items, nil
-}
-
-func nexusBlobContentRoot(root string) (string, bool) {
-	content := filepath.Join(root, "content")
-	if st, err := os.Stat(content); err == nil && st.IsDir() {
-		entries, _ := os.ReadDir(content)
-		for _, e := range entries {
-			if e.IsDir() && strings.HasPrefix(e.Name(), "vol-") {
-				return content, true
-			}
-		}
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return "", false
-	}
-	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), "vol-") {
-			return root, true
-		}
-	}
-	return "", false
-}
-
-// enumerateFromOfflineIndex 索引就绪时从 DB 枚举；返回 ok=false 表示无可用索引。
-func (r *Runner) enumerateFromOfflineIndex(ctx context.Context, root string, formatByRepo map[string]string, onProg discover.EnumProgress) ([]sourceItem, bool, error) {
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return nil, false, nil
-	}
-	meta, err := r.offlineIndex.Get(abs)
-	if err != nil {
-		if errors.Is(err, repository.ErrNotFound) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	if meta.Status != repository.OfflineIndexReady {
-		return nil, false, nil
-	}
-	repos := make([]string, 0, len(formatByRepo))
-	for name := range formatByRepo {
-		repos = append(repos, name)
-	}
-	entries, err := r.offlineIndex.ListEntries(abs, repos)
-	if err != nil {
-		return nil, false, err
-	}
-	items := make([]sourceItem, 0, len(entries))
-	var found int64
-	for _, e := range entries {
-		if err := ctx.Err(); err != nil {
-			return items, true, err
-		}
-		format, ok := formatByRepo[e.Repo]
-		if !ok {
-			continue
-		}
-		full := e.BytesPath
-		items = append(items, sourceItem{
-			Repo:   e.Repo,
-			Path:   e.AssetPath,
-			Format: format,
-			Open: func() (io.ReadCloser, error) {
-				return os.Open(full)
-			},
-		})
-		found++
-		if onProg != nil {
-			onProg(found, e.Repo)
-		}
-	}
-	return items, true, nil
-}
-
-func enumerateNexusBlobStore(ctx context.Context, contentRoot string, formatByRepo map[string]string, onProg discover.EnumProgress) ([]sourceItem, error) {
-	if len(formatByRepo) == 0 {
-		return nil, nil
-	}
-	repos := make([]string, 0, len(formatByRepo))
-	for name := range formatByRepo {
-		repos = append(repos, name)
-	}
-	blobs, err := discover.EnumerateNexusBlobAssetsWithProgress(ctx, contentRoot, repos, onProg)
+	content, isBlob, err := src.BlobDir()
 	if err != nil {
 		return nil, err
 	}
-	items := make([]sourceItem, 0, len(blobs))
-	for _, b := range blobs {
-		format, ok := formatByRepo[b.Repo]
-		if !ok {
-			continue
-		}
-		full := b.BytesPath
-		items = append(items, sourceItem{
-			Repo:   b.Repo,
-			Path:   b.Path,
-			Format: format,
-			Open: func() (io.ReadCloser, error) {
-				return os.Open(full)
-			},
+	if isBlob {
+		err = src.WalkBlobs(ctx, content, func(b offline.Blob, valid bool) error {
+			if valid && formats[b.Repo] != "" {
+				appendItem(b.Repo, b.Asset, b.Bytes)
+			}
+			return nil
 		})
+		return items, err
+	}
+	repos, err := src.Repositories()
+	if err != nil {
+		return nil, err
+	}
+	for name := range formats {
+		dir, err := src.Content(repos, name)
+		if err != nil {
+			return nil, err
+		}
+		err = src.Walk(ctx, dir, func(file string) error {
+			asset := strings.TrimPrefix(file, dir+"/")
+			if dir == path.Join(repos, name) && (asset == ".format" || asset == ".type") {
+				return nil
+			}
+			appendItem(name, asset, file)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 	return items, nil
+}
+
+// 旧索引保存的是绝对路径。必须按本次来源重新定位并核实属性和内容配对。
+func (r *Runner) enumerateFromOfflineIndex(ctx context.Context, src *offline.Source, formats map[string]string, emit func(string, string, string)) (bool, error) {
+	meta, err := r.offlineIndex.Get(src.Key)
+	if errors.Is(err, repository.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if meta.Status != repository.OfflineIndexReady {
+		return false, nil
+	}
+	repos := make([]string, 0, len(formats))
+	for name := range formats {
+		repos = append(repos, name)
+	}
+	entries, err := r.offlineIndex.ListEntries(src.Key, repos)
+	if err != nil {
+		return true, err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return true, err
+		}
+		if _, ok := formats[entry.Repo]; !ok {
+			continue
+		}
+		prop, err := src.Relative(entry.PropPath)
+		if err != nil {
+			return true, err
+		}
+		data, err := src.Relative(entry.BytesPath)
+		if err != nil {
+			return true, err
+		}
+		b, valid, err := src.BlobAt(prop)
+		if err != nil || !valid || b.Bytes != data || b.Repo != entry.Repo || b.Asset != entry.AssetPath {
+			return true, errors.New("离线索引与当前来源不一致，请重建索引")
+		}
+		emit(b.Repo, b.Asset, b.Bytes)
+	}
+	return true, nil
 }
 
 type checkpoint struct {

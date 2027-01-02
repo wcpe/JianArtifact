@@ -4,6 +4,8 @@
 
 ## 1. 通用约定
 
+离线迁移与索引的 `path` 相对部署者配置的 `JIAN_MIGRATION_OFFLINE_ROOT` 解析，兼容该目录下的绝对路径。未授权的发现和索引请求返回参数校验错误。部署设置见[离线来源](OPERATIONS.md#32-离线包与离线目录)。
+
 - 管理 API 使用 `/api/v1`、JSON 和 REST 语义。
 - 网页会话使用 `Authorization: Bearer <jwt>`；机器和原生协议凭据按各格式约定处理。
 - 列表接口统一使用分页参数和总数/游标语义，具体字段以 OpenAPI 为准。

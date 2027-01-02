@@ -55,7 +55,6 @@ func TestMigrationServiceCreatePlannedAndStart(t *testing.T) {
 }
 
 func TestMigrationServicePersistsInitiatorForCreateAndDiscover(t *testing.T) {
-	t.Parallel()
 	db := newTestDB(t)
 	svc := domain.NewMigrationService(repository.NewMigrationTaskRepo(db), nil)
 	initiator := domain.MigrationInitiator{Username: "migration-admin", UserID: 42, AuthSource: "web_jwt"}
@@ -71,6 +70,7 @@ func TestMigrationServicePersistsInitiatorForCreateAndDiscover(t *testing.T) {
 	assertMigrationInitiator(t, created, initiator)
 
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(`{"repositories":[]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}

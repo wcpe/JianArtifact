@@ -17,11 +17,11 @@ import (
 )
 
 func TestMigrationServiceDiscoverOfflineBundlePersist(t *testing.T) {
-	t.Parallel()
 	db := newTestDB(t)
 	svc := domain.NewMigrationService(repository.NewMigrationTaskRepo(db), nil)
 
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[{"name":"raw-data","format":"raw","type":"hosted"}]}`
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)

@@ -117,6 +117,7 @@ func TestRunnerImportsNexusOCIPaths(t *testing.T) {
 	repos.SetEnabledFormats(formats.New(formats.Known...))
 	oci := domain.NewOCIService(assets, repos)
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(`{"repositories":[{"name":"oci-nexus","format":"docker","type":"hosted"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -150,6 +151,7 @@ func TestRunnerRejectsInvalidOCIManifestWithoutVisibleBlob(t *testing.T) {
 	mig, assets, repos, _, _ := setup(t)
 	repos.SetEnabledFormats(formats.New(formats.Known...))
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(`{"repositories":[{"name":"oci-invalid","format":"docker","type":"hosted"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -267,6 +269,7 @@ func TestRunnerRollsBackCreatedRepositoriesAfterLaterObjectFails(t *testing.T) {
 	mig, _, repos, _, _ := setup(t)
 	repos.SetEnabledFormats(formats.New(formats.Known...))
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[{"name":"a-created","format":"raw","type":"hosted"},{"name":"z-invalid","format":"pypi","type":"hosted"}]}`
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
@@ -342,6 +345,7 @@ func TestRunnerRollsBackFormatAssetWhenMetadataWriteFails(t *testing.T) {
 func writeFormatBundle(t *testing.T, repoName, format, path string, body []byte) string {
 	t.Helper()
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[{"name":"` + repoName + `","format":"` + format + `","type":"hosted"}]}`
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(manifest), 0o644); err != nil {
 		t.Fatal(err)
@@ -384,6 +388,7 @@ func writeCargoBundle(t *testing.T, repoName, name, version string, crate []byte
 func writeOCIBundle(t *testing.T, repo, image, tag string) (string, []byte) {
 	t.Helper()
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	if err := os.WriteFile(filepath.Join(root, "manifest.json"), []byte(`{"repositories":[{"name":"`+repo+`","format":"docker","type":"hosted"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}

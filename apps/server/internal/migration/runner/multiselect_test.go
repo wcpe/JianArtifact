@@ -16,6 +16,7 @@ import (
 func TestStartWithMultiSelectRepos(t *testing.T) {
 	mig, assets, _, _, _ := setup(t)
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[
 		{"name":"repo-a","format":"raw","type":"hosted"},
 		{"name":"repo-b","format":"raw","type":"hosted"}
