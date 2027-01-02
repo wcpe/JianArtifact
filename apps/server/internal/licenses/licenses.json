@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2027-01-02T01:54:52.049Z",
+  "generatedAt": "2027-01-02T06:55:08.176Z",
   "go": [
     {
       "name": "deps.dev/util/semver",
@@ -833,7 +833,7 @@
     },
     {
       "name": "es-toolkit",
-      "version": "1.52.0, 1.54.0",
+      "version": "1.54.0",
       "license": "MIT",
       "author": "—"
     },
@@ -1103,13 +1103,13 @@
     },
     {
       "name": "react-router",
-      "version": "7.18.4",
+      "version": "7.18.8",
       "license": "MIT",
       "author": "Remix Software"
     },
     {
       "name": "react-router-dom",
-      "version": "7.18.4",
+      "version": "7.18.8",
       "license": "MIT",
       "author": "Remix Software"
     },
