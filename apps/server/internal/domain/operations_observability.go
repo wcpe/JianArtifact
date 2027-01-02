@@ -3,6 +3,7 @@ package domain
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"time"
 
@@ -260,9 +261,11 @@ func hostSampleFromRaw(raw HostRawSample) repository.HostMetricSample {
 	}
 	// 网络累计总量只在采集成功时落库（自网卡启动以来的聚合字节数）；采集失败保持 NULL，不伪造零。
 	if raw.NetworkState == repository.MetricStateOK {
-		receiveTotal, transmitTotal := int64(raw.NetworkReceiveBytes), int64(raw.NetworkTransmitBytes)
-		item.NetworkReceiveBytesTotal = &receiveTotal
-		item.NetworkTransmitBytesTotal = &transmitTotal
+		item.NetworkReceiveBytesTotal = networkTotal(raw.NetworkReceiveBytes)
+		item.NetworkTransmitBytesTotal = networkTotal(raw.NetworkTransmitBytes)
+		if item.NetworkReceiveBytesTotal == nil || item.NetworkTransmitBytesTotal == nil {
+			item.NetworkState, item.NetworkErrorCode = repository.MetricStateUnavailable, networkCounterOutOfRange
+		}
 	}
 	return item
 }
@@ -282,10 +285,12 @@ func hostInterfaceSamplesFromRaw(bucket string, raw HostRawSample, previous *Hos
 	}
 	samples := make([]repository.HostNetworkInterfaceSample, 0, len(raw.NetworkInterfaces))
 	for _, current := range raw.NetworkInterfaces {
-		receiveTotal, transmitTotal := int64(current.ReceiveBytes), int64(current.TransmitBytes)
 		sample := repository.HostNetworkInterfaceSample{
 			BucketStart: bucket, Interface: current.Name, State: raw.NetworkState, ErrorCode: raw.NetworkErrorCode,
-			ReceiveBytesTotal: &receiveTotal, TransmitBytesTotal: &transmitTotal,
+			ReceiveBytesTotal: networkTotal(current.ReceiveBytes), TransmitBytesTotal: networkTotal(current.TransmitBytes),
+		}
+		if sample.ReceiveBytesTotal == nil || sample.TransmitBytesTotal == nil {
+			sample.State, sample.ErrorCode = repository.MetricStateUnavailable, networkCounterOutOfRange
 		}
 		if prev, ok := previousByName[current.Name]; ok && elapsed > 0 {
 			sample.ReceiveBytesPerSecond = bytesPerSecond(current.ReceiveBytes, prev.ReceiveBytes, elapsed)
@@ -304,8 +309,18 @@ func cpuPercent(idle, total, previousIdle, previousTotal uint64) *float64 {
 	return &value
 }
 
+const networkCounterOutOfRange = "network_counter_out_of_range"
+
+func networkTotal(value uint64) *int64 {
+	if value > math.MaxInt64 {
+		return nil
+	}
+	total := int64(value)
+	return &total
+}
+
 func bytesPerSecond(value, previous uint64, elapsed float64) *float64 {
-	if value < previous || elapsed <= 0 {
+	if value > math.MaxInt64 || value < previous || elapsed <= 0 {
 		return nil
 	}
 	result := float64(value-previous) / elapsed
