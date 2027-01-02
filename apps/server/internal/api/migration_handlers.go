@@ -245,6 +245,7 @@ func (h *Handlers) CreateMigration(c *gin.Context) {
 		writeDomainErr(c, err)
 		return
 	}
+	h.auditMigrationTask(c, "migration.create", task.ID, "")
 	c.JSON(http.StatusCreated, toAPIMigrationTask(task))
 }
 
@@ -343,6 +344,7 @@ func (h *Handlers) DiscoverMigrations(c *gin.Context) {
 	if detail := migrationCredentialAuditDetail(in.CredentialRef, in.SourceAuth); detail != "" {
 		h.AuditLog(c, "migration.credential_ref", "migration", fmt.Sprintf("%d", result.Task.ID), "", detail, "ok")
 	}
+	h.auditMigrationTask(c, "migration.create", result.Task.ID, "")
 	c.JSON(http.StatusOK, MigrationDiscoverResponse{
 		TaskId: result.Task.ID,
 		Plan:   apiPlan,
@@ -411,7 +413,7 @@ func (h *Handlers) StartMigration(c *gin.Context, id MigrationIdParam) {
 	if credentialDetail := migrationCredentialAuditDetail(credentialRefOf(task), sourceAuthTypeOf(task)); credentialDetail != "" {
 		detail += " " + credentialDetail
 	}
-	h.AuditLog(c, "migration.start", "migration", fmt.Sprintf("%d", task.ID), "", detail, "ok")
+	h.auditMigrationTask(c, "migration.start", task.ID, detail)
 	c.JSON(http.StatusOK, toAPIMigrationTask(task))
 }
 
@@ -445,6 +447,7 @@ func (h *Handlers) ResumeMigration(c *gin.Context, id MigrationIdParam) {
 		writeDomainErr(c, err)
 		return
 	}
+	h.auditMigrationTask(c, "migration.resume", task.ID, "")
 	c.JSON(http.StatusOK, toAPIMigrationTask(task))
 }
 
@@ -462,6 +465,7 @@ func (h *Handlers) CancelMigration(c *gin.Context, id MigrationIdParam) {
 		writeDomainErr(c, err)
 		return
 	}
+	h.auditMigrationTask(c, "migration.cancel", task.ID, "")
 	c.JSON(http.StatusOK, toAPIMigrationTask(task))
 }
 
@@ -496,6 +500,7 @@ func (h *Handlers) FinalizeMigration(c *gin.Context, id MigrationIdParam) {
 		writeDomainErr(c, err)
 		return
 	}
+	h.auditMigrationTask(c, "migration.finalize", task.ID, "")
 	c.JSON(http.StatusOK, toAPIMigrationTask(task))
 }
 
@@ -731,4 +736,10 @@ func defaultCutoverChecklist() []string {
 		"抽样校验关键路径可下载且校验和一致",
 		"确认备份策略覆盖 SQLite 与 blob 目录",
 	}
+}
+
+// 审计关键字为包含匹配。标识后加分隔符，避免查任务 1 时把 10 一并带出。
+func (h *Handlers) auditMigrationTask(c *gin.Context, action string, id int64, detail string) {
+	key := strconv.FormatInt(id, 10)
+	h.AuditLog(c, action, "migration", key, "", strings.TrimSpace("migration="+key+"; "+detail), "ok")
 }

@@ -2,13 +2,34 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import { server } from "@jianartifact/devmock/node";
 import { RepoBrowser } from "../src/components/repo/RepoBrowser";
 import { assetOperationTarget } from "../src/lib/assetOperations";
 import { renderWithProviders } from "./harness";
 
+// 各测试独立覆盖 tree 响应，预览也应读取同一虚拟目录。
+beforeEach(() => {
+  server.use(
+    http.post("*/api/v1/repositories/:name/delete-preview", async ({ request, params }) => {
+      const body = (await request.json()) as { targets: { path: string }[] };
+      const paths = body.targets.map((t) => t.path);
+      return HttpResponse.json({
+        repository: params.name,
+        format: "raw",
+        type: "hosted",
+        revision: "a".repeat(64),
+        bytes: 42,
+        paths,
+        rewrites: [],
+        deleted: paths.length,
+        aclCount: 0,
+        aliases: [],
+      });
+    }),
+  );
+});
 const ADMIN = {
   id: 1,
   username: "admin",
@@ -229,12 +250,13 @@ describe("资产树操作", () => {
     fireEvent.contextMenu(treeItem("b.txt"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
     await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
+      await within(await screen.findByRole("dialog")).findByRole("button", { name: "删除制品" }),
     );
 
     await waitFor(() =>
       expect(body).toEqual({
         action: "delete",
+        revision: "a".repeat(64),
         targets: [
           { type: "raw_path", path: "a.txt" },
           { type: "raw_path", path: "b.txt" },
@@ -268,12 +290,13 @@ describe("资产树操作", () => {
     fireEvent.contextMenu(treeItem("y.txt"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
     await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
+      await within(await screen.findByRole("dialog")).findByRole("button", { name: "删除制品" }),
     );
 
     await waitFor(() =>
       expect(body).toEqual({
         action: "delete",
+        revision: "a".repeat(64),
         targets: [
           { type: "raw_path", path: "x.txt" },
           { type: "raw_path", path: "y.txt" },
@@ -306,12 +329,13 @@ describe("资产树操作", () => {
     fireEvent.contextMenu(treeItem("outside.txt"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
     await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
+      await within(await screen.findByRole("dialog")).findByRole("button", { name: "删除制品" }),
     );
 
     await waitFor(() =>
       expect(body).toEqual({
         action: "delete",
+        revision: "a".repeat(64),
         targets: [
           { type: "raw_path", path: "docs" },
           { type: "raw_path", path: "outside.txt" },
@@ -407,11 +431,12 @@ describe("资产树操作", () => {
     fireEvent.contextMenu(await screen.findByText("docs"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "删除" }));
+    await user.click(await within(dialog).findByRole("button", { name: "删除制品" }));
 
     await waitFor(() =>
       expect(body).toEqual({
         action: "delete",
+        revision: "a".repeat(64),
         targets: [{ type: "raw_path", path: "docs" }],
         overrideReason: "管理员资产操作",
       }),
@@ -467,12 +492,13 @@ describe("资产树操作", () => {
     expect(screen.queryByRole("menuitem", { name: "重命名" })).toBeNull();
     await user.click(screen.getByRole("menuitem", { name: "删除" }));
     await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
+      await within(await screen.findByRole("dialog")).findByRole("button", { name: "删除制品" }),
     );
 
     await waitFor(() =>
       expect(body).toEqual({
         action: "delete",
+        revision: "a".repeat(64),
         targets: [{ type: "asset_path", path: "demo/-/demo-1.0.0.tgz" }],
         overrideReason: "管理员资产操作",
       }),
@@ -497,7 +523,7 @@ describe("资产树操作", () => {
     fireEvent.contextMenu(treeItem("a.txt"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
     await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
+      await within(await screen.findByRole("dialog")).findByRole("button", { name: "删除制品" }),
     );
 
     await waitFor(() => expect(rootReads).toBeGreaterThanOrEqual(2));
@@ -550,7 +576,7 @@ describe("资产树操作", () => {
     fireEvent.contextMenu(treeItem("outside.txt"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
     await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
+      await within(await screen.findByRole("dialog")).findByRole("button", { name: "删除制品" }),
     );
 
     await waitFor(() => expect(rootReads).toBeGreaterThanOrEqual(2));
@@ -576,7 +602,7 @@ describe("资产树操作", () => {
     fireEvent.contextMenu(treeItem("a.txt"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
     await user.click(
-      within(await screen.findByRole("dialog")).getByRole("button", { name: "删除" }),
+      await within(await screen.findByRole("dialog")).findByRole("button", { name: "删除制品" }),
     );
 
     await waitFor(() => expect(screen.getByText("操作失败")).toBeTruthy());

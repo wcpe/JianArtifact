@@ -55,6 +55,7 @@ type AssetOperationTarget struct {
 // AssetOperation 是统一原子资产 API 的领域请求。DestinationPath 是移动目录，
 // NewPath 是单项重命名后的完整路径。
 type AssetOperation struct {
+	Revision        string // 删除预览版本，旧客户端留空。
 	Action          AssetOperationAction
 	Targets         []AssetOperationTarget
 	DestinationPath string
@@ -121,8 +122,14 @@ func (s *AssetService) ApplyOperation(repoName string, op AssetOperation) (*Asse
 	if err := s.requireBusinessWrite(); err != nil {
 		return fail(err)
 	}
+	if op.Revision != "" && op.Action != AssetOperationDelete {
+		return fail(ErrValidation)
+	}
 	repo, err := s.repos.GetByName(repoName)
 	if err != nil {
+		if op.Revision != "" {
+			return fail(deletePlanError(mapNotFound(err)))
+		}
 		return fail(mapNotFound(err))
 	}
 	if repo.Type != "hosted" {
@@ -141,38 +148,52 @@ func (s *AssetService) ApplyOperation(repoName string, op AssetOperation) (*Asse
 
 	var items []repository.AssetMutationItem
 	var created []string
+	planner := deletePlanner{AssetService: s}
+	committed := false
+	defer func() {
+		for _, hash := range planner.staged {
+			s.releaseStagedBlob(hash)
+		}
+		if !committed {
+			for _, hash := range created {
+				_ = s.mutator.RemoveIfUnreferenced(hash)
+			}
+		}
+	}()
 	var errPlan error
 	switch op.Action {
 	case AssetOperationDelete:
-		items, created, errPlan = s.planDelete(repo, op.Targets)
+		items, created, errPlan = planner.planDelete(repo, op.Targets)
 	case AssetOperationMove, AssetOperationRename:
 		items, errPlan = s.planRawMove(repo, op)
 	default:
 		errPlan = fmt.Errorf("%w: 未知动作 %q", ErrValidation, op.Action)
 	}
 	if errPlan != nil {
-		s.cleanupPlannedBlobs(created)
+		if op.Revision != "" {
+			errPlan = deletePlanError(errPlan)
+		}
 		return fail(errPlan)
 	}
 	if len(items) == 0 || len(items) > maxAssetOperationItems {
-		s.cleanupPlannedBlobs(created)
 		return fail(ErrOperationLimit)
 	}
 
 	// 复制退役：批量资产操作恒走原子 operation 信封路径。
 	envelope, envelopeErr := assetOperationEnvelope(repoName, id, nodeID, op.Audit.Actor, items)
 	if envelopeErr != nil {
-		s.releaseItemBlobs(items)
-		s.cleanupPlannedBlobs(created)
 		return fail(envelopeErr)
 	}
-	err = s.mutator.ApplyWithOutboxAndHook(items, envelope, operationAuditHook(op.Audit, id, items))
+	hook := operationAuditHook(op.Audit, id, items)
+	if op.Revision != "" {
+		err = s.applyConfirmedDelete(repo, op, items, envelope, hook)
+	} else {
+		err = s.mutator.ApplyWithOutboxAndHook(items, envelope, hook)
+	}
 	if err != nil {
-		s.releaseItemBlobs(items)
-		s.cleanupPlannedBlobs(created)
 		return &AssetOperationResult{OperationID: id}, err
 	}
-	s.releaseItemBlobs(items)
+	committed = true
 	// 批量操作的级联失效必须与单条写入对齐：删除/移动/重命名后若不失效父 group，
 	// 恢复或重新上传的同路径制品会被 group 级旧 404 继续遮蔽（与本轮修的毒缓存同一缺陷类）。
 	// 这里收集全部受影响路径后一次算父 group 集合，避免按条目数放大成 N 次仓库表遍历。
@@ -192,21 +213,6 @@ func (s *AssetService) ApplyOperation(repoName string, op AssetOperation) (*Asse
 	}
 	sort.Strings(paths)
 	return &AssetOperationResult{OperationID: id, Affected: len(items), Paths: paths}, nil
-}
-
-func (s *AssetService) cleanupPlannedBlobs(hashes []string) {
-	for _, hash := range hashes {
-		s.releaseStagedBlob(hash)
-		_ = s.mutator.RemoveIfUnreferenced(hash)
-	}
-}
-
-func (s *AssetService) releaseItemBlobs(items []repository.AssetMutationItem) {
-	for _, item := range items {
-		if item.After != nil {
-			s.releaseStagedBlob(item.After.BlobHash)
-		}
-	}
 }
 
 func operationAuditHook(audit AssetOperationAudit, operationID string, items []repository.AssetMutationItem) repository.MutationCompletionHook {
@@ -342,14 +348,13 @@ func (s *AssetService) planRawMove(repo *repository.Repository, op AssetOperatio
 	return items, nil
 }
 
-func (s *AssetService) planDelete(repo *repository.Repository, targets []AssetOperationTarget) ([]repository.AssetMutationItem, []string, error) {
+func (s *deletePlanner) planDelete(repo *repository.Repository, targets []AssetOperationTarget) ([]repository.AssetMutationItem, []string, error) {
 	var items []repository.AssetMutationItem
 	var created []string
 	// 每个制品只重建一次索引。nil 表示整件删除，优先于单独选中的版本。
 	removed := make(map[string]map[string]bool)
 	for _, target := range targets {
 		var selected []repository.Asset
-		var extra []repository.AssetMutationItem
 		var err error
 		switch repo.Format {
 		case "raw":
@@ -395,7 +400,7 @@ func (s *AssetService) planDelete(repo *repository.Repository, targets []AssetOp
 				logical, err = s.resolveNpmAssetPath(repo.ID, target.Path)
 			}
 			if err == nil {
-				selected, extra, created, err = s.planNpmTarget(repo.ID, logical, created)
+				err = collectNpmTarget(removed, logical)
 			}
 		default:
 			return nil, nil, fmt.Errorf("%w: 格式 %s 暂不支持格式感知删除", ErrOperationUnsupported, repo.Format)
@@ -404,13 +409,25 @@ func (s *AssetService) planDelete(repo *repository.Repository, targets []AssetOp
 			return nil, nil, err
 		}
 		items = appendUniqueMutationItems(items, deleteMutationItems(selected)...)
-		items = appendUniqueMutationItems(items, extra...)
 		if len(items) > maxAssetOperationItems {
 			return nil, nil, ErrOperationLimit
 		}
 	}
 	// 等所有目标都通过归属校验再生成新索引，以免拒绝后遗留前面目标的暂存文件。
 	for _, root := range slices.Sorted(maps.Keys(removed)) {
+		if repo.Format == "npm" {
+			selected, extra, next, err := s.planNpmTarget(repo.ID, root, removed[root], created)
+			if err != nil {
+				return nil, next, err
+			}
+			created = next
+			items = appendUniqueMutationItems(items, deleteMutationItems(selected)...)
+			items = appendUniqueMutationItems(items, extra...)
+			if len(items) > maxAssetOperationItems {
+				return nil, created, ErrOperationLimit
+			}
+			continue
+		}
 		if removed[root] == nil {
 			continue
 		}
@@ -460,7 +477,7 @@ func (s *AssetService) expandPath(repoID int64, raw string) ([]repository.Asset,
 	if asset, err := s.assets.GetByPath(repoID, p); err == nil {
 		return []repository.Asset{*asset}, nil
 	}
-	assets, err := s.assets.ListByRepo(repoID, p+"/", maxAssetOperationItems+1, 0)
+	assets, err := s.assets.ListOperationChildren(repoID, p, maxAssetOperationItems+1, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -524,13 +541,13 @@ func (s *AssetService) expandMavenTarget(repoID int64, target AssetOperationTarg
 	if isMavenFileTarget(parts[len(parts)-1]) {
 		return nil, "", fmt.Errorf("%w: Maven 文件必须由逻辑制品删除", ErrLogicalDeleteRequired)
 	}
-	assets, err := s.assets.ListByRepo(repoID, p+"/", maxAssetOperationItems+1, 0)
+	assets, err := s.assets.ListOperationChildren(repoID, p, maxAssetOperationItems+1, 0)
 	if err != nil {
 		return nil, "", err
 	}
 	if len(assets) == 0 {
 		parent := strings.Join(parts[:len(parts)-1], "/")
-		parentAssets, parentErr := s.assets.ListByRepo(repoID, parent+"/", maxAssetOperationItems+1, 0)
+		parentAssets, parentErr := s.assets.ListOperationChildren(repoID, parent, maxAssetOperationItems+1, 0)
 		if parentErr != nil {
 			return nil, "", parentErr
 		}
@@ -679,7 +696,7 @@ type mavenOperationMetadata struct {
 	} `xml:"versioning"`
 }
 
-func (s *AssetService) planMavenMetadata(repoID int64, artifactPrefix string, removed map[string]bool, created []string) ([]repository.AssetMutationItem, []string, error) {
+func (s *deletePlanner) planMavenMetadata(repoID int64, artifactPrefix string, removed map[string]bool, created []string) ([]repository.AssetMutationItem, []string, error) {
 	metadataPath := artifactPrefix + "/" + mavenIndex
 	metadata, err := s.assets.GetByPath(repoID, metadataPath)
 	if errors.Is(err, repository.ErrNotFound) {
@@ -704,7 +721,7 @@ func (s *AssetService) planMavenMetadata(repoID int64, artifactPrefix string, re
 	}
 	doc.Versioning.Versions.Version = remaining
 	if len(remaining) == 0 {
-		items, err := mavenMetadataDeletes(s, repoID, metadata)
+		items, err := mavenMetadataDeletes(s.AssetService, repoID, metadata)
 		return items, created, err
 	}
 	doc.Versioning.Latest = remaining[len(remaining)-1]
@@ -736,7 +753,7 @@ func mavenMetadataDeletes(s *AssetService, repoID int64, metadata *repository.As
 	return result, nil
 }
 
-func (s *AssetService) replaceMetadata(repoID int64, old *repository.Asset, data []byte, created []string) ([]repository.AssetMutationItem, []string, error) {
+func (s *deletePlanner) replaceMetadata(repoID int64, old *repository.Asset, data []byte, created []string) ([]repository.AssetMutationItem, []string, error) {
 	hash, sha1sum, md5sum, size, created, err := s.putPlannedBlob(data, created)
 	if err != nil {
 		return nil, created, err
@@ -769,13 +786,17 @@ func (s *AssetService) replaceMetadata(repoID int64, old *repository.Asset, data
 }
 
 // putPlannedBlob 为规划阶段的 blob 保留暂存保护，直至操作提交或失败回收。
-func (s *AssetService) putPlannedBlob(data []byte, created []string) (string, string, string, int64, []string, error) {
+func (s *deletePlanner) putPlannedBlob(data []byte, created []string) (string, string, string, int64, []string, error) {
 	sum := sha256.Sum256(data)
+	if s.preview {
+		return hex.EncodeToString(sum[:]), "", "", int64(len(data)), created, nil
+	}
 	existed := s.blobs.Exists(hex.EncodeToString(sum[:]))
 	hash, sha1sum, md5sum, size, err := s.putStagedBlob(bytes.NewReader(data))
 	if err != nil {
 		return "", "", "", 0, created, err
 	}
+	s.staged = append(s.staged, hash)
 	if !existed {
 		created = append(created, hash)
 	}
@@ -845,26 +866,40 @@ func (s *AssetService) resolveNpmAssetPath(repoID int64, raw string) (AssetOpera
 	return AssetOperationTarget{Type: AssetTargetNpmPackage, Path: p}, nil
 }
 
-func (s *AssetService) planNpmTarget(repoID int64, target AssetOperationTarget, created []string) ([]repository.Asset, []repository.AssetMutationItem, []string, error) {
-	pkg := target.Path
-	version := ""
+// 同一包只读取和重写一次 packument。全包删除优先，重复版本按集合去重。
+func collectNpmTarget(removed map[string]map[string]bool, target AssetOperationTarget) error {
+	pkg, version := target.Path, ""
 	if target.Type == AssetTargetNpmVersion {
 		at := strings.LastIndex(pkg, "@")
 		if at <= 0 || at == len(pkg)-1 {
-			return nil, nil, created, fmt.Errorf("%w: npm_version 必须为 package@version", ErrValidation)
+			return fmt.Errorf("%w: npm_version 必须为 package@version", ErrValidation)
 		}
 		version, pkg = pkg[at+1:], pkg[:at]
 	}
 	pkg, err := normalizeOperationPath(pkg)
 	if err != nil {
-		return nil, nil, created, err
+		return err
 	}
+	if version == "" {
+		removed[pkg] = nil
+		return nil
+	}
+	if _, ok := removed[pkg]; !ok {
+		removed[pkg] = map[string]bool{}
+	}
+	if removed[pkg] != nil {
+		removed[pkg][version] = true
+	}
+	return nil
+}
+
+func (s *deletePlanner) planNpmTarget(repoID int64, pkg string, removed map[string]bool, created []string) ([]repository.Asset, []repository.AssetMutationItem, []string, error) {
 	packument, err := s.assets.GetByPath(repoID, pkg)
 	if errors.Is(err, repository.ErrNotFound) {
 		// 路径下还有资产说明这是目录而不是完整的 npm 包根（如 @scope 作用域目录、pkg/- 目录）：
 		// 用户选中的目录确实存在，回「资源不存在」会误导（像是被并发删了或路径写错）。
 		// 按「必须使用格式感知的逻辑删除目标」拒绝，与 Maven 选到非逻辑根时的口径一致。
-		under, listErr := s.assets.ListByRepo(repoID, pkg+"/", 1, 0)
+		under, listErr := s.assets.ListOperationChildren(repoID, pkg, 1, 0)
 		if listErr != nil {
 			return nil, nil, created, listErr
 		}
@@ -875,7 +910,7 @@ func (s *AssetService) planNpmTarget(repoID int64, target AssetOperationTarget, 
 	if err != nil {
 		return nil, nil, created, mapNotFound(err)
 	}
-	if target.Type == AssetTargetNpmPackage {
+	if removed == nil {
 		assets, err := s.expandNpmPackage(repoID, pkg)
 		return assets, nil, created, err
 	}
@@ -884,32 +919,37 @@ func (s *AssetService) planNpmTarget(repoID int64, target AssetOperationTarget, 
 		return nil, nil, created, fmt.Errorf("%w: npm packument 非法", ErrConflict)
 	}
 	versions, _ := doc["versions"].(map[string]any)
-	rawVersion, ok := versions[version]
-	if !ok {
-		return nil, nil, created, ErrNotFound
-	}
 	paths := []repository.Asset{*packument}
-	vm, _ := rawVersion.(map[string]any)
-	dist, _ := vm["dist"].(map[string]any)
-	if tarball, _ := dist["tarball"].(string); tarball != "" {
-		if asset, err := s.assets.GetByPath(repoID, pkg+"/-/"+path.Base(tarball)); err == nil {
-			paths = append(paths, *asset)
+	for _, version := range slices.Sorted(maps.Keys(removed)) {
+		rawVersion, ok := versions[version]
+		if !ok {
+			return nil, nil, created, ErrNotFound
+		}
+		vm, _ := rawVersion.(map[string]any)
+		dist, _ := vm["dist"].(map[string]any)
+		if tarball, _ := dist["tarball"].(string); tarball != "" {
+			asset, lookup := s.assets.GetByPath(repoID, pkg+"/-/"+path.Base(tarball))
+			if lookup == nil {
+				paths = append(paths, *asset)
+			} else if !errors.Is(lookup, repository.ErrNotFound) {
+				return nil, nil, created, lookup
+			}
+		}
+		delete(versions, version)
+		if times, ok := doc["time"].(map[string]any); ok {
+			delete(times, version)
 		}
 	}
-	delete(versions, version)
 	if len(versions) == 0 {
 		assets, err := s.expandNpmPackage(repoID, pkg)
 		return assets, nil, created, err
 	}
 	if tags, ok := doc["dist-tags"].(map[string]any); ok {
 		for tag, value := range tags {
-			if value == version {
+			if v, ok := value.(string); ok && removed[v] {
 				delete(tags, tag)
 			}
 		}
-	}
-	if times, ok := doc["time"].(map[string]any); ok {
-		delete(times, version)
 	}
 	updated, err := json.Marshal(doc)
 	if err != nil {
@@ -922,7 +962,6 @@ func (s *AssetService) planNpmTarget(repoID int64, target AssetOperationTarget, 
 	updatedAsset := *packument
 	updatedAsset.BlobHash, updatedAsset.Sha1, updatedAsset.Md5, updatedAsset.Size = newHash, sha1sum, md5sum, size
 	paths[0] = *packument
-	paths = append(paths, updatedAsset)
 	return nil, npmVersionMutationItems(paths, updatedAsset), created, nil
 }
 
@@ -938,7 +977,7 @@ func (s *AssetService) expandNpmPackage(repoID int64, pkg string) ([]repository.
 	if err != nil {
 		return nil, mapNotFound(err)
 	}
-	assets, err := s.assets.ListByRepo(repoID, pkg+"/-/", maxAssetOperationItems+1, 0)
+	assets, err := s.assets.ListOperationChildren(repoID, pkg+"/-", maxAssetOperationItems+1, 0)
 	if err != nil {
 		return nil, err
 	}

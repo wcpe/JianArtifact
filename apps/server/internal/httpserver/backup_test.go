@@ -71,6 +71,7 @@ func newBackupEnv(t *testing.T) *backupEnv {
 		Checks:        []func() error{db.Ping},
 		Migration:     db.CurrentVersion,
 		Auth:          domain.NewAuthService(userRepo, revokedRepo, jwtMgr),
+		AuditLogs:     repository.NewAuditLogRepo(db),
 		Settings:      domain.NewSettingService(repository.NewSettingRepo(db)),
 		Backups:       backupSvc,
 		BackupLinkKey: []byte("backup-integration-test-link-key"),
@@ -206,6 +207,7 @@ func TestBackupEndToEndCreateLinkDownload(t *testing.T) {
 		t.Fatal("创建响应缺少 packageId")
 	}
 
+	env.assertAccepted(t, "backup.create", created.PackageId)
 	done := env.waitDone(t, token, created.PackageId)
 	if done.SizeBytes <= 0 {
 		t.Fatalf("包体大小 = %d，期望 > 0", done.SizeBytes)
@@ -353,5 +355,14 @@ func TestBackupLinkRequiresAdmin(t *testing.T) {
 	env := newBackupEnv(t)
 	if code, _ := env.request(t, http.MethodPost, "/api/v1/backups/bk-x/link", "", nil); code != http.StatusUnauthorized {
 		t.Fatalf("未认证生成链接应 401，实际 %d", code)
+	}
+}
+
+// 成功受理以服务器生成的标识定位。审计不需要备份标签、请求正文或源 URL。
+func (e *backupEnv) assertAccepted(t *testing.T, action, id string) {
+	t.Helper()
+	rows, err := repository.NewAuditLogRepo(e.db).List(repository.AuditFilter{Action: action, Limit: 2})
+	if err != nil || len(rows) != 1 || rows[0].EntityKey != id || rows[0].Detail != "" || rows[0].Result != "ok" {
+		t.Fatalf("操作 %s 未记录唯一受理标识，记录数 %d，错误 %v", action, len(rows), err)
 	}
 }

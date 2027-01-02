@@ -336,7 +336,7 @@ func (s *AssetService) planMavenVersion(repo *repository.Repository, coord Maven
 	var hasMetadata, hasVersionFile bool
 	offset := 0
 	for {
-		batch, err := s.assets.ListByRepo(repo.ID, prefix, mavenPlanBatchSize, offset)
+		batch, err := s.assets.ListOperationChildren(repo.ID, dir, mavenPlanBatchSize, offset)
 		if err != nil {
 			return nil, err
 		}
@@ -345,7 +345,7 @@ func (s *AssetService) planMavenVersion(repo *repository.Repository, coord Maven
 		}
 		for _, asset := range batch {
 			filename := strings.TrimPrefix(asset.Path, prefix)
-			// 防御性检查：LIKE 前缀理论上不会带出更深层的子目录内容，
+			// 前缀读取也可能返回更深的子目录内容，
 			// 但 artifact 目录下可能存在同名前缀的兄弟版本（如 1.17 与 1.17.1），
 			// 若路径里还含 `/` 则说明不在本版本目录内，必须跳过。
 			if strings.Contains(filename, "/") {

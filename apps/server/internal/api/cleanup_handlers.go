@@ -144,7 +144,7 @@ func cleanupAuditDetail(task *repository.CleanTask, requestedItems int) string {
 		" 请求项数=" + strconv.Itoa(requestedItems) +
 		" 范围=" + scope +
 		" 受理项数=" + strconv.Itoa(task.TotalItems) +
-		" 任务=" + strconv.FormatInt(task.ID, 10)
+		" 任务=" + strconv.FormatInt(task.ID, 10) + ";"
 }
 
 // GetCleanTask 返回单个清理任务的进度与结果。

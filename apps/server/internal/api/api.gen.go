@@ -707,6 +707,24 @@ func (e CreateUserRequestRole) Valid() bool {
 	}
 }
 
+// Defines values for DeletePreviewRequestScope.
+const (
+	DeletePreviewRequestScopeAssets     DeletePreviewRequestScope = "assets"
+	DeletePreviewRequestScopeRepository DeletePreviewRequestScope = "repository"
+)
+
+// Valid indicates whether the value is a known member of the DeletePreviewRequestScope enum.
+func (e DeletePreviewRequestScope) Valid() bool {
+	switch e {
+	case DeletePreviewRequestScopeAssets:
+		return true
+	case DeletePreviewRequestScopeRepository:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for DownloadGroupedTrendResponseGroupBy.
 const (
 	DownloadGroupedTrendResponseGroupByFamily DownloadGroupedTrendResponseGroupBy = "family"
@@ -2582,6 +2600,51 @@ func (e GetDownloadTrendGroupedParamsGroupBy) Valid() bool {
 	}
 }
 
+// Defines values for ListRepositoriesParamsSort.
+const (
+	ArtifactCount ListRepositoriesParamsSort = "artifact_count"
+	CreatedAt     ListRepositoriesParamsSort = "created_at"
+	Name          ListRepositoriesParamsSort = "name"
+	TotalSize     ListRepositoriesParamsSort = "total_size"
+	Type          ListRepositoriesParamsSort = "type"
+)
+
+// Valid indicates whether the value is a known member of the ListRepositoriesParamsSort enum.
+func (e ListRepositoriesParamsSort) Valid() bool {
+	switch e {
+	case ArtifactCount:
+		return true
+	case CreatedAt:
+		return true
+	case Name:
+		return true
+	case TotalSize:
+		return true
+	case Type:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for ListRepositoriesParamsOrder.
+const (
+	Asc  ListRepositoriesParamsOrder = "asc"
+	Desc ListRepositoriesParamsOrder = "desc"
+)
+
+// Valid indicates whether the value is a known member of the ListRepositoriesParamsOrder enum.
+func (e ListRepositoriesParamsOrder) Valid() bool {
+	switch e {
+	case Asc:
+		return true
+	case Desc:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for GetRepositoryUpstreamHealthParamsSource.
 const (
 	GetRepositoryUpstreamHealthParamsSourceProbe   GetRepositoryUpstreamHealthParamsSource = "probe"
@@ -2804,8 +2867,11 @@ type AssetOperationRequest struct {
 	NewPath *string `json:"newPath,omitempty"`
 
 	// OverrideReason 管理员执行资产变更的原因，协议端点不要求此字段
-	OverrideReason string                 `json:"overrideReason"`
-	Targets        []AssetOperationTarget `json:"targets"`
+	OverrideReason string `json:"overrideReason"`
+
+	// Revision 仅删除时可指定。管理页面提交预览版本，变更后返回 409。
+	Revision *string                `json:"revision,omitempty"`
+	Targets  []AssetOperationTarget `json:"targets"`
 }
 
 // AssetOperationRequestAction defines model for AssetOperationRequest.Action.
@@ -3808,6 +3874,33 @@ type CreateUserRequest struct {
 
 // CreateUserRequestRole defines model for CreateUserRequest.Role.
 type CreateUserRequestRole string
+
+// DeletePreview defines model for DeletePreview.
+type DeletePreview struct {
+	AclCount int      `json:"aclCount"`
+	Aliases  []string `json:"aliases"`
+
+	// Bytes 待删制品逻辑大小总和，不含重写，实际磁盘释放量取决于共享引用。
+	Bytes      int64    `json:"bytes"`
+	Deleted    int      `json:"deleted"`
+	Format     string   `json:"format"`
+	Paths      []string `json:"paths"`
+	Repository string   `json:"repository"`
+
+	// Revision 原样回传的计划版本，不代表授权。
+	Revision string   `json:"revision"`
+	Rewrites []string `json:"rewrites"`
+	Type     string   `json:"type"`
+}
+
+// DeletePreviewRequest defines model for DeletePreviewRequest.
+type DeletePreviewRequest struct {
+	Scope   DeletePreviewRequestScope `json:"scope"`
+	Targets *[]AssetOperationTarget   `json:"targets,omitempty"`
+}
+
+// DeletePreviewRequestScope defines model for DeletePreviewRequest.Scope.
+type DeletePreviewRequestScope string
 
 // DiffCounts defines model for DiffCounts.
 type DiffCounts struct {
@@ -5684,11 +5777,17 @@ type UpstreamHealthSummary struct {
 
 // UsageInfo defines model for UsageInfo.
 type UsageInfo struct {
+	// CanPublish 当前身份在此仓库是否具备发布入口。路径、准入、配额和写入保护仍由服务端执行时检查。
+	CanPublish *bool `json:"canPublish,omitempty"`
+
 	// Description 仓库描述（匿名详情页页头展示）
-	Description *string        `json:"description,omitempty"`
-	Format      string         `json:"format"`
-	Snippets    []UsageSnippet `json:"snippets"`
-	Type        string         `json:"type"`
+	Description *string `json:"description,omitempty"`
+	Format      string  `json:"format"`
+
+	// RepositoryUrl 对外仓库地址，仓库名已按一个路径段编码。
+	RepositoryUrl *string        `json:"repositoryUrl,omitempty"`
+	Snippets      []UsageSnippet `json:"snippets"`
+	Type          string         `json:"type"`
 }
 
 // UsageSnippet defines model for UsageSnippet.
@@ -5763,6 +5862,15 @@ type UserGroupMemberList struct {
 type UserList struct {
 	Items []User `json:"items"`
 	Total int    `json:"total"`
+}
+
+// WebRawUploadResult defines model for WebRawUploadResult.
+type WebRawUploadResult struct {
+	ContentType string `json:"contentType"`
+	Hash        string `json:"hash"`
+	Path        string `json:"path"`
+	Repository  string `json:"repository"`
+	Size        int64  `json:"size"`
 }
 
 // WriteFreezeState 节点写入冻结状态。未冻结时 until/frozenAt 缺省（表示当前无生效窗口）。
@@ -6402,8 +6510,23 @@ type GetHostMonitoringParams struct {
 
 // ListRepositoriesParams defines parameters for ListRepositories.
 type ListRepositoriesParams struct {
-	Page     *PageParam     `form:"page,omitempty" json:"page,omitempty"`
-	PageSize *PageSizeParam `form:"page_size,omitempty" json:"page_size,omitempty"`
+	// Sort 未知字段按内部编号排序，同值按同方向的编号排序。置顶顺序由界面在全部可见仓库上应用。
+	Sort     *ListRepositoriesParamsSort  `form:"sort,omitempty" json:"sort,omitempty"`
+	Order    *ListRepositoriesParamsOrder `form:"order,omitempty" json:"order,omitempty"`
+	Page     *PageParam                   `form:"page,omitempty" json:"page,omitempty"`
+	PageSize *PageSizeParam               `form:"page_size,omitempty" json:"page_size,omitempty"`
+}
+
+// ListRepositoriesParamsSort defines parameters for ListRepositories.
+type ListRepositoriesParamsSort string
+
+// ListRepositoriesParamsOrder defines parameters for ListRepositories.
+type ListRepositoriesParamsOrder string
+
+// DeleteRepositoryParams defines parameters for DeleteRepository.
+type DeleteRepositoryParams struct {
+	// Revision 管理页面提交预览返回的原版本，影响范围变化时拒绝删除。
+	Revision *string `form:"revision,omitempty" json:"revision,omitempty"`
 }
 
 // ListRepositoryAssetsParams defines parameters for ListRepositoryAssets.
@@ -6413,6 +6536,18 @@ type ListRepositoryAssetsParams struct {
 
 	// Prefix 按制品路径前缀过滤
 	Prefix *PrefixParam `form:"prefix,omitempty" json:"prefix,omitempty"`
+}
+
+// DownloadWebArtifactParams defines parameters for DownloadWebArtifact.
+type DownloadWebArtifactParams struct {
+	// Path 仓库内的相对文件路径。查询参数只传一次，按 UTF-8 编码，不能有空段、点段或反斜杠。
+	Path string `form:"path" json:"path"`
+}
+
+// UploadWebRawArtifactParams defines parameters for UploadWebRawArtifact.
+type UploadWebRawArtifactParams struct {
+	// Path 仓库内的相对文件路径。查询参数只传一次，按 UTF-8 编码，不能有空段、点段或反斜杠。
+	Path string `form:"path" json:"path"`
 }
 
 // SearchMavenPackageVersionsParams defines parameters for SearchMavenPackageVersions.
@@ -6654,6 +6789,9 @@ type BatchDeleteRepositoryAssetsJSONRequestBody = BatchDeleteAssetsRequest
 
 // ApplyRepositoryAssetOperationJSONRequestBody defines body for ApplyRepositoryAssetOperation for application/json ContentType.
 type ApplyRepositoryAssetOperationJSONRequestBody = AssetOperationRequest
+
+// PreviewRepositoryDeletionJSONRequestBody defines body for PreviewRepositoryDeletion for application/json ContentType.
+type PreviewRepositoryDeletionJSONRequestBody = DeletePreviewRequest
 
 // TrashMavenVersionJSONRequestBody defines body for TrashMavenVersion for application/json ContentType.
 type TrashMavenVersionJSONRequestBody = MavenVersionTrashRequest
@@ -7285,7 +7423,7 @@ type ServerInterface interface {
 	CreateRepository(c *gin.Context)
 	// DeleteRepository 删除仓库
 	// (DELETE /api/v1/repositories/{name})
-	DeleteRepository(c *gin.Context, name RepoNameParam)
+	DeleteRepository(c *gin.Context, name RepoNameParam, params DeleteRepositoryParams)
 	// UpdateRepository 更新仓库（可见性 / 配置）
 	// (PATCH /api/v1/repositories/{name})
 	UpdateRepository(c *gin.Context, name RepoNameParam)
@@ -7306,6 +7444,15 @@ type ServerInterface interface {
 	// ApplyRepositoryAssetOperation 原子应用仓库制品操作（仅全局管理员）
 	// (POST /api/v1/repositories/{name}/assets/operations)
 	ApplyRepositoryAssetOperation(c *gin.Context, name RepoNameParam)
+	// DownloadWebArtifact 由管理会话下载已有制品
+	// (GET /api/v1/repositories/{name}/content)
+	DownloadWebArtifact(c *gin.Context, name RepoNameParam, params DownloadWebArtifactParams)
+	// UploadWebRawArtifact 使用网页登录会话向 Raw 托管仓发布文件
+	// (PUT /api/v1/repositories/{name}/content)
+	UploadWebRawArtifact(c *gin.Context, name RepoNameParam, params UploadWebRawArtifactParams)
+	// PreviewRepositoryDeletion 只读预览整仓或格式感知制品删除的实际范围（仅管理员）
+	// (POST /api/v1/repositories/{name}/delete-preview)
+	PreviewRepositoryDeletion(c *gin.Context, name RepoNameParam)
 	// SearchMavenPackageVersions 按 Maven 包名搜索版本（仅全局管理员）
 	// (GET /api/v1/repositories/{name}/maven-packages/search)
 	SearchMavenPackageVersions(c *gin.Context, name RepoNameParam, params SearchMavenPackageVersionsParams)
@@ -9988,6 +10135,22 @@ func (siw *ServerInterfaceWrapper) ListRepositories(c *gin.Context) {
 	// Parameter object where we will unmarshal all parameters from the context
 	var params ListRepositoriesParams
 
+	// ------------- Optional query parameter "sort" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "sort", c.Request.URL.Query(), &params.Sort, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter sort: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// ------------- Optional query parameter "order" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "order", c.Request.URL.Query(), &params.Order, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter order: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	// ------------- Optional query parameter "page" -------------
 
 	err = runtime.BindQueryParameterWithOptions("form", true, false, "page", c.Request.URL.Query(), &params.Page, runtime.BindQueryParameterOptions{Type: "integer", Format: ""})
@@ -10042,6 +10205,17 @@ func (siw *ServerInterfaceWrapper) DeleteRepository(c *gin.Context) {
 		return
 	}
 
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DeleteRepositoryParams
+
+	// ------------- Optional query parameter "revision" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, false, "revision", c.Request.URL.Query(), &params.Revision, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter revision: %w", err), http.StatusBadRequest)
+		return
+	}
+
 	for _, middleware := range siw.HandlerMiddlewares {
 		middleware(c)
 		if c.IsAborted() {
@@ -10049,7 +10223,7 @@ func (siw *ServerInterfaceWrapper) DeleteRepository(c *gin.Context) {
 		}
 	}
 
-	siw.Handler.DeleteRepository(c, name)
+	siw.Handler.DeleteRepository(c, name, params)
 }
 
 // UpdateRepository operation middleware
@@ -10227,6 +10401,103 @@ func (siw *ServerInterfaceWrapper) ApplyRepositoryAssetOperation(c *gin.Context)
 	}
 
 	siw.Handler.ApplyRepositoryAssetOperation(c, name)
+}
+
+// DownloadWebArtifact operation middleware
+func (siw *ServerInterfaceWrapper) DownloadWebArtifact(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name RepoNameParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", c.Param("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter name: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params DownloadWebArtifactParams
+
+	// ------------- Required query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "path", c.Request.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter path: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.DownloadWebArtifact(c, name, params)
+}
+
+// UploadWebRawArtifact operation middleware
+func (siw *ServerInterfaceWrapper) UploadWebRawArtifact(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name RepoNameParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", c.Param("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter name: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	// Parameter object where we will unmarshal all parameters from the context
+	var params UploadWebRawArtifactParams
+
+	// ------------- Required query parameter "path" -------------
+
+	err = runtime.BindQueryParameterWithOptions("form", true, true, "path", c.Request.URL.Query(), &params.Path, runtime.BindQueryParameterOptions{Type: "string", Format: ""})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter path: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.UploadWebRawArtifact(c, name, params)
+}
+
+// PreviewRepositoryDeletion operation middleware
+func (siw *ServerInterfaceWrapper) PreviewRepositoryDeletion(c *gin.Context) {
+
+	var err error
+	_ = err
+
+	// ------------- Path parameter "name" -------------
+	var name RepoNameParam
+
+	err = runtime.BindStyledParameterWithOptions("simple", "name", c.Param("name"), &name, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true, Type: "string", Format: "", ValueIsUnescaped: true})
+	if err != nil {
+		siw.ErrorHandler(c, fmt.Errorf("Invalid format for parameter name: %w", err), http.StatusBadRequest)
+		return
+	}
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		middleware(c)
+		if c.IsAborted() {
+			return
+		}
+	}
+
+	siw.Handler.PreviewRepositoryDeletion(c, name)
 }
 
 // SearchMavenPackageVersions operation middleware
@@ -11909,6 +12180,7 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/v1/repositories", wrapper.CreateRepository)
 	router.DELETE(options.BaseURL+"/api/v1/repositories/:name", wrapper.DeleteRepository)
 	router.PATCH(options.BaseURL+"/api/v1/repositories/:name", wrapper.UpdateRepository)
+	router.POST(options.BaseURL+"/api/v1/repositories/:name/delete-preview", wrapper.PreviewRepositoryDeletion)
 	router.GET(options.BaseURL+"/api/v1/repositories/:name/acl", wrapper.GetRepositoryAcl)
 	router.PUT(options.BaseURL+"/api/v1/repositories/:name/acl", wrapper.SetRepositoryAcl)
 	router.PUT(options.BaseURL+"/api/v1/repositories/:name/online", wrapper.SetRepositoryOnline)
@@ -11916,6 +12188,8 @@ func RegisterHandlersWithOptions(router gin.IRouter, si ServerInterface, options
 	router.POST(options.BaseURL+"/api/v1/repositories/:name/recheck-connection", wrapper.RecheckRepositoryConnection)
 	router.GET(options.BaseURL+"/api/v1/repositories/:name/upstream-health", wrapper.GetRepositoryUpstreamHealth)
 	router.GET(options.BaseURL+"/api/v1/repositories/:name/upstream-health/recent", wrapper.GetRepositoryUpstreamHealthRecent)
+	router.GET(options.BaseURL+"/api/v1/repositories/:name/content", wrapper.DownloadWebArtifact)
+	router.PUT(options.BaseURL+"/api/v1/repositories/:name/content", wrapper.UploadWebRawArtifact)
 	router.GET(options.BaseURL+"/api/v1/repositories/:name/assets", wrapper.ListRepositoryAssets)
 	router.POST(options.BaseURL+"/api/v1/repositories/:name/assets/batch-delete", wrapper.BatchDeleteRepositoryAssets)
 	router.POST(options.BaseURL+"/api/v1/repositories/:name/assets/operations", wrapper.ApplyRepositoryAssetOperation)

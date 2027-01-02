@@ -20,6 +20,7 @@
 //   - `restore`（恢复）只做**一次点击**：它是反向操作，误删后想取回还要过三道关
 //     只会助长误操作；
 //   - 「立即执行」触发既有作业是**物理删除、不进回收站**，界面上必须标注不可恢复。
+import { repositoryChanged } from "../hooks/useRepositoryRefresh";
 import {
   Alert,
   Badge,
@@ -710,6 +711,10 @@ export function MaintenancePage() {
   const [cleaning, setCleaning] = useState(false);
 
   const bump = () => setRefreshKey((n) => n + 1);
+  const refreshArtifacts = () => {
+    repositoryChanged();
+    bump();
+  };
 
   // 第一层防护：预览清单（弹窗内可逐项勾选）。预览本身**只读**。
   const openPreview = (kind: CleanupKind) => {
@@ -790,7 +795,7 @@ export function MaintenancePage() {
         >
           {/* 一个入口、两个分区：制品（删除的版本）与存储清理（作业扫出的垃圾）。
               早先它们是两个并列 Tab，用户删完东西不知道该去哪个找。 */}
-          <UnifiedTrashPanel refreshKey={refreshKey} onChanged={bump} />
+          <UnifiedTrashPanel refreshKey={refreshKey} onChanged={refreshArtifacts} />
         </Tabs.Panel>
 
         <Tabs.Panel
@@ -798,7 +803,7 @@ export function MaintenancePage() {
           pt="md"
           style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
         >
-          <MavenPackageBatchPanel repositories={mavenRepos} onTrashed={bump} />
+          <MavenPackageBatchPanel repositories={mavenRepos} onTrashed={refreshArtifacts} />
         </Tabs.Panel>
 
         <Tabs.Panel
@@ -806,7 +811,7 @@ export function MaintenancePage() {
           pt="md"
           style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
         >
-          <MavenVersionCleanupPanel repositories={mavenRepos} onTrashed={bump} />
+          <MavenVersionCleanupPanel repositories={mavenRepos} onTrashed={refreshArtifacts} />
         </Tabs.Panel>
 
         <Tabs.Panel

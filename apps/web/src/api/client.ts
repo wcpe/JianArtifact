@@ -347,6 +347,7 @@ export async function requestBinary<T>(
     method?: "PUT" | "POST";
     body: Blob | File | ArrayBuffer;
     contentType?: string;
+    redirect?: RequestRedirect;
     signal?: AbortSignal;
     timeoutMs?: number;
   },
@@ -384,6 +385,7 @@ export async function requestBinary<T>(
         method,
         headers,
         body,
+        redirect: options.redirect,
         // 与 request() 一致：不把 signal 交给 fetch 的话，超时/取消不会真正中断传输。
         signal: controller.signal,
       });
@@ -414,6 +416,44 @@ export async function requestBinary<T>(
   } finally {
     window.clearTimeout(timer);
     signal?.removeEventListener("abort", onExternalAbort);
+    trackRequestEnd();
+  }
+}
+
+/** 只接受管理面相对路由。登录身份留在请求头，响应必须为二进制，不能把网关或登录 HTML 当文件保存。 */
+export async function requestDownload(
+  path: string,
+  signal: AbortSignal,
+  write: (response: Response) => Promise<void>,
+): Promise<void> {
+  const requestUrl = buildUrl(path);
+  const token = getToken();
+  if (!token) throw new ApiError("unauthenticated", "", 401);
+  trackRequestStart();
+  try {
+    const response = await fetch(requestUrl, {
+      method: "GET",
+      headers: { ...devMockHeaders(requestUrl), Authorization: "Bearer " + token },
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+      signal,
+    });
+    if (!response.ok) {
+      const error = await parseError(response);
+      if (response.status === 401 && getToken() === token) emitAuthExpired();
+      throw error;
+    }
+    if (
+      response.status !== 200 ||
+      response.headers.get("Content-Type")?.split(";")[0]?.trim() !== "application/octet-stream" ||
+      !response.body
+    ) {
+      await response.body?.cancel();
+      throw new ApiError("unexpected_response", "", response.status);
+    }
+    await write(response);
+  } finally {
     trackRequestEnd();
   }
 }

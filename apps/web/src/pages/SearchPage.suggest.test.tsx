@@ -347,3 +347,76 @@ describe("SearchPage 搜索建议下拉", () => {
     expect(screen.getByRole("combobox", { name: /搜索制品/ })).toBe(searchInput());
   });
 });
+
+describe("联想与条件编辑", () => {
+  it.each(["Enter", "Escape", "blur", "submit", "outside"] as const)(
+    "请求在 %s 后完成时保持收起",
+    async (mode) => {
+      renderPage();
+      await flush(0);
+      type("orbit");
+      await flush();
+      expect(pending).toHaveLength(1);
+      if (mode === "blur") fireEvent.blur(searchInput(), { relatedTarget: document.body });
+      else if (mode === "submit") fireEvent.click(screen.getByRole("button", { name: "搜索" }));
+      else if (mode === "outside") fireEvent.pointerDown(document.body, { pointerType: "touch" });
+      else fireEvent.keyDown(searchInput(), { key: mode });
+      resolveSuggest([{ type: "package", value: "orbit-core" }]);
+      await flush();
+      expect(listbox()).toBeNull();
+      expect(pending[0]!.signal?.aborted).toBe(true);
+      fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+      await flush(500);
+      expect(screen.getByRole("button", { name: "筛选" })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByLabelText("包含扩展名")).toBeVisible();
+    },
+  );
+  it("防抖未结束的提交不再发送建议，下次键入可重新激活", async () => {
+    renderPage();
+    await flush(0);
+    type("orbit");
+    fireEvent.keyDown(searchInput(), { key: "Enter" });
+    await flush();
+    expect(pending).toHaveLength(0);
+    type("orbit-a");
+    await flush();
+    expect(pending).toHaveLength(1);
+  });
+  it("组合输入确认不提交，结束后支持方向键选择", async () => {
+    renderPage();
+    await flush(0);
+    fireEvent.compositionStart(searchInput());
+    type("中文");
+    fireEvent.keyDown(searchInput(), { key: "Enter", isComposing: true });
+    await flush();
+    expect(pending).toHaveLength(0);
+    expect(searchMock).toHaveBeenCalledTimes(1);
+    fireEvent.compositionEnd(searchInput(), { data: "中文" });
+    await flush();
+    expect(pending).toHaveLength(1);
+    resolveSuggest([{ type: "package", value: "中文包" }]);
+    await flush(0);
+    fireEvent.keyDown(searchInput(), { key: "ArrowDown" });
+    fireEvent.keyDown(searchInput(), { key: "Enter" });
+    await flush();
+    expect(searchInput().value).toBe("中文包");
+    expect(listbox()).toBeNull();
+  });
+  it("编辑扩展名不破坏负格式、版本与引号仓名，可移除单项", async () => {
+    renderPage('"two words" -demo repo:"a b" format:npm -format:maven version:1.0 -version:2.0');
+    await flush(0);
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    await flush();
+    fireEvent.change(screen.getByLabelText("包含扩展名"), { target: { value: "jar" } });
+    expect(searchInput().value).toContain("-format:maven");
+    expect(searchInput().value).toContain('repo:"a b"');
+    expect(searchInput().value).toContain("-version:2.0");
+    expect(searchInput().value).toContain("ext:jar");
+    fireEvent.click(screen.getByRole("button", { name: "移除条件 -format:maven" }));
+    expect(searchInput().value).not.toContain("-format:maven");
+    expect(searchInput().value).toContain("format:npm");
+    fireEvent.keyDown(searchInput(), { key: "Enter" });
+    await flush();
+    expect(searchMock.mock.calls.at(-1)?.[0].q).toBe(searchInput().value);
+  });
+});

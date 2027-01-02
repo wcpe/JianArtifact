@@ -60,7 +60,6 @@ import { CopyTextButton } from "../components/CopyTextButton";
 import {
   cleanupEmptyArtifacts,
   createRepository,
-  deleteRepository,
   getEnabledFormats,
   listAllRepositories,
   listOutboundProxies,
@@ -75,9 +74,12 @@ import type {
 } from "../api/types";
 import { ApiError } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
+import { validRepositoryName } from "../lib/repositoryName";
 import { usePinnedRepos } from "../hooks/usePinnedRepos";
 import { useAsync } from "../hooks/useAsync";
+import { useRepositoryRefresh } from "../hooks/useRepositoryRefresh";
 import { CONN_COLOR, CONN_LABEL_KEY } from "../lib/connectionStatus";
+import { DeletePlan } from "../components/repo/DeletePlan";
 import { confirmDanger, notifyError, notifySuccess } from "../lib/feedback";
 import { formatBytes } from "../lib/assetTree";
 import {
@@ -360,8 +362,9 @@ export function RepositoriesPage() {
     () => listAllRepositories({ sort: sortBy, order: sortOrder }),
     // 登录态变化（模态框登录成功/登出）后重拉列表，匿名与全量集合不同。
     [sortBy, sortOrder, user],
-    { cacheKey: `repositories:all:${sortBy}:${sortOrder}:${user?.id ?? "anon"}` },
+    { abortable: true, cacheKey: `repositories:all:${sortBy}:${sortOrder}:${user?.id ?? "anon"}` },
   );
+  useRepositoryRefresh(state.reload);
   const [createOpened, createModal] = useDisclosure(false);
   const [creating, setCreating] = useState(false);
   const enabledFormatsState = useAsync(
@@ -452,7 +455,8 @@ export function RepositoriesPage() {
       negCacheCustomText: "60",
     },
     validate: {
-      name: (v) => (v.trim() ? null : t("repositories.name")),
+      name: (v) => (validRepositoryName(v) ? null : t("repoDetail.invalidPathSegment")),
+      aliases: (vs) => (vs.every(validRepositoryName) ? null : t("repoDetail.invalidPathSegment")),
       remoteUrl: (v, values) =>
         values.type === "proxy" && !/^https?:\/\/.+/.test(v.trim())
           ? t("repositories.remoteUrlRequired")
@@ -524,7 +528,7 @@ export function RepositoriesPage() {
           ? (createNegCacheCustomValue ?? 60)
           : undefined;
     const payload = {
-      name: values.name,
+      name: values.name.trim(),
       format: values.format,
       type: values.type,
       visibility: values.visibility,
@@ -597,23 +601,8 @@ export function RepositoriesPage() {
     });
   };
 
-  const handleDelete = (repo: Repository) => {
-    confirmDanger({
-      title: t("common.delete"),
-      message: t("repositories.deleteConfirm"),
-      confirmLabel: t("common.delete"),
-      cancelLabel: t("common.cancel"),
-      onConfirm: () => {
-        deleteRepository(repo.name)
-          .then(() => {
-            notifySuccess(t("common.deleted"));
-            state.reload();
-          })
-          .catch(notifyError);
-      },
-    });
-  };
-
+  const [deleting, setDeleting] = useState<string>();
+  const handleDelete = (repo: Repository) => setDeleting(repo.name);
   const handleCleanup = (repo: Repository) => {
     confirmDanger({
       title: t("repositories.cleanupTitle", { defaultValue: "清理无 Jar 制品" }),
@@ -898,7 +887,9 @@ export function RepositoriesPage() {
                                 size={actionSize}
                                 variant="light"
                                 leftSection={<IconEye size={14} />}
-                                onClick={() => navigate(`/repositories/${repo.name}`)}
+                                onClick={() =>
+                                  navigate(`/repositories/${encodeURIComponent(repo.name)}`)
+                                }
                               >
                                 {t("repositories.browse")}
                               </Button>
@@ -981,7 +972,8 @@ export function RepositoriesPage() {
                                 onClick={
                                   isNarrow
                                     ? undefined
-                                    : () => navigate(`/repositories/${repo.name}`)
+                                    : () =>
+                                        navigate(`/repositories/${encodeURIComponent(repo.name)}`)
                                 }
                               >
                                 {repo.name}
@@ -1086,7 +1078,7 @@ export function RepositoriesPage() {
                                       {isNarrow ? (
                                         <UnstyledButton
                                           component={Link}
-                                          to={`/repositories/${repo.name}`}
+                                          to={`/repositories/${encodeURIComponent(repo.name)}`}
                                           style={{ flex: 1, minWidth: 0 }}
                                         >
                                           {nameBlock}
@@ -1289,6 +1281,17 @@ export function RepositoriesPage() {
         </Box>
       </PageShell>
 
+      {deleting && (
+        <DeletePlan
+          key={deleting}
+          name={deleting}
+          onClose={() => setDeleting(undefined)}
+          onDone={() => {
+            notifySuccess(t("common.deleted"));
+            state.reload();
+          }}
+        />
+      )}
       <Modal opened={createOpened} onClose={createModal.close} title={t("repositories.create")}>
         <form onSubmit={handleCreate}>
           <TextInput label={t("repositories.name")} withAsterisk {...form.getInputProps("name")} />

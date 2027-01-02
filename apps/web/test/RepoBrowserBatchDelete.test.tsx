@@ -2,13 +2,35 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
+import { store } from "@jianartifact/devmock";
 import { server } from "@jianartifact/devmock/node";
 import { RepoBrowser } from "../src/components/repo/RepoBrowser";
 import type { User } from "../src/api/types";
 import { renderWithProviders } from "./harness";
 
+// 各测试独立覆盖 tree 响应，预览也应读取同一虚拟目录。
+beforeEach(() => {
+  server.use(
+    http.post("*/api/v1/repositories/:name/delete-preview", async ({ request, params }) => {
+      const body = (await request.json()) as { targets: { path: string }[] };
+      const paths = body.targets.map((t) => t.path);
+      return HttpResponse.json({
+        repository: params.name,
+        format: "raw",
+        type: "hosted",
+        revision: "a".repeat(64),
+        bytes: 42,
+        paths,
+        rewrites: [],
+        deleted: paths.length,
+        aclCount: 0,
+        aliases: [],
+      });
+    }),
+  );
+});
 const NON_ADMIN_USER: User = {
   id: 2,
   username: "developer",
@@ -66,6 +88,7 @@ describe("右键资产操作", () => {
   });
 
   it("管理态通过仓库别名进入浏览器时仍保留上传能力", async () => {
+    store.updateRepository("maven-releases", { aliases: ["maven-legacy"] });
     renderWithProviders(<RepoBrowser repoName="maven-legacy" allowUpload />, {
       route: "/repositories/maven-legacy",
       authenticated: true,
@@ -92,11 +115,12 @@ describe("右键资产操作", () => {
     fireEvent.contextMenu(screen.getByText("app-1.0.0.jar"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "删除" }));
+    await user.click(await within(dialog).findByRole("button", { name: "删除制品" }));
 
     await waitFor(() =>
       expect(body).toEqual({
         action: "delete",
+        revision: "a".repeat(64),
         overrideReason: "管理员资产操作",
         targets: [
           { type: "raw_path", path: JAR_PATH },
@@ -130,7 +154,7 @@ describe("右键资产操作", () => {
     fireEvent.contextMenu(screen.getByText("app-1.0.0.jar"));
     await user.click(await screen.findByRole("menuitem", { name: "删除" }));
     const dialog = await screen.findByRole("dialog");
-    await user.click(within(dialog).getByRole("button", { name: "删除" }));
+    await user.click(await within(dialog).findByRole("button", { name: "删除制品" }));
     await waitFor(() => expect(screen.getByText("操作失败")).toBeTruthy());
     expect(screen.queryByRole("button", { name: /删除所选/ })).toBeNull();
   });

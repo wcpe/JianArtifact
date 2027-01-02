@@ -75,6 +75,8 @@ func (h *Handlers) CreateBackup(c *gin.Context) {
 		writeBackupErr(c, err)
 		return
 	}
+	// 仅记录受理标识。标签可能包含敏感业务信息，真实执行结果由任务接口提供。
+	h.AuditLog(c, "backup.create", "backup_package", rec.PackageID, "", "", "ok")
 	c.JSON(http.StatusCreated, toAPIBackupPackage(rec))
 }
 

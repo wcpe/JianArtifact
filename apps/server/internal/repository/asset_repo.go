@@ -141,6 +141,16 @@ func (r *AssetRepo) ListByRepo(repoID int64, prefix string, limit, offset int) (
 	return assets, err
 }
 
+// ListOperationChildren 只读取目录的精确字节前缀。SQLite LIKE 会折叠 ASCII 大小写，
+// 不得用于删除或移动计划。斜杠的后继字节是 0，半开区间可复用仓库路径索引。
+func (r *AssetRepo) ListOperationChildren(repoID int64, dir string, limit, offset int) ([]Asset, error) {
+	var rows []Asset
+	err := r.db.Select(&rows, `SELECT id, repository_id, path, blob_hash, size, content_type, sha1, md5, created_at, updated_at
+ FROM asset WHERE repository_id=? AND path >= ? AND path < ? ORDER BY path LIMIT ? OFFSET ?`,
+		repoID, dir+"/", dir+"0", limit, offset)
+	return rows, err
+}
+
 // CountByRepo 返回仓库内资产总数；prefix 非空时按路径前缀过滤。
 func (r *AssetRepo) CountByRepo(repoID int64, prefix string) (int, error) {
 	var n int

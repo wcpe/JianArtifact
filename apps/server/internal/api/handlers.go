@@ -151,9 +151,11 @@ type LDAPAuthenticator func(ctx context.Context, username, password string) (aut
 
 // Handlers 实现 ServerInterface 的全部端点。
 type Handlers struct {
-	version   string
-	checks    []func() error
-	migration func() (string, error)
+	webPublisher webRawPublisher
+	webDownloads *domain.AssetDownloadService
+	version      string
+	checks       []func() error
+	migration    func() (string, error)
 	// instanceUpgraded 报告实例是否升级而来（迁移批次时间跨度判定），
 	// 供升级向导区分「首次运行静默记基线」与「真升级应弹引导」。
 	instanceUpgraded           func() (bool, error)
@@ -528,6 +530,8 @@ func writeDomainErrWithOperationID(c *gin.Context, err error, operationID string
 	// 必须排在 ErrConflict 之前：ErrRepositoryNotWritable 为兼容协议层判定同时满足
 	// ErrConflict 与 ErrOperationUnsupported，若先命中 ErrConflict 分支，管理端点就会
 	// 继续回「conflict / 资源已存在」——正是本次要修的错误结论。
+	case errors.Is(err, domain.ErrDeleteChanged):
+		write(http.StatusConflict, "delete_preview_changed", "删除范围已变化，请重新预览并确认")
 	case errors.Is(err, domain.ErrRepositoryNotWritable):
 		write(http.StatusConflict, "repository_not_writable", err.Error())
 	case errors.Is(err, domain.ErrConflict):

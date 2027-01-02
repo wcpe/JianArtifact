@@ -20,7 +20,8 @@ function renderDetail(name: string) {
  * 元素不可聚焦，user.type 键入会静默丢失——先点「上传制品」展开，再等字段
  * 可聚焦，与真实用户操作顺序一致。 */
 async function expandUploadCard(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: "上传制品" }));
+  // 初始隐藏上传入口，待服务端按仓库类型和实时权限返回 canPublish 后显示。
+  await user.click(await screen.findByRole("button", { name: "上传制品" }));
 }
 
 async function waitFocusableUploadField(label: string) {

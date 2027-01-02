@@ -1366,6 +1366,23 @@ export interface paths {
         patch: operations["updateRepository"];
         trace?: never;
     };
+    "/api/v1/repositories/{name}/delete-preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 只读预览整仓或格式感知制品删除的实际范围（仅管理员） */
+        post: operations["previewRepositoryDeletion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/repositories/{name}/acl": {
         parameters: {
             query?: never;
@@ -1500,6 +1517,35 @@ export interface paths {
          */
         get: operations["getRepositoryUpstreamHealthRecent"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/repositories/{name}/content": {
+        parameters: {
+            query: {
+                /** @description 仓库内的相对文件路径。查询参数只传一次，按 UTF-8 编码，不能有空段、点段或反斜杠。 */
+                path: string;
+            };
+            header?: never;
+            path: {
+                name: components["parameters"]["RepoNameParam"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 由管理会话下载已有制品
+         * @description 仅接受有效的网页登录会话，逐请求复核读取权限。只下载本地已登记的文件，不回源。支持可寻址存储的 Range。
+         */
+        get: operations["downloadWebArtifact"];
+        /**
+         * 使用网页登录会话向 Raw 托管仓发布文件
+         * @description 只允许 Raw hosted 仓库，复用协议发布权限、写锁、配额、候选准入与审计。
+         */
+        put: operations["uploadWebRawArtifact"];
         post?: never;
         delete?: never;
         options?: never;
@@ -4613,6 +4659,14 @@ export interface components {
         PutAclRequest: {
             items: components["schemas"]["AclEntry"][];
         };
+        WebRawUploadResult: {
+            repository: string;
+            path: string;
+            hash: string;
+            /** Format: int64 */
+            size: number;
+            contentType: string;
+        };
         AssetSummary: {
             path: string;
             /** Format: int64 */
@@ -4850,7 +4904,31 @@ export interface components {
             /** @description 兼容字段；统一事务成功时始终为空数组 */
             failed: components["schemas"]["BatchDeleteAssetFailure"][];
         };
+        DeletePreviewRequest: {
+            /** @enum {string} */
+            scope: "repository" | "assets";
+            targets?: components["schemas"]["AssetOperationTarget"][];
+        };
+        DeletePreview: {
+            repository: string;
+            format: string;
+            type: string;
+            /** @description 原样回传的计划版本，不代表授权。 */
+            revision: string;
+            deleted: number;
+            /**
+             * Format: int64
+             * @description 待删制品逻辑大小总和，不含重写，实际磁盘释放量取决于共享引用。
+             */
+            bytes: number;
+            aclCount: number;
+            aliases: string[];
+            paths: string[];
+            rewrites: string[];
+        };
         AssetOperationRequest: {
+            /** @description 仅删除时可指定。管理页面提交预览版本，变更后返回 409。 */
+            revision?: string;
             /** @enum {string} */
             action: "delete" | "move" | "rename";
             targets: components["schemas"]["AssetOperationTarget"][];
@@ -4885,6 +4963,10 @@ export interface components {
             tool: string;
         };
         UsageInfo: {
+            /** @description 当前身份在此仓库是否具备发布入口。路径、准入、配额和写入保护仍由服务端执行时检查。 */
+            canPublish?: boolean;
+            /** @description 对外仓库地址，仓库名已按一个路径段编码。 */
+            repositoryUrl?: string;
             format: string;
             type: string;
             /** @description 仓库描述（匿名详情页页头展示） */
@@ -8303,6 +8385,9 @@ export interface operations {
     listRepositories: {
         parameters: {
             query?: {
+                /** @description 未知字段按内部编号排序，同值按同方向的编号排序。置顶顺序由界面在全部可见仓库上应用。 */
+                sort?: "name" | "created_at" | "type" | "artifact_count" | "total_size";
+                order?: "asc" | "desc";
                 page?: components["parameters"]["PageParam"];
                 page_size?: components["parameters"]["PageSizeParam"];
             };
@@ -8354,7 +8439,10 @@ export interface operations {
     };
     deleteRepository: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 管理页面提交预览返回的原版本，影响范围变化时拒绝删除。 */
+                revision?: string;
+            };
             header?: never;
             path: {
                 name: components["parameters"]["RepoNameParam"];
@@ -8373,6 +8461,13 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description 删除范围、仓库身份或权限已变化，需重新预览并由用户再次确认。 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     updateRepository: {
@@ -8403,6 +8498,43 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+        };
+    };
+    previewRepositoryDeletion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: components["parameters"]["RepoNameParam"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeletePreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 展开并去重后的删除和重写清单，不改变资产或审计状态。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletePreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 目标无法安全删除或超出单批限制。 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     getRepositoryAcl: {
@@ -8612,6 +8744,113 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    downloadWebArtifact: {
+        parameters: {
+            query: {
+                /** @description 仓库内的相对文件路径。查询参数只传一次，按 UTF-8 编码，不能有空段、点段或反斜杠。 */
+                path: string;
+            };
+            header?: never;
+            path: {
+                name: components["parameters"]["RepoNameParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 不可缓存的附件流 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description 请求范围内的字节流 */
+            206: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 请求的范围不可用 */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    uploadWebRawArtifact: {
+        parameters: {
+            query: {
+                /** @description 仓库内的相对文件路径。查询参数只传一次，按 UTF-8 编码，不能有空段、点段或反斜杠。 */
+                path: string;
+            };
+            header?: never;
+            path: {
+                name: components["parameters"]["RepoNameParam"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+                "*/*": string;
+            };
+        };
+        responses: {
+            /** @description 已发布 */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebRawUploadResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description 非 Raw 托管仓或写入冲突 */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 上传或候选暂存超出限制 */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 仓库配额或发布限额不足 */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description 写入冻结或服务暂时不可用 */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     listRepositoryAssets: {

@@ -2004,6 +2004,17 @@ paths:
       operationId: listRepositories
       summary: 仓库列表（分页，按可见性 / ACL 过滤）
       parameters:
+        - name: sort
+          in: query
+          description: 未知字段按内部编号排序，同值按同方向的编号排序。置顶顺序由界面在全部可见仓库上应用。
+          schema:
+            type: string
+            enum: [name, created_at, type, artifact_count, total_size]
+        - name: order
+          in: query
+          schema:
+            type: string
+            enum: [asc, desc]
         - $ref: "#/components/parameters/PageParam"
         - $ref: "#/components/parameters/PageSizeParam"
       responses:
@@ -2071,6 +2082,13 @@ paths:
       summary: 删除仓库
       parameters:
         - $ref: "#/components/parameters/RepoNameParam"
+        - name: revision
+          in: query
+          description: 管理页面提交预览返回的原版本，影响范围变化时拒绝删除。
+          schema:
+            type: string
+            minLength: 64
+            maxLength: 64
       responses:
         "204":
           description: 已删除
@@ -2080,6 +2098,37 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: 删除范围、仓库身份或权限已变化，需重新预览并由用户再次确认。
+  /api/v1/repositories/{name}/delete-preview:
+    post:
+      operationId: previewRepositoryDeletion
+      summary: 只读预览整仓或格式感知制品删除的实际范围（仅管理员）
+      parameters:
+        - $ref: "#/components/parameters/RepoNameParam"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DeletePreviewRequest"
+      responses:
+        "200":
+          description: 展开并去重后的删除和重写清单，不改变资产或审计状态。
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DeletePreview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 目标无法安全删除或超出单批限制。
   /api/v1/repositories/{name}/acl:
     get:
       operationId: getRepositoryAcl
@@ -2285,6 +2334,75 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/repositories/{name}/content:
+    parameters:
+      - $ref: "#/components/parameters/RepoNameParam"
+      - name: path
+        in: query
+        required: true
+        description: 仓库内的相对文件路径。查询参数只传一次，按 UTF-8 编码，不能有空段、点段或反斜杠。
+        schema:
+          type: string
+          minLength: 1
+    get:
+      operationId: downloadWebArtifact
+      summary: 由管理会话下载已有制品
+      description: 仅接受有效的网页登录会话，逐请求复核读取权限。只下载本地已登记的文件，不回源。支持可寻址存储的 Range。
+      responses:
+        "200":
+          description: 不可缓存的附件流
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "206":
+          description: 请求范围内的字节流
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "416":
+          description: 请求的范围不可用
+    put:
+      operationId: uploadWebRawArtifact
+      summary: 使用网页登录会话向 Raw 托管仓发布文件
+      description: 只允许 Raw hosted 仓库，复用协议发布权限、写锁、配额、候选准入与审计。
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+          "*/*":
+            schema: { type: string, format: binary }
+      responses:
+        "201":
+          description: 已发布
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebRawUploadResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: 非 Raw 托管仓或写入冲突
+        "413":
+          description: 上传或候选暂存超出限制
+        "429":
+          description: 仓库配额或发布限额不足
+        "503":
+          description: 写入冻结或服务暂时不可用
   /api/v1/repositories/{name}/assets:
     get:
       operationId: listRepositoryAssets
@@ -7832,6 +7950,15 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AclEntry"
+    WebRawUploadResult:
+      type: object
+      required: [repository, path, hash, size, contentType]
+      properties:
+        repository: { type: string }
+        path: { type: string }
+        hash: { type: string }
+        size: { type: integer, format: int64 }
+        contentType: { type: string }
     AssetSummary:
       type: object
       required: [path, size, hash, updatedAt]
@@ -8302,10 +8429,62 @@ components:
           items:
             $ref: "#/components/schemas/BatchDeleteAssetFailure"
           description: 兼容字段；统一事务成功时始终为空数组
+    DeletePreviewRequest:
+      type: object
+      required: [scope]
+      properties:
+        scope:
+          type: string
+          enum: [repository, assets]
+        targets:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            $ref: "#/components/schemas/AssetOperationTarget"
+    DeletePreview:
+      type: object
+      required:
+        [repository, format, type, revision, deleted, bytes, paths, rewrites, aclCount, aliases]
+      properties:
+        repository:
+          type: string
+        format:
+          type: string
+        type:
+          type: string
+        revision:
+          type: string
+          description: 原样回传的计划版本，不代表授权。
+        deleted:
+          type: integer
+        bytes:
+          type: integer
+          format: int64
+          description: 待删制品逻辑大小总和，不含重写，实际磁盘释放量取决于共享引用。
+        aclCount:
+          type: integer
+        aliases:
+          type: array
+          items:
+            type: string
+        paths:
+          type: array
+          items:
+            type: string
+        rewrites:
+          type: array
+          items:
+            type: string
     AssetOperationRequest:
       type: object
       required: [action, targets, overrideReason]
       properties:
+        revision:
+          type: string
+          minLength: 64
+          maxLength: 64
+          description: 仅删除时可指定。管理页面提交预览版本，变更后返回 409。
         action:
           type: string
           enum: [delete, move, rename]
@@ -8368,6 +8547,12 @@ components:
       type: object
       required: [format, type, snippets]
       properties:
+        canPublish:
+          type: boolean
+          description: 当前身份在此仓库是否具备发布入口。路径、准入、配额和写入保护仍由服务端执行时检查。
+        repositoryUrl:
+          type: string
+          description: 对外仓库地址，仓库名已按一个路径段编码。
         format:
           type: string
         type:

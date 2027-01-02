@@ -9,6 +9,7 @@
   display: flex;
   flex-direction: column;
   min-height: 100dvh;
+  container: portal / inline-size;
 }
 .portal main {
   flex: 1;
@@ -870,5 +871,37 @@
   }
   .portal .wraptext {
     min-width: 0;
+  }
+}
+
+/* 页面局部放大时媒体查询仍按视口宽度计算，页头应按实际可用宽度折行。 */
+@container portal (max-width: 800px) {
+  .globalHead {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 10px;
+  }
+  .globalHead .navtabs {
+    order: 3;
+    height: 38px;
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+  }
+  .globalHead .topTools {
+    max-width: 100%;
+    gap: 4px;
+  }
+  .globalHead .cmdKey .mantine-Button-section[data-position="right"] {
+    display: none;
+  }
+  .indexGrid {
+    gap: 18px;
+    grid-template-columns: 175px minmax(0, 1fr);
+  }
+  .indexGrid .result {
+    flex-wrap: wrap;
+  }
+  .indexGrid .rowtools {
+    margin-left: auto;
   }
 }

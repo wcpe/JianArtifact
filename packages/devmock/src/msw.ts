@@ -456,7 +456,7 @@ function acknowledgementActor(
 function repositoryActionUnauthorized(
   request: Request,
   repository: string,
-  action: "read" | "write" | "admin",
+  action: "read" | "write" | "publish" | "admin",
 ) {
   const userId = mockUserId(request);
   if (userId === undefined) {
@@ -1140,6 +1140,19 @@ function prepareMigrationFixtureScenario(request: Request): void {
   }
 }
 
+// 模拟仓库仅为本次网页上传保留原始 Blob。文件删除或替换后对应对象可回收。
+const webTransferBytes = new WeakMap<object, Blob>();
+function webTransferPath(request: Request) {
+  const paths = new URL(request.url).searchParams.getAll("path");
+  if (paths.length !== 1) return null;
+  const value = paths[0]!;
+  if (
+    value.includes("\\") ||
+    value.split("/").some((part) => !part || part === "." || part === "..")
+  )
+    return null;
+  return value;
+}
 function rawProtocolTarget(request: Request): { repository: string; path: string } | null {
   const parts = new URL(request.url).pathname.split("/").filter(Boolean);
   if (parts[0] !== "repository" || parts.length < 3) {
@@ -3076,6 +3089,19 @@ export const handlers = [
     return result ? HttpResponse.json(result) : err("not_found", "仓库不存在", 404);
   }),
 
+  http.post("*/api/v1/repositories/:name/delete-preview", async ({ request, params }) => {
+    const denied = adminUnauthorized(request);
+    if (denied) return denied;
+    const body = (await request.json()) as AssetOperationBody & { scope?: string };
+    const plan = store.previewDelete(
+      String(params.name),
+      body.scope === "assets"
+        ? body.targets?.map((item) => ({ type: item.type!, path: item.path! }))
+        : undefined,
+    );
+    return plan ? HttpResponse.json(plan) : err("not_found", "仓库不存在", 404);
+  }),
+
   http.post("*/api/v1/repositories/:name/assets/operations", async ({ request, params }) => {
     const denied = adminUnauthorized(request);
     if (denied) {
@@ -3198,8 +3224,23 @@ export const handlers = [
       return denied;
     }
     const url = new URL(request.url);
-    const result = store.usage(String(params.name), `${url.protocol}//${url.host}`);
-    return result ? HttpResponse.json(result) : err("not_found", "仓库不存在", 404);
+    const repo = store.findRepository(String(params.name));
+    if (!repo) return err("not_found", "仓库不存在", 404);
+    const userId = mockUserId(request);
+    const canPublish =
+      userId !== undefined &&
+      repo.type === "hosted" &&
+      repo.online !== false &&
+      !mockFreeze.frozen &&
+      currentDevMockScenario(request) !== "standby_read_only" &&
+      (isGlobalAdmin(userId) || store.canAccess(repo.name, userId, "publish") === true);
+    const result = store.usage(repo.name, url.origin);
+    if (!result) return err("not_found", "仓库不存在", 404);
+    return HttpResponse.json({
+      ...result,
+      canPublish,
+      snippets: result.snippets.filter((s) => canPublish || s.group !== "publish"),
+    });
   }),
 
   // Maven 网页上传（服务端生成 pom/校验和/metadata；mock 仅登记 asset 摘要）。
@@ -3235,6 +3276,47 @@ export const handlers = [
       return err("not_maven_hosted", "仅 Maven hosted 仓库支持网页上传", 409);
     }
     return HttpResponse.json(result, { status: 201 });
+  }),
+
+  http.put("*/api/v1/repositories/:name/content", async ({ request, params }) => {
+    const repo = String(params.name);
+    const denied = repositoryActionUnauthorized(request, repo, "publish");
+    if (denied) return denied;
+    const path = webTransferPath(request);
+    if (!path) return err("invalid_path", "请提供有效文件路径", 400);
+    const file = await request.blob();
+    const asset = store.putRawAsset(repo, path, file.size, file.type);
+    if (!asset) return err("not_found", "仓库不存在", 404);
+    if (asset === "conflict") return err("not_raw_hosted", "仅 Raw 托管仓支持此上传方式", 409);
+    webTransferBytes.set(asset, file);
+    return HttpResponse.json(
+      {
+        repository: repo,
+        path: asset.path,
+        hash: asset.hash,
+        size: asset.size,
+        contentType: asset.contentType,
+      },
+      { status: 201 },
+    );
+  }),
+  http.get("*/api/v1/repositories/:name/content", ({ request, params }) => {
+    const repo = String(params.name);
+    const denied = repositoryActionUnauthorized(request, repo, "read");
+    if (denied) return denied;
+    const path = webTransferPath(request);
+    if (!path) return err("invalid_path", "请提供有效文件路径", 400);
+    const asset = store.listAssets(repo, path, 1, 1)?.items[0];
+    const body = asset?.path === path ? webTransferBytes.get(asset) : undefined;
+    if (!body) return err("not_found", "此模拟条目未提供文件内容", 404);
+    return new HttpResponse(body, {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Disposition": "attachment",
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   }),
 
   // —— Raw 协议写入（开发态只维护浏览树摘要）——

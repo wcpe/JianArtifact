@@ -91,21 +91,29 @@ func (r *RepoRepo) List(limit, offset int) ([]Repository, error) {
 }
 
 // ListSorted 返回分页仓库，支持排序字段与方向。
-// sortBy 可选: name, created_at；order 可选: asc, desc。
+// 排序列均来自白名单。左连接预聚合统计使空仓按零排序，编号作为同值尾键。
 func (r *RepoRepo) ListSorted(limit, offset int, sortBy, order string) ([]Repository, error) {
-	col := "id"
+	col, join := "id", ""
 	switch sortBy {
 	case "name":
 		col = "name"
 	case "created_at":
 		col = "created_at"
+	case "type":
+		col = "type"
+	case "artifact_count", "total_size":
+		join = ` LEFT JOIN (SELECT repository_id, COUNT(*) AS n, SUM(size) AS bytes FROM asset GROUP BY repository_id) s ON s.repository_id = repository.id`
+		col = "COALESCE(s.n, 0)"
+		if sortBy == "total_size" {
+			col = "COALESCE(s.bytes, 0)"
+		}
 	}
 	dir := "ASC"
 	if order == "desc" {
 		dir = "DESC"
 	}
 	var repos []Repository
-	q := fmt.Sprintf(`SELECT id, name, format, type, visibility, description, config, online, created_at FROM repository ORDER BY %s %s, id %s LIMIT ? OFFSET ?`, col, dir, dir)
+	q := fmt.Sprintf(`SELECT id, name, format, type, visibility, description, config, online, created_at FROM repository%s ORDER BY %s %s, id %s LIMIT ? OFFSET ?`, join, col, dir, dir)
 	err := r.db.Select(&repos, q, limit, offset)
 	return repos, err
 }

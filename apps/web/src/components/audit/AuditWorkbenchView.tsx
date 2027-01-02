@@ -2,7 +2,8 @@
 // 页面标题由页眉面包屑承担；外层锁定视口高度（calc(100dvh - 页眉 - 内容边距)）、
 // 列表在剩余高度内滚动；风险批次改为「风险状态」筛选维度，详情走行内展开与抽屉深链。
 import { useCallback, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useIsAdmin } from "../../auth/useIsAdmin";
+import { Link, useSearchParams } from "react-router-dom";
 import { Alert, Box, Button, Group, Stack, Text } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import {
@@ -38,6 +39,7 @@ import { useAuditQuery } from "./useAuditQuery";
 
 export function AuditWorkbenchView() {
   const { t } = useTranslation();
+  const isAdmin = useIsAdmin();
   const [searchParams, setSearchParams] = useSearchParams();
   const model = useAuditQuery();
   const urlAttentionId = searchParams.get("attentionId");
@@ -282,6 +284,19 @@ export function AuditWorkbenchView() {
 
   return (
     <PageShell testId="audit-workbench" gap={20}>
+      {isAdmin && (
+        <Group justify="flex-end">
+          <Button
+            component={Link}
+            to="/security"
+            variant="light"
+            size="xs"
+            leftSection={<IconAlertTriangle size={16} />}
+          >
+            {t("risk.title")}
+          </Button>
+        </Group>
+      )}
       {model.summary.refreshError ? (
         <Alert
           color="yellow"

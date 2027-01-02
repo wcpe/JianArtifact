@@ -1128,6 +1128,15 @@ func (s *AssetService) resolve(ctx context.Context, repo *repository.Repository,
 	}
 }
 
+// OpenStored 以权限裁决使用的仓库 ID 读取本地已登记的文件。管理端查看已有文件
+// 不回源、不解析 group 成员，也不再次按可被重命名的仓库名解析目标。
+func (s *AssetService) OpenStored(repo *repository.Repository, path string) (*repository.Asset, io.ReadCloser, error) {
+	if repo == nil || repo.ID <= 0 || path == "" || strings.HasSuffix(path, "/") {
+		return nil, nil, ErrNotFound
+	}
+	return s.localGet(repo, path)
+}
+
 // localGet 读本地缓存：查 asset 元数据并打开对应 blob。路径不存在返回 ErrNotFound。
 func (s *AssetService) localGet(repo *repository.Repository, path string) (*repository.Asset, io.ReadCloser, error) {
 	var asset *repository.Asset

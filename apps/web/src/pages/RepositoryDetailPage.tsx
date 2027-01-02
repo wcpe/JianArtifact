@@ -35,6 +35,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 
+import { validRepositoryName } from "../lib/repositoryName";
 import { PageShell } from "../app/PageShell";
 import { currentLocaleTag } from "../i18n/current";
 import { RepoBrowser, type RepoDownloadTrendView } from "../components/repo/RepoBrowser";
@@ -67,6 +68,7 @@ import { ApiError } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { useIsAdmin } from "../auth/useIsAdmin";
 import { useAsync } from "../hooks/useAsync";
+import { repositoryChanged, useRepositoryRefresh } from "../hooks/useRepositoryRefresh";
 import {
   ACL_ACTIONS,
   ACL_ACTION_HINT_KEYS,
@@ -120,7 +122,7 @@ export function RepositoryDetailPage() {
     next.set("tab", value);
     setSearchParams(next, { replace: true });
   };
-  // 有登录即可尝试上传（后端校验 write）
+  // 只有登录身份才允许显示写入入口，最终还要使用服务端本次返回的发布能力。
   const allowUpload = Boolean(user);
 
   // 拉取仓库信息：统一走公开列表 API——匿名可读且响应带 artifactCount/totalSize 统计。
@@ -129,13 +131,19 @@ export function RepositoryDetailPage() {
   // 匿名访问 private 仓库时列表不含该项 → null，由下方「未认证」分支处理。
   const repoState = useAsync(
     () =>
-      listAllRepositories().then(
-        (list) => list.items.find((r) => r.name === name || r.aliases?.includes(name)) ?? null,
-      ),
-    [name],
-    { cacheKey: `repo:detail:${name}` },
+      listAllRepositories().then((list) => ({
+        repo: list.items.find((r) => r.name === name || r.aliases?.includes(name)) ?? null,
+        asOf: new Date().toISOString(),
+      })),
+    [name, user?.id],
+    {
+      cacheKey: `repo:detail:${name}:summary:${user?.id ?? "anon"}`,
+      identityKey: String(user?.id ?? "anon"),
+      abortable: true,
+    },
   );
-  const repo = repoState.data ?? null;
+  useRepositoryRefresh(repoState.reload);
+  const repo = repoState.data?.repo ?? null;
   // 端点 B（非契约 /download-trend）：全时段累计下载次数 + 近 24h 补零趋势；
   // 权限与仓库树同级，匿名 private 会 401——失败时页头统计与小图各自降级，不拖垮详情页。
   const downloadTrendState = useAsync(() => getRepositoryDownloadTrend(name), [name], {
@@ -200,11 +208,11 @@ export function RepositoryDetailPage() {
             >
               <DetailStat
                 label={t("repoDetail.statArtifacts")}
-                value={(repo.artifactCount ?? 0).toLocaleString(currentLocaleTag())}
+                value={repo.artifactCount?.toLocaleString(currentLocaleTag()) ?? "—"}
               />
               <DetailStat
                 label={t("repoDetail.statSize")}
-                value={formatBytes(repo.totalSize ?? 0)}
+                value={repo.totalSize === undefined ? "—" : formatBytes(repo.totalSize)}
               />
               {/* 上游连接状态不在这里重复展示：它属于「配置」页签的正交信息，
                   同一文案在两个位置出现既冗余、也让按文本定位的用例产生歧义。 */}
@@ -268,6 +276,18 @@ export function RepositoryDetailPage() {
           </Text>
         ) : null}
 
+        {(repoState.error || repoState.refreshError) && (
+          <Group gap="xs" role="alert" data-testid="repo-stats-error" mb="xs">
+            <Text size="xs" c="red">
+              {t("repoDetail.statsFailed")}{" "}
+              {repoState.data?.asOf &&
+                t("repoDetail.statsAsOf", { time: formatStamp(repoState.data.asOf) })}
+            </Text>
+            <Button size="compact-xs" variant="light" onClick={repoState.reload}>
+              {t("repoDetail.retryStats")}
+            </Button>
+          </Group>
+        )}
         {/* 下载趋势不再占用页面顶部整行：改由 RepoBrowser 渲染在右侧详情卡片顶部
             （见 RepoBrowser 的 downloadTrend 区域），此处只负责取数并下传。 */}
 
@@ -279,6 +299,7 @@ export function RepositoryDetailPage() {
         >
           <RepoBrowser
             repoName={name}
+            key={JSON.stringify([name, user?.id])}
             allowUpload={allowUpload}
             publicMode={!user}
             highlightPath={highlightPath}
@@ -294,7 +315,7 @@ export function RepositoryDetailPage() {
             style={{ flex: 1, minHeight: 0, overflowY: "auto" }}
           >
             <Stack gap={density.gridSpacing}>
-              <ConfigTab repoName={name} repo={repo} onUpdated={repoState.reload} />
+              <ConfigTab repoName={name} repo={repo} onUpdated={repositoryChanged} />
               {/* 上游健康历史：只对 proxy 仓库渲染——hosted 没有上游、group 没有
                   独立上游，端点对它们返回 400。把它放在「配置」页签而不是新建页签：
                   它属于这个仓库的运维视角，和上面的连接状态是同一件事的两个时间尺度。 */}
@@ -382,6 +403,7 @@ function aliasValidationKey(list: string[], repoName: string): string | null {
   for (const raw of list) {
     const alias = raw.trim();
     if (!alias) return "repoDetail.configAliasInvalid";
+    if (!validRepositoryName(alias)) return "repoDetail.invalidPathSegment";
     if (alias === repoName) return "repoDetail.configAliasSelf";
     if (seen.has(alias)) return "repoDetail.configAliasTaken";
     seen.add(alias);
@@ -630,6 +652,10 @@ function ConfigTab({
     const newName = renameValue.trim();
     if (!newName) {
       setRenameError(t("repoDetail.configRenameEmpty"));
+      return;
+    }
+    if (!validRepositoryName(newName)) {
+      setRenameError(t("repoDetail.invalidPathSegment"));
       return;
     }
     if (newName === (repo?.name ?? repoName)) {
@@ -1106,7 +1132,10 @@ function AclPanel({ repoName }: { repoName: string }) {
     setSaving(true);
     // 整份下发：后端按 PutAclRequest 替换该仓库的全部条目。
     setAcl(repoName, entries)
-      .then(() => notifySuccess(t("common.saved")))
+      .then(() => {
+        repositoryChanged();
+        notifySuccess(t("common.saved"));
+      })
       .catch(notifyError)
       .finally(() => setSaving(false));
   };

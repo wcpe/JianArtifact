@@ -1,265 +1,268 @@
-// 安全治理 风险调查页：安全事件队列（多维度关联筛选）+ 案件列表与认领/结案。
-import { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { Alert, Anchor, Box, Button, Table, Text, TextInput } from "@mantine/core";
-import { IconAlertTriangle, IconRefresh, IconSearch } from "@tabler/icons-react";
+import { useCallback, useState, useEffect, useRef } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import {
+  Alert,
+  Anchor,
+  Button,
+  Card,
+  Group,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+} from "@mantine/core";
+import { IconRefresh, IconSearch } from "@tabler/icons-react";
+import { useTranslation } from "react-i18next";
 import {
   getSecurityCases,
   getSecurityEvents,
   getSecurityFindings,
-  type SecurityFinding,
   transitionSecurityCase,
   type SecurityCase,
-  type SecurityEvent,
 } from "../api/endpoints";
 import { useStepUp } from "../auth/StepUpModal";
+import { useAuth } from "../auth/AuthContext";
+import { RiskValue, RiskTable, SectionStatus, useInvestigation } from "./Investigation";
+import { exactTime, formatUtcToLocal, localZone } from "../lib/timeFormat";
 
+const fields = ["ip", "eventType", "digest", "outcome"] as const;
+const empty = { ip: "", eventType: "", digest: "", outcome: "" };
+interface ReturnState {
+  filters: typeof empty;
+  caseId: string;
+  anchorY: number;
+  userId: number;
+}
 export function SecurityPage() {
-  const [events, setEvents] = useState<SecurityEvent[]>([]);
-  const [cases, setCases] = useState<SecurityCase[]>([]);
-  const [findings, setFindings] = useState<SecurityFinding[]>([]);
-  const [failed, setFailed] = useState<string>("");
-  const [filter, setFilter] = useState({ ip: "", eventType: "", digest: "", outcome: "" });
-  // 升舱拦截：案件认领/结案是敏感写操作，后端要求近期强认证时自动弹 OTP 升舱并重试一次。
+  const { user } = useAuth();
+  return <Queue key={user?.id} userId={user?.id ?? 0} />;
+}
+
+function Queue({ userId }: { userId: number }) {
+  const { t } = useTranslation();
+  const location = useLocation(),
+    navigate = useNavigate();
+  // 只在同一身份的浏览器历史条目中还原筛选，不把来源 IP、摘要写入共享链接。
+  const previous = location.state?.investigation as ReturnState | undefined;
+  const initial = previous?.userId === userId ? previous : undefined;
+  const [filters, apply] = useState(initial?.filters ?? empty);
+  const [draft, edit] = useState(filters);
+  const [busy, setBusy] = useState("");
+  const [failed, setFailed] = useState(false);
   const stepUp = useStepUp();
-
-  const load = useCallback(async () => {
-    try {
-      const to = new Date();
-      const from = new Date(to.getTime() - 24 * 3600 * 1000);
-      const [ev, cs, fd] = await Promise.all([
-        getSecurityEvents({
-          from: from.toISOString(),
-          to: to.toISOString(),
-          ip: filter.ip || undefined,
-          eventType: filter.eventType || undefined,
-          digest: filter.digest || undefined,
-          outcome: filter.outcome || undefined,
-          limit: 50,
-        }),
-        getSecurityCases(),
-        getSecurityFindings(),
-      ]);
-      setEvents(ev.items);
-      setCases(cs);
-      setFindings(fd);
-      setFailed("");
-    } catch {
-      setFailed("安全数据加载失败");
-    }
-  }, [filter]);
-
+  const readEvents = useCallback(async () => {
+    const to = new Date();
+    const from = new Date(to.getTime() - 86400000);
+    const res = await getSecurityEvents({
+      from: from.toISOString(),
+      to: to.toISOString(),
+      ip: filters.ip || undefined,
+      eventType: filters.eventType || undefined,
+      digest: filters.digest || undefined,
+      outcome: filters.outcome || undefined,
+      limit: 50,
+    });
+    return res.items;
+  }, [filters]);
+  const events = useInvestigation(readEvents);
+  const cases = useInvestigation(getSecurityCases);
+  const findings = useInvestigation(getSecurityFindings);
+  const groups = [cases, findings, events];
+  const retryRestricted = () => {
+    for (const group of groups) if (group.error?.code === "recent_mfa_required") group.reload();
+  };
+  const refresh = () => groups.forEach((s) => s.reload());
+  const restored = useRef(false);
   useEffect(() => {
-    void load();
-  }, [load]);
-
+    if (!initial || restored.current || !cases.data || findings.loading || events.loading) return;
+    const link = document.getElementById("case-" + initial.caseId);
+    if (!link) return;
+    restored.current = true;
+    link.focus({ preventScroll: true });
+    const delta = link.getBoundingClientRect().top - initial.anchorY;
+    if (delta) window.scrollBy(0, delta);
+  }, [initial, cases.data, events.loading, findings.loading]);
   const act = async (c: SecurityCase, action: "claim" | "close") => {
+    if (busy) return;
+    setBusy(c.caseId);
+    setFailed(false);
     try {
       await stepUp(() =>
         transitionSecurityCase(c.caseId, {
           action,
           targetVersion: c.targetVersion,
-          reason: action === "close" ? "人工结案" : undefined,
+          reason: action === "close" ? t("risk.manualClose") : undefined,
           resolutionCode: action === "close" ? "resolved" : undefined,
         }),
       );
-      await load();
+      cases.reload();
     } catch {
-      setFailed("案件操作失败（版本漂移或权限不足）");
+      setFailed(true);
+    } finally {
+      setBusy("");
     }
   };
-
   return (
-    <Box p="md">
-      {failed ? (
-        <Alert color="yellow" variant="light" icon={<IconAlertTriangle size={16} />} mb="sm">
-          {failed}
-        </Alert>
-      ) : null}
-
-      <Box mb="md" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-        <TextInput
-          placeholder="IP"
-          size="xs"
-          value={filter.ip}
-          onChange={(e) => setFilter({ ...filter, ip: e.currentTarget.value })}
-        />
-        <TextInput
-          placeholder="事件类型"
-          size="xs"
-          value={filter.eventType}
-          onChange={(e) => setFilter({ ...filter, eventType: e.currentTarget.value })}
-        />
-        <TextInput
-          placeholder="摘要"
-          size="xs"
-          value={filter.digest}
-          onChange={(e) => setFilter({ ...filter, digest: e.currentTarget.value })}
-        />
-        <TextInput
-          placeholder="结果"
-          size="xs"
-          value={filter.outcome}
-          onChange={(e) => setFilter({ ...filter, outcome: e.currentTarget.value })}
-        />
-        <Button
-          size="xs"
-          variant="subtle"
-          leftSection={<IconRefresh size={14} />}
-          onClick={() => void load()}
-        >
-          刷新
+    <Stack gap="md" miw={0} style={{ overflowWrap: "anywhere" }}>
+      <Group justify="space-between">
+        <Title order={2} size="h3">
+          {t("risk.title")}
+        </Title>
+        <Button variant="default" leftSection={<IconRefresh size={16} />} onClick={refresh}>
+          {t("risk.refresh")}
         </Button>
-      </Box>
-
-      <Text fw={600} mb="xs">
-        案件
-      </Text>
-      <Table striped verticalSpacing={6} mb="lg" miw={720}>
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>案件</Table.Th>
-            <Table.Th>严重度</Table.Th>
-            <Table.Th>状态</Table.Th>
-            <Table.Th>版本</Table.Th>
-            <Table.Th>操作</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {cases.length === 0 ? (
-            <Table.Tr>
-              <Table.Td colSpan={5}>
-                <Text size="sm" c="dimmed">
-                  无案件
-                </Text>
-              </Table.Td>
-            </Table.Tr>
-          ) : (
-            cases.map((c) => (
-              <Table.Tr key={c.caseId}>
-                <Table.Td>
-                  <Anchor component={Link} to={`/security/cases/${c.caseId}`}>
-                    <Text size="sm">{c.title}</Text>
-                  </Anchor>
-                </Table.Td>
-                <Table.Td>{c.severity}</Table.Td>
-                <Table.Td>{c.state}</Table.Td>
-                <Table.Td>{c.targetVersion}</Table.Td>
-                <Table.Td>
-                  {c.state === "open" && (
-                    <Button
-                      size="xs"
-                      variant="light"
-                      leftSection={<IconSearch size={12} />}
-                      onClick={() => void act(c, "claim")}
+      </Group>
+      {failed && <Alert color="red">{t("risk.actionError")}</Alert>}
+      <Card withBorder>
+        <Stack gap="sm">
+          <Title order={3} size="h4">
+            {t("risk.cases")}
+          </Title>
+          <SectionStatus state={cases} retryRestricted={retryRestricted} />
+          {cases.data && ((!cases.error && !cases.loading) || cases.data.length > 0) && (
+            <RiskTable
+              headers={["case", "severity", "state", "version", "action"].map((k) =>
+                t("risk." + k),
+              )}
+              rows={cases.data.map((c) => {
+                const path = "/security/cases/" + encodeURIComponent(c.caseId);
+                const action =
+                  c.state === "open" ? "claim" : c.state === "claimed" ? "close" : null;
+                return {
+                  key: c.caseId,
+                  cells: [
+                    <Anchor
+                      key="case"
+                      id={"case-" + c.caseId}
+                      component={Link}
+                      to={path}
+                      onClick={(e) => {
+                        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0)
+                          return;
+                        e.preventDefault();
+                        const state = {
+                          investigation: {
+                            filters,
+                            caseId: c.caseId,
+                            userId,
+                            anchorY: e.currentTarget.getBoundingClientRect().top,
+                          },
+                        };
+                        void navigate("/security", { replace: true, state });
+                        void navigate(path, { state });
+                      }}
                     >
-                      认领
-                    </Button>
-                  )}
-                  {c.state === "claimed" && (
-                    <Button
-                      size="xs"
-                      variant="light"
-                      color="red"
-                      onClick={() => void act(c, "close")}
-                    >
-                      结案
-                    </Button>
-                  )}
-                </Table.Td>
-              </Table.Tr>
-            ))
+                      {c.title || c.caseId}
+                    </Anchor>,
+                    <RiskValue key="severity" value={c.severity} />,
+                    <RiskValue key="state" value={c.state} />,
+                    c.targetVersion,
+                    action ? (
+                      <Button
+                        key="act"
+                        color={action === "close" ? "red" : "blue"}
+                        variant="light"
+                        disabled={!!busy || !!cases.error || cases.loading}
+                        loading={busy === c.caseId}
+                        onClick={() => void act(c, action)}
+                      >
+                        {t("risk." + action)}
+                      </Button>
+                    ) : (
+                      "—"
+                    ),
+                  ],
+                };
+              })}
+              empty={t("risk.emptyCases")}
+            />
           )}
-        </Table.Tbody>
-      </Table>
-
-      <Text fw={600} mb="xs">
-        规则命中
-      </Text>
-      <Table striped verticalSpacing={6} mb="lg" miw={720}>
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>规则</Table.Th>
-            <Table.Th>严重度</Table.Th>
-            <Table.Th>主体</Table.Th>
-            <Table.Th>说明</Table.Th>
-            <Table.Th>案件</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {findings.length === 0 ? (
-            <Table.Tr>
-              <Table.Td colSpan={5}>
-                <Text size="sm" c="dimmed">
-                  无命中
-                </Text>
-              </Table.Td>
-            </Table.Tr>
-          ) : (
-            findings.map((f) => (
-              <Table.Tr key={f.findingId}>
-                <Table.Td>
-                  <Text size="xs">
-                    {f.ruleId} v{f.ruleVersion}
-                  </Text>
-                </Table.Td>
-                <Table.Td>{f.severity}</Table.Td>
-                <Table.Td>
-                  <Text size="xs">{f.subjectKey}</Text>
-                </Table.Td>
-                <Table.Td>
-                  <Text size="xs">{f.summary}</Text>
-                </Table.Td>
-                <Table.Td>
-                  <Text size="xs">{f.caseId ?? "-"}</Text>
-                </Table.Td>
-              </Table.Tr>
-            ))
+        </Stack>
+      </Card>
+      <Card withBorder>
+        <Stack gap="sm">
+          <Title order={3} size="h4">
+            {t("risk.findings")}
+          </Title>
+          <SectionStatus state={findings} retryRestricted={retryRestricted} />
+          {findings.data &&
+            ((!findings.error && !findings.loading) || findings.data.length > 0) && (
+              <RiskTable
+                headers={["rule", "severity", "subject", "summary", "case"].map((k) =>
+                  t("risk." + k),
+                )}
+                rows={findings.data.map((f) => ({
+                  key: f.findingId,
+                  cells: [
+                    f.ruleId + " v" + f.ruleVersion,
+                    <RiskValue key="severity" value={f.severity} />,
+                    f.subjectKey,
+                    f.summary,
+                    f.caseId ?? "—",
+                  ],
+                }))}
+                empty={t("risk.emptyFindings")}
+              />
+            )}
+        </Stack>
+      </Card>
+      <Card withBorder>
+        <Stack gap="sm">
+          <Title order={3} size="h4">
+            {t("risk.events")}
+          </Title>
+          <Text size="xs" c="dimmed">
+            {t("risk.localTime", { zone: localZone() })}
+          </Text>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              apply({ ...draft });
+            }}
+          >
+            <SimpleGrid cols={{ base: 1, xs: 2, lg: 5 }} spacing="xs">
+              {fields.map((key) => (
+                <TextInput
+                  key={key}
+                  label={t("risk." + key)}
+                  value={draft[key]}
+                  onChange={(e) => edit({ ...draft, [key]: e.currentTarget.value })}
+                />
+              ))}
+              <Button
+                style={{ alignSelf: "end" }}
+                leftSection={<IconSearch size={16} />}
+                type="submit"
+              >
+                {t("risk.filter")}
+              </Button>
+            </SimpleGrid>
+          </form>
+          <SectionStatus state={events} retryRestricted={retryRestricted} />
+          {events.data && ((!events.error && !events.loading) || events.data.length > 0) && (
+            <RiskTable
+              headers={["time", "eventType", "outcome", "subject", "ip", "errorCode"].map((k) =>
+                t("risk." + k),
+              )}
+              rows={events.data.map((e) => ({
+                key: e.eventId,
+                cells: [
+                  <time key="time" title={exactTime(e.occurredAt)}>
+                    {formatUtcToLocal(e.occurredAt) || "—"}
+                  </time>,
+                  <RiskValue key="type" value={e.eventType} showCode />,
+                  <RiskValue key="outcome" value={e.outcome} showCode />,
+                  e.actorNameSnapshot ?? e.actorUserId ?? "—",
+                  e.clientIp ?? "—",
+                  e.errorCode ?? "—",
+                ],
+              }))}
+              empty={t("risk.emptyEvents")}
+            />
           )}
-        </Table.Tbody>
-      </Table>
-
-      <Text fw={600} mb="xs">
-        安全事件（近 24 小时）
-      </Text>
-      <Table striped verticalSpacing={6} stickyHeader miw={720}>
-        <Table.Thead>
-          <Table.Tr>
-            <Table.Th>时间</Table.Th>
-            <Table.Th>类型</Table.Th>
-            <Table.Th>结果</Table.Th>
-            <Table.Th>主体</Table.Th>
-            <Table.Th>IP</Table.Th>
-            <Table.Th>错误码</Table.Th>
-          </Table.Tr>
-        </Table.Thead>
-        <Table.Tbody>
-          {events.length === 0 ? (
-            <Table.Tr>
-              <Table.Td colSpan={6}>
-                <Text size="sm" c="dimmed">
-                  窗口内无事件
-                </Text>
-              </Table.Td>
-            </Table.Tr>
-          ) : (
-            events.map((e) => (
-              <Table.Tr key={e.eventId}>
-                <Table.Td>
-                  <Text size="xs">{e.occurredAt ?? "-"}</Text>
-                </Table.Td>
-                <Table.Td>
-                  <Text size="xs">{e.eventType}</Text>
-                </Table.Td>
-                <Table.Td>{e.outcome ?? "-"}</Table.Td>
-                <Table.Td>{e.actorNameSnapshot ?? e.actorUserId ?? "-"}</Table.Td>
-                <Table.Td>{e.clientIp ?? "-"}</Table.Td>
-                <Table.Td>{e.errorCode ?? "-"}</Table.Td>
-              </Table.Tr>
-            ))
-          )}
-        </Table.Tbody>
-      </Table>
-    </Box>
+        </Stack>
+      </Card>
+    </Stack>
   );
 }

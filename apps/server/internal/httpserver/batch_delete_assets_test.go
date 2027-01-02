@@ -71,6 +71,7 @@ func newBatchDeleteEnv(t *testing.T, role string) *batchDeleteEnv {
 	r.POST("/api/v1/repositories/:name/assets/batch-delete", func(c *gin.Context) {
 		handlers.BatchDeleteRepositoryAssets(c, api.RepoNameParam(c.Param("name")))
 	})
+	r.POST("/api/v1/repositories/:name/delete-preview", func(c *gin.Context) { handlers.PreviewRepositoryDeletion(c, c.Param("name")) })
 	r.POST("/api/v1/repositories/:name/assets/operations", func(c *gin.Context) {
 		handlers.ApplyRepositoryAssetOperation(c, api.RepoNameParam(c.Param("name")))
 	})
@@ -595,5 +596,56 @@ func TestAssetOperationRejectsNonHostedRepository(t *testing.T) {
 				t.Fatalf("错误文案不得为「资源已存在」（体：%s）", body)
 			}
 		})
+	}
+}
+
+func TestDeletePreviewAccessAndRevision(t *testing.T) {
+	t.Parallel()
+	targets := []api.AssetOperationTarget{{Type: api.RawPath, Path: "a"}, {Type: api.RawPath, Path: "a/1.txt"}}
+	for _, tc := range []struct {
+		role string
+		want int
+	}{{"", 401}, {"user", 403}, {"admin", 200}} {
+		e := newBatchDeleteEnv(t, tc.role)
+		e.seedBatchAssets(t)
+		var before int
+		if err := e.db.Get(&before, "select count(*) from asset_mutation"); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(map[string]any{"scope": "assets", "targets": targets})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/repositories/batch-repo/delete-preview", bytes.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("role=%s %d %s", tc.role, rec.Code, rec.Body)
+		}
+		if tc.role != "admin" {
+			continue
+		}
+		var plan api.DeletePreview
+		if err := json.Unmarshal(rec.Body.Bytes(), &plan); err != nil || plan.Deleted != 2 || plan.Bytes != 8 || len(plan.Paths) != 2 || plan.Repository != "batch-repo" {
+			t.Fatal(plan, err)
+		}
+		e.assertAssetsRemain(t, "a/1.txt", "a/2.txt", "b/3.txt")
+		var count int
+		if err := e.db.Get(&count, "select count(*) from asset_mutation"); err != nil {
+			t.Fatal(err)
+		}
+		if count != before {
+			t.Fatal("预览产生资产事务")
+		}
+		changed := domain.NewAssetService(e.repoRepo, e.assetRepo, e.blobs, nil)
+		if _, err := changed.Put("batch-repo", "a/more.txt", strings.NewReader("extra"), "text/plain"); err != nil {
+			t.Fatal(err)
+		}
+		resp, _ := e.postOperation(api.AssetOperationRequest{Action: api.AssetOperationRequestActionDelete, Targets: targets, Revision: &plan.Revision, OverrideReason: "清理测试制品"})
+		if resp.Code != 409 || !strings.Contains(resp.Body.String(), "delete_preview_changed") {
+			t.Fatalf("应拒绝旧计划 %d %s", resp.Code, resp.Body)
+		}
+		e.assertAssetsRemain(t, "a/1.txt", "a/2.txt", "a/more.txt", "b/3.txt")
 	}
 }

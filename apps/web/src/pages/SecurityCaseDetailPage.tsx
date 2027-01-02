@@ -1,259 +1,226 @@
 import {
   Badge,
+  Button,
   Card,
   Divider,
   Group,
-  Loader,
   SimpleGrid,
   Stack,
-  Table,
   Tabs,
   Text,
   Title,
 } from "@mantine/core";
 import { useCallback, useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useTranslation } from "react-i18next";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import {
   getSecurityCase,
   getSecurityCaseSection,
   markSecurityCaseRead,
-  type SecurityCaseDetail,
   type SecurityCaseSectionKind,
 } from "../api/endpoints";
+import { useAuth } from "../auth/AuthContext";
+import { RiskTable, RiskValue, SectionStatus, useInvestigation } from "./Investigation";
+import { formatUtcToLocal, localZone } from "../lib/timeFormat";
 
-interface SectionRows {
-  items?: Record<string, unknown>[];
-  findings?: Record<string, unknown>[];
-  holds?: Record<string, unknown>[];
-}
-
-const SEV_COLOR: Record<string, string> = {
-  low: "gray",
-  medium: "blue",
-  high: "orange",
-  critical: "red",
+const sections = ["timeline", "uploads", "identity", "actions-evidence"] as const;
+type Field = [string, string];
+const timeline: Field[] = [
+  ["time", "occurredAt"],
+  ["event", "eventType"],
+  ["outcome", "outcome"],
+  ["errorCode", "errorCode"],
+  ["source", "clientIp"],
+  ["linkKind", "linkKind"],
+];
+const uploads: Field[] = [
+  ["path", "canonicalPath"],
+  ["repo", "repository"],
+  ["digest", "digest"],
+  ["size", "sizeBytes"],
+  ["version", "targetVersion"],
+];
+const identity: Field[] = [
+  ["subject", "actorName"],
+  ["credential", "credentialId"],
+  ["auth", "authMethod"],
+  ["source", "clientIp"],
+  ["count", "events"],
+];
+const finding: Field[] = [
+  ["rule", "ruleId"],
+  ["severity", "severity"],
+  ["subject", "subjectKey"],
+  ["summary", "summary"],
+];
+const links: Field[] = [
+  ["event", "eventId"],
+  ["linkKind", "linkKind"],
+  ["linkedBy", "linkedBy"],
+];
+const evidence: Field[] = [
+  ["hold", "holdId"],
+  ["digest", "digest"],
+  ["bytes", "byteState"],
+  ["state", "state"],
+];
+const timestamps = (value: unknown) => {
+  if (typeof value === "number") {
+    const date = new Date(value * 1000);
+    return Number.isFinite(date.getTime()) ? formatUtcToLocal(date.toISOString()) : "—";
+  }
+  return typeof value === "string" ? formatUtcToLocal(value) : "—";
 };
 
-function kv(label: string, value: unknown): { label: string; value: string } {
-  return { label, value: value == null || value === "" ? "-" : String(value) };
-}
-
-function MiniTable({
-  cols,
-  rows,
-}: {
-  cols: { label: string; key: string }[];
-  rows: Record<string, unknown>[];
-}) {
-  if (rows.length === 0)
-    return (
-      <Text size="sm" c="dimmed">
-        暂无记录
-      </Text>
-    );
+function Fields({ cols, rows }: { cols: Field[]; rows: unknown[] }) {
+  const { t } = useTranslation();
   return (
-    <Table striped highlightOnHover>
-      <Table.Thead>
-        <Table.Tr>
-          {cols.map((c) => (
-            <Table.Th key={c.key}>{c.label}</Table.Th>
-          ))}
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
-        {rows.map((r, i) => (
-          <Table.Tr key={i}>
-            {cols.map((c) => (
-              <Table.Td key={c.key}>
-                <Text size="xs" style={{ wordBreak: "break-all" }}>
-                  {kv("", r[c.key]).value}
-                </Text>
-              </Table.Td>
-            ))}
-          </Table.Tr>
-        ))}
-      </Table.Tbody>
-    </Table>
+    <RiskTable
+      headers={cols.map(([title]) => t("risk." + title))}
+      empty={t("risk.empty")}
+      rows={rows.map((raw, i) => {
+        const row = raw as Record<string, unknown>;
+        return {
+          key: String(i),
+          cells: cols.map(([, key]) => {
+            const value = row[key];
+            if (key === "occurredAt") return timestamps(value);
+            if (["eventType", "outcome", "severity", "state"].includes(key))
+              return (
+                <RiskValue
+                  key={key}
+                  value={value}
+                  showCode={key === "eventType" || key === "outcome"}
+                />
+              );
+            return value == null || value === "" ? "—" : String(value);
+          }),
+        };
+      })}
+    />
   );
 }
 
-// 安全治理 案件详情页：头部 + 关联 + 四栏（timeline/uploads/identity/actions-evidence）。
-export function SecurityCaseDetailPage() {
-  const { caseId } = useParams<{ caseId: string }>();
-  const [detail, setDetail] = useState<SecurityCaseDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [sections, setSections] = useState<Partial<Record<SecurityCaseSectionKind, SectionRows>>>(
-    {},
-  );
-  const [loading, setLoading] = useState<SecurityCaseSectionKind | null>(null);
-
-  const loadSection = useCallback(
-    async (s: SecurityCaseSectionKind) => {
-      if (!caseId) return;
-      setLoading(s);
-      try {
-        const rows = (await getSecurityCaseSection(caseId, s)) as SectionRows;
-        setSections((prev) => ({ ...prev, [s]: rows }));
-      } catch {
-        setSections((prev) => ({ ...prev, [s]: { items: [] } }));
-      } finally {
-        setLoading(null);
-      }
-    },
-    [caseId],
-  );
-
-  useEffect(() => {
-    if (!caseId) return;
-    getSecurityCase(caseId)
-      .then(async (d) => {
-        setDetail(d);
-        // 详情落地即记录既読水位（静默失败不影响浏览）。
-        void markSecurityCaseRead(caseId, { seenVersion: d.case.targetVersion }).catch(
-          () => undefined,
-        );
-        void loadSection("timeline");
-      })
-      .catch((e: Error) => setError(e.message));
-  }, [caseId, loadSection]);
-
-  if (error) return <Text c="red">加载失败：{error}</Text>;
-  if (!detail) return <Loader />;
-
-  const c = detail.case;
-  const items = (s: SecurityCaseSectionKind) => sections[s]?.items ?? [];
-
+function Section({ id, kind }: { id: string; kind: SecurityCaseSectionKind }) {
+  const read = useCallback(() => getSecurityCaseSection(id, kind), [id, kind]);
+  const state = useInvestigation(read);
   return (
     <Stack>
+      <SectionStatus state={state} />
+      {state.data && kind === "actions-evidence" && (
+        <>
+          <Fields
+            cols={[["finding", "findingId"], ...finding.filter(([, key]) => key !== "subjectKey")]}
+            rows={state.data.findings ?? []}
+          />
+          <Fields cols={evidence} rows={state.data.holds ?? []} />
+        </>
+      )}
+      {state.data && kind !== "actions-evidence" && (
+        <Fields
+          cols={kind === "timeline" ? timeline : kind === "uploads" ? uploads : identity}
+          rows={state.data.items ?? []}
+        />
+      )}
+    </Stack>
+  );
+}
+
+export function SecurityCaseDetailPage() {
+  const { caseId = "" } = useParams();
+  const { user } = useAuth();
+  return <CaseView key={JSON.stringify([caseId, user?.id])} id={caseId} />;
+}
+
+function CaseView({ id }: { id: string }) {
+  const { t } = useTranslation();
+  const loc = useLocation(),
+    navigate = useNavigate();
+  const read = useCallback(() => getSecurityCase(id), [id]);
+  const state = useInvestigation(read);
+  const detail = state.data,
+    c = detail?.case;
+  const [tab, setTab] = useState<SecurityCaseSectionKind>("timeline");
+  useEffect(() => {
+    if (c) void markSecurityCaseRead(id, { seenVersion: c.targetVersion }).catch(() => undefined);
+  }, [id, c]);
+  return (
+    <Stack miw={0} style={{ overflowWrap: "anywhere" }}>
       <Group>
-        <Title order={3}>案件 {c.caseId}</Title>
-        <Badge color={SEV_COLOR[c.severity] ?? "gray"}>{c.severity}</Badge>
-        <Badge variant="outline">{c.state}</Badge>
+        <Button
+          variant="default"
+          onClick={() => {
+            if (loc.state?.investigation) void navigate(-1);
+            else void navigate("/security");
+          }}
+        >
+          {t("risk.back")}
+        </Button>
+        <Title order={2} size="h3">
+          {t("risk.caseTitle")}
+        </Title>
       </Group>
-      <Card withBorder>
-        <SimpleGrid cols={{ base: 1, sm: 2 }}>
-          <Text size="sm">标题：{c.title}</Text>
-          <Text size="sm">原因：{c.reason ?? "-"}</Text>
-          <Text size="sm">
-            创建：{c.createdUnix ? new Date(c.createdUnix * 1000).toLocaleString() : "-"}
+      <SectionStatus state={state} />
+      {detail && c && (
+        <>
+          <Card withBorder>
+            <Group mb="sm">
+              <Text fw={600}>{c.caseId}</Text>
+              <Badge
+                color={
+                  c.severity === "critical" ? "red" : c.severity === "high" ? "orange" : "blue"
+                }
+              >
+                <RiskValue value={c.severity} />
+              </Badge>
+              <Badge variant="outline">
+                <RiskValue value={c.state} />
+              </Badge>
+            </Group>
+            <SimpleGrid cols={{ base: 1, sm: 2 }}>
+              {[
+                ["caption", c.title],
+                ["reason", c.reason],
+                ["created", timestamps(c.createdUnix)],
+                ["version", c.targetVersion],
+              ].map(([key, value]) => (
+                <div key={key}>
+                  <Text size="xs" c="dimmed">
+                    {t("risk." + key)}
+                  </Text>
+                  <Text size="sm">{value || "—"}</Text>
+                </div>
+              ))}
+            </SimpleGrid>
+          </Card>
+          <Text size="xs" c="dimmed">
+            {t("risk.localTime", { zone: localZone() })}
           </Text>
-          <Text size="sm">版本：v{c.targetVersion}</Text>
-        </SimpleGrid>
-      </Card>
-
-      <Divider label="规则命中与关联事件" />
-      <MiniTable
-        cols={[
-          { label: "规则", key: "ruleId" },
-          { label: "级别", key: "severity" },
-          { label: "主体", key: "subjectKey" },
-          { label: "摘要", key: "summary" },
-        ]}
-        rows={detail.findings as unknown as Record<string, unknown>[]}
-      />
-      <MiniTable
-        cols={[
-          { label: "事件", key: "eventId" },
-          { label: "关联类型", key: "linkKind" },
-          { label: "关联人", key: "linkedBy" },
-        ]}
-        rows={detail.links as unknown as Record<string, unknown>[]}
-      />
-
-      <Tabs
-        defaultValue="timeline"
-        onChange={(v) => {
-          if (v && !sections[v as SecurityCaseSectionKind])
-            void loadSection(v as SecurityCaseSectionKind);
-        }}
-      >
-        <Tabs.List>
-          <Tabs.Tab value="timeline">时间线</Tabs.Tab>
-          <Tabs.Tab value="uploads">对象</Tabs.Tab>
-          <Tabs.Tab value="identity">身份来源</Tabs.Tab>
-          <Tabs.Tab value="actions-evidence">处置与保全</Tabs.Tab>
-        </Tabs.List>
-        <Tabs.Panel value="timeline" pt="sm">
-          {loading === "timeline" ? (
-            <Loader size="sm" />
-          ) : (
-            <MiniTable
-              cols={[
-                { label: "时间", key: "occurredAt" },
-                { label: "事件", key: "eventType" },
-                { label: "结果", key: "outcome" },
-                { label: "错误", key: "errorCode" },
-                { label: "来源", key: "clientIp" },
-                { label: "关联", key: "linkKind" },
-              ]}
-              rows={items("timeline").map((r) => ({
-                ...r,
-                occurredAt: r.occurredAt
-                  ? new Date(Number(r.occurredAt) * 1000).toLocaleString()
-                  : "-",
-              }))}
-            />
-          )}
-        </Tabs.Panel>
-        <Tabs.Panel value="uploads" pt="sm">
-          {loading === "uploads" ? (
-            <Loader size="sm" />
-          ) : (
-            <MiniTable
-              cols={[
-                { label: "路径", key: "canonicalPath" },
-                { label: "仓库", key: "repository" },
-                { label: "摘要", key: "digest" },
-                { label: "大小", key: "sizeBytes" },
-                { label: "版本", key: "targetVersion" },
-              ]}
-              rows={items("uploads")}
-            />
-          )}
-        </Tabs.Panel>
-        <Tabs.Panel value="identity" pt="sm">
-          {loading === "identity" ? (
-            <Loader size="sm" />
-          ) : (
-            <MiniTable
-              cols={[
-                { label: "主体", key: "actorName" },
-                { label: "凭据", key: "credentialId" },
-                { label: "认证", key: "authMethod" },
-                { label: "来源", key: "clientIp" },
-                { label: "事件数", key: "events" },
-              ]}
-              rows={items("identity")}
-            />
-          )}
-        </Tabs.Panel>
-        <Tabs.Panel value="actions-evidence" pt="sm">
-          {loading === "actions-evidence" ? (
-            <Loader size="sm" />
-          ) : (
-            <>
-              <MiniTable
-                cols={[
-                  { label: "命中", key: "findingId" },
-                  { label: "规则", key: "ruleId" },
-                  { label: "级别", key: "severity" },
-                  { label: "摘要", key: "summary" },
-                ]}
-                rows={sections["actions-evidence"]?.findings ?? []}
-              />
-              <MiniTable
-                cols={[
-                  { label: "保全", key: "holdId" },
-                  { label: "摘要", key: "digest" },
-                  { label: "字节", key: "byteState" },
-                  { label: "状态", key: "state" },
-                ]}
-                rows={sections["actions-evidence"]?.holds ?? []}
-              />
-            </>
-          )}
-        </Tabs.Panel>
-      </Tabs>
+          <Divider label={t("risk.links")} />
+          <Fields cols={finding} rows={detail.findings ?? []} />
+          <Fields cols={links} rows={detail.links ?? []} />
+          <Tabs
+            value={tab}
+            onChange={(v) => {
+              if (v) setTab(v as SecurityCaseSectionKind);
+            }}
+            keepMounted={false}
+          >
+            <Tabs.List>
+              {sections.map((kind) => (
+                <Tabs.Tab key={kind} value={kind}>
+                  {t("risk." + kind)}
+                </Tabs.Tab>
+              ))}
+            </Tabs.List>
+            {sections.map((kind) => (
+              <Tabs.Panel key={kind} value={kind} pt="sm">
+                <Section id={id} kind={kind} />
+              </Tabs.Panel>
+            ))}
+          </Tabs>
+        </>
+      )}
     </Stack>
   );
 }

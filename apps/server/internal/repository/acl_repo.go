@@ -17,10 +17,14 @@ func NewAclRepo(db *persistence.DB) *AclRepo { return &AclRepo{db: db} }
 // 用户主体与组主体在同一列集合里返回：组条目只有 SubjectGroupID 有值、SubjectID 为 0，
 // 调用方按 SubjectType 区分。排序把「先用户后组」放在最前，使同一仓库的条目呈现稳定顺序。
 func (r *AclRepo) ListByRepo(repoID int64) ([]Acl, error) {
+	return listACL(r.db, repoID)
+}
+
+func listACL(db sqlx.Queryer, repoID int64) ([]Acl, error) {
 	var acls []Acl
 	// COALESCE 把「另一主体的列」从 NULL 归一成 0：两种主体各自有一列恒为 NULL，
 	// 而 Go 侧的行模型用 int64（零值即「不适用」），直接 Scan NULL 会报类型转换错误。
-	err := r.db.Select(&acls,
+	err := sqlx.Select(db, &acls,
 		`SELECT COALESCE(subject_id, 0) AS subject_id, subject_type,
 			COALESCE(subject_group_id, 0) AS subject_group_id, action
 		FROM acl WHERE repository_id = ?

@@ -8,11 +8,13 @@
 const ROUTE_PRELOADERS: Record<string, () => Promise<unknown>> = {
   "/dashboard": () => import("../pages/DashboardPage"),
   "/repositories": () => import("../pages/RepositoriesPage"),
+  "/security": () => import("../pages/SecurityPage"),
   "/audit-logs": () => import("../pages/AuditLogPage"),
   "/host-monitoring": () => import("../pages/HostMonitoringPage"),
   "/users": () => import("../pages/UsersPage"),
   "/user-groups": () => import("../pages/UserGroupsPage"),
   "/tokens": () => import("../pages/TokensPage"),
+  "/tasks": () => import("../pages/TaskCenterPage"),
   "/migrations": () => import("../pages/MigrationsPage"),
   "/settings": () => import("../pages/SettingsPage"),
   "/licenses": () => import("../pages/LicensesPage"),

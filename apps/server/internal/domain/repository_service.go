@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/jmoiron/sqlx"
 	"github.com/wcpe/jianartifact/apps/server/internal/formats"
@@ -253,6 +254,14 @@ func (s *RepositoryService) fillAliases(repo *repository.Repository) error {
 	return nil
 }
 
+// 主名和别名在所有协议中都只占一个路径段。内部空格和非 ASCII 可正常编码。
+func validateRepositoryName(name string) error {
+	if strings.TrimSpace(name) == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return fmt.Errorf("%w: 仓库名或别名须为单个有效路径段，不能含斜杠、反斜杠、控制字符，或为 .、..", ErrValidation)
+	}
+	return nil
+}
+
 // validateAliases 清洗并校验别名集合：去两端空白、去重、拒绝空别名与「等于自身主名」，
 // 并拒绝与任何仓库主名或其他仓库别名冲突（别名与主名共享同一命名空间、全局唯一）。
 // own 为当前仓库已有的别名集合（创建时为空），用于覆盖式更新时放行「自身既有别名」。
@@ -262,8 +271,8 @@ func (s *RepositoryService) validateAliases(ownName string, aliases []string, ow
 	seen := make(map[string]bool, len(aliases))
 	for _, raw := range aliases {
 		alias := strings.TrimSpace(raw)
-		if alias == "" {
-			return nil, fmt.Errorf("%w: 别名不能为空", ErrValidation)
+		if err := validateRepositoryName(alias); err != nil {
+			return nil, err
 		}
 		if alias == ownName {
 			return nil, fmt.Errorf("%w: 别名不能与仓库主名相同", ErrValidation)
@@ -355,6 +364,10 @@ func (s *RepositoryService) Usage(name, baseURL, lang string) (*repository.Repos
 // 校验不过返回 ErrValidation；仓库名或别名被占用返回 ErrConflict。
 func (s *RepositoryService) Create(name, format, typ, visibility, description string, cfg repository.RepositoryConfig, aliases ...string) (*repository.Repository, error) {
 	if err := requireBusinessWrite(s.writeGate); err != nil {
+		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if err := validateRepositoryName(name); err != nil {
 		return nil, err
 	}
 	format = strings.ToLower(strings.TrimSpace(format))
@@ -512,8 +525,8 @@ func (s *RepositoryService) Rename(name, newName string) (*repository.Repository
 		return nil, err
 	}
 	newName = strings.TrimSpace(newName)
-	if newName == "" {
-		return nil, fmt.Errorf("%w: 新名称不能为空", ErrValidation)
+	if err := validateRepositoryName(newName); err != nil {
+		return nil, err
 	}
 	repo, err := s.repos.GetByName(name)
 	if err != nil {
@@ -868,11 +881,19 @@ func validCredentialRef(ref string) bool {
 // 管理员对**仓库本身**的动作，与「代理仓不承载写入」是两回事——后者约束的是往仓里写制品
 // （见 ApplyOperation 的守卫），不是删仓。
 func (s *RepositoryService) Delete(name string) error {
+	return s.DeleteWithRevision(name, "")
+}
+
+// DeleteWithRevision 对显式提交的删除计划复核资产与权限；旧调用方沿用 Delete。
+func (s *RepositoryService) DeleteWithRevision(name, revision string) error {
 	if err := requireBusinessWrite(s.writeGate); err != nil {
 		return err
 	}
 	repo, err := s.repos.GetByName(name)
 	if err != nil {
+		if revision != "" {
+			return deletePlanError(mapNotFound(err))
+		}
 		return mapNotFound(err)
 	}
 	assets, err := s.assets.ListByRepo(repo.ID, "", maxAssetOperationItems+1, 0)
@@ -880,15 +901,32 @@ func (s *RepositoryService) Delete(name string) error {
 		return err
 	}
 	if len(assets) > maxAssetOperationItems {
+		if revision != "" {
+			return ErrDeleteChanged
+		}
 		return ErrOperationLimit
+	}
+	acls, err := s.acls.ListByRepo(repo.ID)
+	if err != nil {
+		return err
+	}
+	aliases, err := s.repos.ListAliases(repo.ID)
+	if err != nil {
+		return err
+	}
+	items := deleteMutationItems(assets)
+	if revision != "" {
+		plan, e := describeDelete(repo, nil, items, acls, aliases)
+		if e != nil {
+			return e
+		}
+		if plan.Revision != revision {
+			return ErrDeleteChanged
+		}
 	}
 	if len(assets) > 0 {
 		if s.mutator == nil {
 			return fmt.Errorf("%w: 资产事务引擎未就绪", ErrConflict)
-		}
-		acls, err := s.acls.ListByRepo(repo.ID)
-		if err != nil {
-			return err
 		}
 		var metadata []repository.FormatMetadata
 		if s.metadata != nil {
@@ -899,16 +937,19 @@ func (s *RepositoryService) Delete(name string) error {
 		}
 		operationID := NewOperationID()
 		snapshot := repository.RepositoryDeleteJournal{Repository: *repo, ACL: acls, FormatMetadata: metadata}
-		_, err = s.mutator.ApplyWithOperationIDAndHook(operationID, deleteMutationItems(assets), func(tx *sqlx.Tx) error {
+		_, err = s.mutator.ApplyWithOperationIDAndHook(operationID, items, func(tx *sqlx.Tx) error {
 			if err := repository.PutRepositoryDeleteJournal(tx, operationID, snapshot); err != nil {
 				return err
 			}
-			return s.repos.DeleteTx(tx, repo.Name)
+			return s.repos.DeleteEmptyTx(tx, repo, acls, aliases)
 		})
-		if err != nil {
-			return err
-		}
-	} else if err := s.repos.Delete(repo.Name); err != nil {
+	} else {
+		err = s.repos.DeleteEmpty(repo, acls, aliases)
+	}
+	if errors.Is(err, repository.ErrRepositoryChanged) {
+		return ErrDeleteChanged
+	}
+	if err != nil {
 		return mapNotFound(err)
 	}
 	s.recordChange(EntityRepository, RepoKey(repo.Name), OpDelete, TombstoneData{Deleted: true})

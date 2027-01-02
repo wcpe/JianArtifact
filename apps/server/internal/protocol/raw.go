@@ -333,6 +333,15 @@ func (h *RawHandler) Get(c *gin.Context) {
 	_, _ = io.Copy(c.Writer, rc)
 }
 
+// PutWeb 把管理入口的已解析仓库和相对路径交给相同发布链。
+// 保留原请求、认证主体和原始流。Put 会校验 publish 权限并执行候选、配额和审计。
+func (h *RawHandler) PutWeb(c *gin.Context, repo *repository.Repository, artifactPath string) {
+	withRepositorySnapshot(c, repo)
+	c.AddParam("repo", repo.Name)
+	c.AddParam("artifactPath", "/"+artifactPath)
+	h.Put(c)
+}
+
 // Put 处理 PUT：鉴权 publish → 流式入库；成功返回 201 与制品摘要。
 //
 // 动作从 write 收窄为 publish：「能写某个路径」与「能发布新版本」在细化后的

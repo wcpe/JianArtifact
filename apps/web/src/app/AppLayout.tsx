@@ -27,6 +27,7 @@ import {
   IconLayoutSidebarLeftCollapse,
   IconLayoutSidebarLeftExpand,
   IconFileReport,
+  IconShieldSearch,
   IconActivity,
   IconLicense,
   IconLanguage,
@@ -36,6 +37,7 @@ import {
   IconSearch,
   IconSettings,
   IconTransfer,
+  IconListCheck,
   IconTrash,
   IconUsers,
   IconUsersGroup,
@@ -107,6 +109,12 @@ const NAV_SECTIONS: NavSection[] = [
     titleKey: "nav.sectionOperations",
     items: [
       {
+        labelKey: "risk.title",
+        path: "/security",
+        adminOnly: true,
+        icon: <IconShieldSearch size={18} />,
+      },
+      {
         labelKey: "nav.auditLogs",
         path: "/audit-logs",
         icon: <IconFileReport size={18} />,
@@ -132,6 +140,12 @@ const NAV_SECTIONS: NavSection[] = [
         adminOnly: true,
       },
       { labelKey: "nav.tokens", path: "/tokens", icon: <IconKey size={18} /> },
+      {
+        labelKey: "nav.tasks",
+        path: "/tasks",
+        icon: <IconListCheck size={18} />,
+        adminOnly: true,
+      },
       {
         labelKey: "nav.migrations",
         path: "/migrations",
@@ -363,6 +377,13 @@ export function AppLayout() {
       if (sub === "acl") items.push({ label: t("acl.title", { defaultValue: "访问控制" }) });
       return items;
     }
+    if (p.startsWith("/security/cases/") && isAdmin) {
+      return [
+        { label: t("nav.sectionOperations") },
+        { label: t("risk.title"), to: "/security" },
+        { label: t("risk.caseTitle") },
+      ];
+    }
     // 迁移向导 / 迁移详情：管理 / 迁移(可点) / <new|#id>
     if (p.startsWith("/migrations/")) {
       const rest = p.slice("/migrations/".length);
@@ -500,6 +521,7 @@ export function AppLayout() {
                         key={key}
                         component={Link}
                         to={crumb.to}
+                        state={crumb.to === "/security" ? location.state : undefined}
                         size="sm"
                         c="dimmed"
                         fw={500}
