@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -82,10 +83,18 @@ func selectNetworkInterfaces(rows []netRawInterface) []HostNetworkInterface {
 func sumNetworkInterfaces(interfaces []HostNetworkInterface) (uint64, uint64) {
 	var received, transmitted uint64
 	for _, item := range interfaces {
-		received += item.ReceiveBytes
-		transmitted += item.TransmitBytes
+		received = addNetworkBytes(received, item.ReceiveBytes)
+		transmitted = addNetworkBytes(transmitted, item.TransmitBytes)
 	}
 	return received, transmitted
+}
+
+// 超出持久化范围后保留不可表示的标记，避免再加一张网卡后回绕为小值。
+func addNetworkBytes(total, delta uint64) uint64 {
+	if delta > math.MaxUint64-total {
+		return math.MaxUint64
+	}
+	return total + delta
 }
 
 // parseProcStatBtime 解析 /proc/stat 文本中的 btime 行，返回系统启动的 Unix 秒。
