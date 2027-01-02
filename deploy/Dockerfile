@@ -51,6 +51,8 @@ RUN V="${VERSION:-$(cat /src/VERSION 2>/dev/null || echo dev)}" \
 # ---- Stage 3：最小运行镜像 ----
 FROM ${RUNTIME_IMAGE} AS runtime
 WORKDIR /app
+# 默认运行镜像不依赖宿主的 systemd 用户总线。隔离不可用时禁止解析归档。
+ENV JIAN_SCAN_SANDBOX=seccomp
 COPY --from=build /out/jianartifact /app/jianartifact
 # 数据目录（元数据 SQLite 与 blob）通过卷挂载到 /data
 VOLUME ["/data"]

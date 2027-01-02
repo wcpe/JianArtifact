@@ -60,7 +60,7 @@ kubectl -n jianartifact port-forward service/jianartifact 8080:8080
 - `persistence.existing-claim` 可引用已有 PVC，卷须允许 UID/GID 65532 写入。关闭持久化只用于可丢弃实例。卸载前备份，Chart 创建的 PVC 可能随卸载删除。
 - 内置 HTTPS 通过 `tls.enabled=true` 和 `tls.secret-name` 挂载已有 TLS Secret，服务端口默认 8443。HTTP 仍供集群内探针使用，限制其网络访问。也可通过 Ingress 终止 TLS。
 - 独立清单位于 `deploy/k8s/jianartifact.yaml`，在指定测试命名空间使用 `kubectl apply -f` 部署。启用 TLS 时按清单注释同步配置证书、挂载和端口。使用外部 Secret 时移除清单中对应的空 Secret。
-- Linux 的受限扫描依赖用户态 systemd 隔离。普通容器缺少该能力时，要求扫描的发布仍会被拒绝。不要为通过探针放宽准入策略。
+- 官方 Linux 镜像默认使用非 root 的 seccomp 子进程扫描归档及镜像层，无需挂载宿主 systemd 总线。运行时需要允许进程进一步收紧自身的系统调用限制。继续使用默认容器安全配置，禁止特权模式。升级后应上传正常和损坏的归档，核对读取结果及摘要。隔离条件不足时仍拒绝发布，见[运维手册](../docs/OPERATIONS.md)。
 
 ## CI 镜像与发布物
 

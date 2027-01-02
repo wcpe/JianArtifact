@@ -62,13 +62,20 @@ func main() {
 			fmt.Fprintln(os.Stderr, "镜像扫描失败：", err)
 			os.Exit(1)
 		}
-	case "scan-worker", "layer-worker":
+	case "scan-worker", "layer-worker", "container-scan-worker", "container-layer-worker":
 		if len(args) != 2 {
 			os.Exit(2)
 		}
 		size, e := strconv.ParseInt(args[1], 10, 64)
+		mode := args[0]
+		if strings.HasPrefix(mode, "container-") {
+			if contentscan.RestrictContainerWorker() != nil {
+				os.Exit(1)
+			}
+			mode = strings.TrimPrefix(mode, "container-")
+		}
 		worker := contentscan.Worker
-		if args[0] == "layer-worker" {
+		if mode == "layer-worker" {
 			worker = contentscan.LayerWorker
 		}
 		if e != nil || worker(os.Stdin, os.Stdout, size) != nil {

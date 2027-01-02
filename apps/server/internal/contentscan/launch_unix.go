@@ -26,6 +26,13 @@ func runWorker(ctx context.Context, r io.Reader, size int64, mode string) ([]byt
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
+	switch os.Getenv("JIAN_SCAN_SANDBOX") {
+	case "seccomp":
+		return runContainer(ctx, exe, mode, size, r)
+	case "", "systemd":
+	default:
+		return nil, ErrBlocked
+	}
 	// 只读根上仅绑定本二进制。私有用户与网络命名空间、整个 cgroup 的资源和生存期由服务管理器强制。
 	unit := "jianartifact-scan-" + rand.Text() + ".service"
 	args := []string{"--user", "--quiet", "--wait", "--pipe", "--collect", "--unit=" + unit}
