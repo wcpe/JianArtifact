@@ -1854,6 +1854,7 @@ const (
 	AuthPasswordChanged      SecurityAuditEventType = "auth.password_changed"
 	AuthSessionCreated       SecurityAuditEventType = "auth.session_created"
 	ProtocolWriteDenied      SecurityAuditEventType = "protocol.write_denied"
+	RequestAnomaly           SecurityAuditEventType = "request.anomaly"
 )
 
 // Valid indicates whether the value is a known member of the SecurityAuditEventType enum.
@@ -1874,6 +1875,8 @@ func (e SecurityAuditEventType) Valid() bool {
 	case AuthSessionCreated:
 		return true
 	case ProtocolWriteDenied:
+		return true
+	case RequestAnomaly:
 		return true
 	default:
 		return false

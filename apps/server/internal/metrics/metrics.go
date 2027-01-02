@@ -10,6 +10,7 @@
 package metrics
 
 import (
+	"fmt"
 	"io"
 	"runtime"
 	"sort"
@@ -426,11 +427,15 @@ func readRuntimeStats() RuntimeStats {
 	return RuntimeStats{Goroutines: runtime.NumGoroutine(), HeapBytes: ms.HeapAlloc, GCCount: ms.NumGC}
 }
 
+// SetRequestDenials 仅使用聚合计数，避免泄漏来源及高基数标签。
+func (e *Exposition) SetRequestDenials(f func() uint64) { e.requestDenials = f }
+
 // Exposition 把指标登记表与动态来源渲染为 Prometheus 文本暴露格式。
 type Exposition struct {
-	registry *Registry
-	jobs     func() []JobStatus  // 定时任务作业快照；nil 表示不输出作业指标
-	runtime  func() RuntimeStats // 运行时快照；测试可替换
+	requestDenials func() uint64
+	registry       *Registry
+	jobs           func() []JobStatus  // 定时任务作业快照；nil 表示不输出作业指标
+	runtime        func() RuntimeStats // 运行时快照；测试可替换
 	// blockedRepositories 是当前处于阻止态（AUTO_BLOCKED / HALF_OPEN）的仓库数；
 	// nil 表示未接入状态机，该族整族不输出（无值可报，不虚构 0）。
 	blockedRepositories func() int
@@ -483,6 +488,9 @@ func (e *Exposition) securityAuditCollectionFamily() family {
 
 // WritePrometheus 按文本暴露格式写出当前指标快照。
 func (e *Exposition) WritePrometheus(w io.Writer) {
+	if e.requestDenials != nil {
+		_, _ = fmt.Fprintf(w, "# TYPE jianartifact_request_budget_denials_total counter\njianartifact_request_budget_denials_total %d\n", e.requestDenials())
+	}
 	_, _ = io.WriteString(w, e.render())
 }
 

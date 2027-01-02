@@ -210,6 +210,10 @@ func validateSecurityEventFact(e SecurityEvent, objectCount int) error {
 		if e.OperationID == "" || e.Committed == "committed" || objectCount != 0 {
 			return invalidSecurityEvent("响应观察事实")
 		}
+	case "request.anomaly":
+		if e.Outcome != "denied" || e.Committed != "not_applicable" || objectCount != 0 {
+			return invalidSecurityEvent("入口异常")
+		}
 	case "auth.attempt":
 		if e.Committed != "not_applicable" || objectCount != 0 {
 			return invalidSecurityEvent("认证尝试事实")
@@ -381,7 +385,7 @@ func validSecurityEventTime(value time.Time) bool {
 
 func validSecurityEventType(value string) bool {
 	return securityEventOneOf(value, "auth.attempt", "auth.session_created", SecurityEventPasswordChanged, SecurityEventAccountAccessChanged,
-		"protocol.write_denied", "asset.change_committed", "asset.response_observed", SecurityEventAdmissionCandidateStaged)
+		"request.anomaly", "protocol.write_denied", "asset.change_committed", "asset.response_observed", SecurityEventAdmissionCandidateStaged)
 }
 
 func validSecurityEventOutcome(value string) bool {

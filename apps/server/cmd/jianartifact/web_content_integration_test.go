@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/api"
+	"github.com/wcpe/jianartifact/apps/server/internal/guard"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
@@ -68,5 +69,38 @@ func TestWebContentApplication(t *testing.T) {
 		if status != http.StatusNotFound {
 			t.Fatalf("失败写入出现可见文件 %s %d", name, status)
 		}
+	}
+}
+
+// 已存制品在启用内容治理后必须按新策略复核，不能返回附件或内部错误。
+func TestWebContentSupplyDenial(t *testing.T) {
+	cfg, app := newSourceTestApplication(t, "raw")
+	startTestSecurityAudit(t, app)
+	if _, _, err := app.authSvc.Bootstrap("web-owner", auditTestPassword); err != nil {
+		t.Fatal(err)
+	}
+	repo, err := app.repoSvc.Create("web-policy", "raw", "hosted", "private", "", repository.RepositoryConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const payload = "stored before policy"
+	if _, err = app.assetSvc.Put(repo.Name, "restricted/file.txt", strings.NewReader(payload), "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	policy := guard.Policy{Curation: []guard.Curation{{Repository: repo.Name, Mode: "enforce", Deny: []string{"restricted"}}}}
+	if err = app.assetSvc.SetSupplyPolicy(policy, cfg.DataDir); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(newApplicationHandler(cfg, app, nil))
+	t.Cleanup(srv.Close)
+	status, _, body := auditTestRequest(t, srv, http.MethodPost, "/api/v1/auth/login", "application/json", fmt.Sprintf(`{"username":"web-owner","password":%q}`, auditTestPassword), "")
+	if status != http.StatusOK {
+		t.Fatal(status)
+	}
+	session := queryDecode[api.LoginResponse](t, body).Token
+	target := "/api/v1/repositories/" + repo.Name + "/content?path=restricted%2Ffile.txt"
+	status, _, body = auditTestRequest(t, srv, http.MethodGet, target, "", "", session)
+	if status != http.StatusForbidden || !strings.Contains(body, "supply_denied") || strings.Contains(body, payload) {
+		t.Fatalf("供应链策略拒绝应返回 403 和统一错误码，实际状态 %d", status)
 	}
 }

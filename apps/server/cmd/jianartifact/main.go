@@ -35,6 +35,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/contentscan"
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
 	"github.com/wcpe/jianartifact/apps/server/internal/formats"
+	"github.com/wcpe/jianartifact/apps/server/internal/guard"
 	"github.com/wcpe/jianartifact/apps/server/internal/httpserver"
 	"github.com/wcpe/jianartifact/apps/server/internal/mirror"
 	"github.com/wcpe/jianartifact/apps/server/internal/protocol"
@@ -56,14 +57,49 @@ func main() {
 		return
 	}
 	switch args[0] {
-	case "scan-worker":
+	case "image":
+		if err := imageCmd(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "镜像扫描失败：", err)
+			os.Exit(1)
+		}
+	case "scan-worker", "layer-worker":
 		if len(args) != 2 {
 			os.Exit(2)
 		}
 		size, e := strconv.ParseInt(args[1], 10, 64)
-		if e != nil || contentscan.Worker(os.Stdin, os.Stdout, size) != nil {
+		worker := contentscan.Worker
+		if args[0] == "layer-worker" {
+			worker = contentscan.LayerWorker
+		}
+		if e != nil || worker(os.Stdin, os.Stdout, size) != nil {
 			os.Exit(1)
 		}
+	case "pin":
+		if err := pinCmd(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "摘要操作失败：", err)
+			os.Exit(1)
+		}
+	case "vuln":
+		if err := advisoryCmd(args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, "漏洞镜像操作失败：", err)
+			os.Exit(1)
+		}
+	case "evidence-name":
+		if len(args) != 4 {
+			fmt.Fprintln(os.Stderr, "用法：evidence-name <仓库> <规范路径> <摘要>")
+			os.Exit(2)
+		}
+		fmt.Println(guard.EvidenceName(args[1], args[2], args[3]))
+	case "policy":
+		if len(args) != 3 || args[1] != "check" || args[2] == "" {
+			fmt.Fprintln(os.Stderr, "用法：policy check <策略文件>")
+			os.Exit(2)
+		}
+		if _, err := guard.Load(args[2]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("策略校验通过")
 	case "run", "serve":
 		if err := run(); err != nil {
 			fmt.Fprintln(os.Stderr, "启动失败：", err)
@@ -159,6 +195,11 @@ func usage(w io.Writer) {
                      交互终端下目标非空会二次确认，--yes 跳过；无 TTY 时
                      --overwrite 即视为已确认。导入后需重启服务方可生效。
   healthcheck        对本地 /readyz 探活，供容器健康检查
+  image scan <清单> <层目录>  在受限进程逐层扫描
+  pin list|approve|enroll  停机核准或登记可信摘要
+  vuln import|status|query  导入或查询离线漏洞库
+  evidence-name <仓库> <规范路径> <摘要>  计算验签证据文件名
+  policy check <策略文件>  离线校验节点安全策略
   storage migrate --from local|s3 --to s3|local [--apply]  停机迁移（默认预演）
   integrity verify [--backend local|s3]  离线全量校验
   mirror fetch|verify|sync  预取、离线验证及同步锁文件制品包（JIAN_TOKEN）
@@ -311,6 +352,7 @@ func newApplicationHandler(cfg *config.Config, svc *appServices, assets fs.FS) h
 
 	srv := httpserver.New(version,
 		httpserver.WithSourcePolicy(cfg.SourcePolicy),
+		httpserver.WithGuard(svc.guard),
 		httpserver.WithIngressGate(&svc.ingressGate),
 		httpserver.WithReadinessCheck(svc.db.Ping),
 		httpserver.WithReadinessCheck(blobWritableCheck(cfg.BlobDir)),
@@ -503,6 +545,7 @@ func run() error {
 	defer stopIngress()
 	baseIngress := func(net.Listener) context.Context { return ingressCtx }
 	httpServer := &http.Server{Addr: cfg.HTTPAddr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, BaseContext: baseIngress}
+	svc.guard.Configure(httpServer)
 	var tlsServer *http.Server
 	if cfg.TLSAddr != "" {
 		tlsServer, err = buildTLSServer(cfg, handler)
@@ -579,14 +622,20 @@ func run() error {
 		if isolated {
 			fmt.Fprintf(os.Stderr, "本机恢复审核入口：http://%s\n", listener.Addr())
 		}
-		if err := httpServer.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpServer.Serve(svc.guard.Listen(listener)); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
 	if tlsServer != nil {
 		go func() {
 			fmt.Printf("JianArtifact %s TLS 正在监听 %s\n", version, cfg.TLSAddr)
-			if err := tlsServer.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			svc.guard.Configure(tlsServer)
+			tlsListener, listenErr := net.Listen("tcp", tlsServer.Addr)
+			if listenErr != nil {
+				errCh <- listenErr
+				return
+			}
+			if err := tlsServer.ServeTLS(svc.guard.Listen(tlsListener), cfg.TLSCert, cfg.TLSKey); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errCh <- err
 			}
 		}()

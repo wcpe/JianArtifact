@@ -42,7 +42,7 @@ func (o SecurityAuditObservation) objects() []SecurityEventObject {
 // ValidateSecurityAuditObservation 使用既有事件词表，且拒绝把关键事件放入异步批次。
 func ValidateSecurityAuditObservation(o SecurityAuditObservation) error {
 	e := o.Event
-	if e.EventID == "" || !securityEventOneOf(e.EventType, "auth.attempt", "protocol.write_denied", "asset.response_observed") ||
+	if e.EventID == "" || !securityEventOneOf(e.EventType, "auth.attempt", "request.anomaly", "protocol.write_denied", "asset.response_observed") ||
 		(o.Object != nil && (e.EventType != "protocol.write_denied" || o.Object.ObjectKind != "asset")) {
 		return ErrInvalidSecurityEvent
 	}

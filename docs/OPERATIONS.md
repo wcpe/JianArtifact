@@ -2,6 +2,109 @@
 
 > 本文只记录当前可执行的部署、升级、备份、恢复、回滚和排障流程。版本真源是根目录 `VERSION`；当前发布版本为 `0.13.0`。节点搬迁与备份以一致性备份包为单位（见 §3.2、§3.3、§5）；实时复制通道已随 FR-138 整体退役，本文不含任何复制拓扑、角色或凭据操作。
 
+## 节点安全策略
+
+仅在需要时将 `JIAN_SECURITY_POLICY_FILE` 指向管理员可写、服务账户可读的版本 1 JSON 文件。使用 `jianartifact policy check <文件>` 离线校验，切换文件后重启。配置失败会拒绝启动，回退时恢复上一份有效配置。以下各节的策略字段可合并到同一份 JSON，禁止重复键，文件上限 1 MiB。
+
+### 请求预算
+
+```json
+{
+  "version": 1,
+  "requests": {
+    "connections": 512,
+    "headerMs": 10000,
+    "idleMs": 60000,
+    "bodyIdleMs": 30000,
+    "global": { "parallel": 200 },
+    "source": { "rate": 30, "burst": 60 },
+    "repository": { "parallel": 60 }
+  }
+}
+```
+
+`connections` 限制 HTTP 和 TLS 的总连接数，超限的连接会关闭。其余预算控制请求并发（parallel）及每秒请求数（rate，须同时给出突发容量 burst）。拒绝响应为 429，携带 Retry-After。来源按可信代理链解析，来源不明共用一组。仓库预算按协议入口的仓库名称解析别名。主体读空闲期限只在读取时计时；未配置预算沿用原有行为。内存最多保留 16384 组，满时拒绝新键，空闲且令牌已恢复的组可回收。指标 `jianartifact_request_budget_denials_total` 汇总被预算拒绝的连接和请求，不包含地址。
+
+### 来源与应用层防护
+
+```json
+{
+  "version": 1,
+  "protection": {
+    "allow": ["192.0.2.0/24"],
+    "deny": ["192.0.2.17"],
+    "denyMethods": ["TRACE"],
+    "bodyBytes": 104857600,
+    "pathBytes": 4096,
+    "queryBytes": 8192,
+    "threshold": 10,
+    "windowSeconds": 60,
+    "cooldownSeconds": 300
+  }
+}
+```
+
+示例地址仅用于文档。启用前将允许范围改为实际可信来源，明确拒绝优先，来源不明时名单策略不放行。`threshold`、`windowSeconds` 和 `cooldownSeconds` 一起启用，达到阈值只生成脱敏异常事件。正文限制适用于所有路由，未知长度上传先在临时目录落盘，须预留空间。
+
+### 离线漏洞镜像
+
+指定 `JIAN_DATA_DIR` 后，以 `jianartifact vuln import <快照>` 导入管理员已核验来源的 OSV JSON 或 JSON 数组、按生态的 ZIP。每次输入会完整替换其覆盖的生态，其他生态保留。`vuln status` 列出来源文件、导入时间和条目数。`vuln query <生态> <包名> <版本>` 本地查询 Maven、npm、Cargo、PyPI、NuGet，默认超过七天、没有该生态或范围不可判定时返回非零。未命中只说明当前库没有匹配公告。独立 `advisories.db` 可由快照重建，不包含在业务备份中。
+
+### 镜像层扫描
+
+以 `jianartifact image scan <manifest.json> <层目录>` 核对清单，目录内以各层不带前缀的 SHA-256 命名。返回逐层规则、条目数、删除标记数及摘要，风险或未完成时返回非零。用 `imageRepositories` 配置需要检查的 Docker 仓库名称数组，`*` 覆盖全部，在新清单写入和代理清单回源时检查。层数据经隔离子进程验证，单层输入最多 512 MiB，展开最多 192 MiB。要求真实隔离能力，无法解析的层不放行。
+
+### 内容治理
+
+`curation` 是规则数组，每项指定 `repository`（主名或 `*`）和 `mode`（`audit` 或 `enforce`）。`allow` 与 `deny` 使用仓库内规范路径前缀数组，完整目录边界生效。`namespaces` 将前缀保留给指定仓库。`minimumAgeSeconds` 大于零时，必须在 `published` 中提供以完整小写 SHA-256 为键、RFC3339 可信发布时间为值的映射。`rejectVulnerable` 启用本地镜像查询，覆盖不明（包括没有版本的元数据）也会阻断。先在审计模式检查命中原因及索引路径，再选择强制模式。
+
+例如下面的规则只在审计模式评估。先根据日志确认包、索引和元数据的路径，再改为强制执行。
+
+```json
+{
+  "version": 1,
+  "curation": [
+    {
+      "repository": "private",
+      "mode": "audit",
+      "namespaces": ["org/example"],
+      "deny": ["org/example/retired"]
+    }
+  ]
+}
+```
+
+### 摘要保护
+
+`pinRepositories` 是受保护的物理仓库主名数组，`*` 表示所有仓库。首次 hosted 发布在同一事务内登记 SHA-256 和长度。代理首见与受保护路径内容变更需要先停机，设置 `JIAN_DATA_DIR` 并执行 `jianartifact pin list`。通过可信渠道核准后执行 `pin approve <仓库> <路径> <小写十六进制 SHA-256>`，再次拉取或写入相同内容。该操作不会直接发布字节。存量资产用 `pin enroll <仓库> <路径> <摘要>` 逐项核实，不能重写原钉。保护范围内每次读取先复核同一份临时文件，需预留并发下载空间。可变索引也受约束，勿盲目启用。
+
+摘要决定随业务库备份和恢复，升级在 SQLite 增加 `0082_content_pin.sql`。启用前先做一致性备份。启用策略时若没有可核验的摘要，已有文件将拒绝读取，需由管理员比对后建档。停用策略不删除历史决定。
+
+### 代理验签
+
+启用时在策略中指定 `cosign` 可执行文件绝对路径以及 `signatures` 数组，每项指定物理代理仓库主名 `repository`、管理员公钥文件 `publicKey` 和证据目录 `directory` 的绝对路径。镜像规则还要配置 `registry`，填写签名中镜像仓库主机和可选前缀，不带协议和末尾斜线。证据目录和公钥只能由可信管理员写入。首次启用前先核对仓库主名与实际来源，重命名时必须一并变更策略并重启。
+
+使用 `jianartifact evidence-name <仓库> <规范路径> <小写十六进制 SHA-256>` 计算文件名前缀。普通制品放置 `<前缀>.sigstore.json`，即对实际字节签出的离线 Sigstore bundle。OCI 清单路径为 `v2/<镜像>/manifests/<引用>`，同时放置 `<前缀>.payload`（cosign 生成的原始 simple-signing 载荷）和对该载荷的 bundle。必须先拉取已签名的清单，然后才能按同镜像绑定读取所引用的 blob。
+
+运维方预置签名材料，节点不会代为签名或向外部服务提交信息。使用 cosign 3.1.7 的本地公钥验证模式，信任依据为固定公钥和仓库限定，不要求 Rekor 收录证明，不提供公开日志审计或无密钥身份验证。验签在代理写入前及缓存读取时执行，失败拒绝，单次验证限 15 秒，进程内同时最多 2 个验证器。
+
+以下为代理仓库配置示意，占位路径必须替换为实例的绝对路径。映射到同一个签名主体的仓库也应使用各自的证据目录。
+
+```json
+{
+  "version": 1,
+  "cosign": "<可执行文件>",
+  "signatures": [
+    {
+      "repository": "proxy-images",
+      "publicKey": "<本地公钥文件>",
+      "directory": "<证据目录>",
+      "registry": "registry.example.com"
+    }
+  ]
+}
+```
+
 ## 1. 运行与配置
 
 ### 1.1 当前支持的基础配置

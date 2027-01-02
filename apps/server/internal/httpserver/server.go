@@ -16,6 +16,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/auditctx"
 	"github.com/wcpe/jianartifact/apps/server/internal/auth"
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
+	"github.com/wcpe/jianartifact/apps/server/internal/guard"
 )
 
 // ReadinessCheck 是就绪自检钩子：返回非 nil 错误表示某依赖未就绪。
@@ -67,6 +68,7 @@ func spaFirstSegment(requestPath string) string {
 // 管理与状态端点由注入的 api.ServerInterface（api.Handlers）经嵌入提供；
 // Server 自身覆盖 GetHealthz / GetReadyz，使无依赖装配（如测试）也能提供健康探针。
 type Server struct {
+	guard               *guard.Guard
 	api.ServerInterface // 管理 + 状态 handler（WithHandlers 注入；未注入时仅健康探针可用）
 
 	version                 string
@@ -89,6 +91,9 @@ type Server struct {
 
 // Option 配置 Server。
 type Option func(*Server)
+
+// WithGuard 在可信来源解析后、Gin 路由前执行入口预算。
+func WithGuard(g *guard.Guard) Option { return func(s *Server) { s.guard = g } }
 
 // WithSourcePolicy 注入显式验证的代理来源策略；不注入则只使用直连事实。
 func WithSourcePolicy(policy auditctx.Policy) Option {
@@ -234,6 +239,9 @@ func (s *Server) Handler(assets fs.FS) http.Handler {
 	r.RemoteIPHeaders = nil
 	r.Use(gin.Recovery())
 	r.Use(requestIDMiddleware)
+	if s.guard != nil {
+		r.Use(func(c *gin.Context) { c.Next(); s.guard.Observe(c.Request.Context(), c.Writer.Status()) })
+	}
 	if s.allowedHosts != nil {
 		r.Use(hostFilterMiddleware(s.allowedHosts))
 	}
@@ -318,7 +326,7 @@ func (s *Server) Handler(assets fs.FS) http.Handler {
 	if s.ingressGate != nil {
 		next = s.ingressGate.wrap(next)
 	}
-	return requestSourceHandler(s.sourcePolicy, next)
+	return requestSourceHandler(s.sourcePolicy, s.guard.Wrap(next))
 }
 
 func (s *Server) isProtocolPath(requestPath string) bool {

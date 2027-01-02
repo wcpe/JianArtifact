@@ -1,6 +1,12 @@
 {
-  "generatedAt": "2027-01-01T14:27:58.232Z",
+  "generatedAt": "2027-01-02T01:54:52.049Z",
   "go": [
+    {
+      "name": "deps.dev/util/semver",
+      "version": "v0.0.0-20261210221507-d305aa4f6a17",
+      "license": "Apache-2.0",
+      "author": "util"
+    },
     {
       "name": "github.com/apapsch/go-jsonmerge/v2",
       "version": "v2.0.0",

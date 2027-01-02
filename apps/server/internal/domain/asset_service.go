@@ -189,6 +189,8 @@ func sealCacheOutcome(ctx context.Context) {
 // 未命中经 upstream 回源并缓存（single-flight 收敛并发回源）；group 先本地快查、
 // 未命中则并行回源（见 groupGet），并对不可达上游做 auto-block 短窗阻止（见 proxyHealth）。
 type AssetService struct {
+	supply *supply
+
 	repos     *repository.RepoRepo
 	assets    *repository.AssetRepo
 	blobs     *blobstore.Store
@@ -1118,7 +1120,8 @@ func (s *AssetService) resolve(ctx context.Context, repo *repository.Repository,
 	case "proxy":
 		return s.proxyGet(ctx, repo, path)
 	case "group":
-		return s.groupGet(ctx, repo, path, depth)
+		a, rc, e := s.groupGet(ctx, repo, path, depth)
+		return s.guardRead(repo, a, rc, e)
 	default: // hosted 及未知类型均按本地读处理
 		asset, rc, err := s.localGet(repo, path)
 		if errors.Is(err, ErrNotFound) {
@@ -1159,7 +1162,7 @@ func (s *AssetService) localGet(repo *repository.Repository, path string) (*repo
 	if err != nil {
 		return nil, nil, err
 	}
-	return asset, rc, nil
+	return s.guardRead(repo, asset, rc, nil)
 }
 
 // resolveVisitedKey 是「本轮解析已访问 group」链在 ctx 上的键类型。
@@ -1234,7 +1237,7 @@ func (s *AssetService) localGetRecursiveVisited(repo *repository.Repository, pat
 			continue
 		}
 		if asset, rc, localErr := s.localGetRecursiveVisited(member, path, depth+1, next); localErr == nil {
-			return asset, rc, nil
+			return s.guardRead(repo, asset, rc, nil)
 		}
 	}
 	return nil, nil, ErrNotFound
@@ -1587,6 +1590,12 @@ func (s *AssetService) ResolveOCIProxy(ctx context.Context, repoName, path, pull
 			default:
 				s.settleUpstreamFailure(repo.ID, cfg.RemoteURL, cfg.CredentialRef, verdict)
 				return nil, fmt.Errorf("%w: %v", ErrUpstreamTimeout, putErr)
+			}
+		}
+		if s.needsScan(repo) {
+			if e := s.checkProxyImage(ctx, session, path, pullScope, hash); e != nil {
+				s.removeUnreferencedBlob(hash)
+				return nil, fmt.Errorf("%w: 镜像层检查失败", ErrUpstream)
 			}
 		}
 		if !ociDigestMatches(hash, expectedDigest, header.Get("Docker-Content-Digest")) {

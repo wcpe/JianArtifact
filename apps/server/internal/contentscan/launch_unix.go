@@ -16,7 +16,7 @@ import (
 )
 
 // RunIsolated 生产执行器。无隔离能力时拒绝扫描。
-func RunIsolated(ctx context.Context, r io.Reader, size int64) ([]byte, error) {
+func runWorker(ctx context.Context, r io.Reader, size int64, mode string) ([]byte, error) {
 	if runtime.GOOS != "linux" || os.Geteuid() == 0 {
 		return nil, ErrBlocked
 	}
@@ -56,7 +56,7 @@ func RunIsolated(ctx context.Context, r io.Reader, size int64) ([]byte, error) {
 		args = append(args, "-p", p)
 	}
 	//nolint:gosec // G204：固定系统二进制和当前进程镜像，无 shell。仅传递十进制长度，候选内容只走标准输入。
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", append(args, exe, "scan-worker", strconv.FormatInt(size, 10))...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", append(args, exe, mode, strconv.FormatInt(size, 10))...)
 	// 请求取消必须停止单元，单独结束 systemd-run 会留下服务进程。
 	cmd.Cancel = func() error {
 		cleanup, cancelStop := context.WithTimeout(context.Background(), 3*time.Second)
