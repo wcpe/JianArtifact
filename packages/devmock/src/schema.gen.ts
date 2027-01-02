@@ -3448,7 +3448,7 @@ export interface components {
          *     有一个带实际摘要和字节数的 `asset` 对象，不表示公开发布。
          * @enum {string}
          */
-        SecurityAuditEventType: "auth.attempt" | "auth.session_created" | "auth.password_changed" | "auth.account_access_changed" | "admission.candidate_staged" | "protocol.write_denied" | "asset.change_committed" | "asset.response_observed";
+        SecurityAuditEventType: "auth.attempt" | "auth.session_created" | "auth.password_changed" | "auth.account_access_changed" | "admission.candidate_staged" | "protocol.write_denied" | "request.anomaly" | "asset.change_committed" | "asset.response_observed";
         /** @enum {string} */
         SecurityAuditOutcome: "succeeded" | "denied" | "failed" | "pending" | "unknown";
         /**

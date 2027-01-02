@@ -1,3 +1,5 @@
+deps.dev/util/semver v0.0.0-20261210221507-d305aa4f6a17 h1:01xpwwZBjbpNJmyo17ZqsqGD/tccj407Djsi/TXhBQ8=
+deps.dev/util/semver v0.0.0-20261210221507-d305aa4f6a17/go.mod h1:jjJweVqtuMQ7Q4zlTQ/kCHpboojkRvpMYlhy/c93DVU=
 filippo.io/edwards25519 v1.1.0 h1:FNf4tywRC1HmFuKW5xopWpigGjJKiJSV0Cqo0cJWDaA=
 filippo.io/edwards25519 v1.1.0/go.mod h1:BxyFTGdWcka3PhytdK4V28tE5sGfRvvvRV7EaN4VDT4=
 github.com/Azure/go-ntlmssp v0.1.1 h1:l+FM/EEMb0U9QZE7mKNEDw5Mu3mFiaa2GKOoTSsNDPw=

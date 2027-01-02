@@ -21,6 +21,7 @@ import (
 // AssetMutationCoordinator 串行化本节点资产引用变更，并协调 SQLite intent 与 blob 隔离移动。
 // 文件系统操作始终在 SQLite 写事务之外执行；读门保证读请求不会看到半完成视图。
 type AssetMutationCoordinator struct {
+	supply               *supply
 	mutations            *repository.AssetMutationRepo
 	blobs                *blobstore.Store
 	finalize             func(blobstore.QuarantineEntry) error
@@ -118,6 +119,9 @@ func (c *AssetMutationCoordinator) ApplyWithID(items []repository.AssetMutationI
 	if len(items) == 0 {
 		return "", fmt.Errorf("%w: 资产操作不能为空", ErrValidation)
 	}
+	if e := c.supply.verifyIncoming(items); e != nil {
+		return "", e
+	}
 	c.gate.Lock()
 	defer c.gate.Unlock()
 	return c.applyLockedWithID(items)
@@ -133,6 +137,9 @@ func (c *AssetMutationCoordinator) ApplyWithOperationID(operationID string, item
 func (c *AssetMutationCoordinator) ApplyWithOperationIDAndHook(operationID string, items []repository.AssetMutationItem, hook repository.MutationCompletionHook) (string, error) {
 	if len(items) == 0 {
 		return operationID, fmt.Errorf("%w: 资产操作不能为空", ErrValidation)
+	}
+	if e := c.supply.verifyIncoming(items); e != nil {
+		return operationID, e
 	}
 	c.gate.Lock()
 	defer c.gate.Unlock()
@@ -157,6 +164,9 @@ func (c *AssetMutationCoordinator) ApplyWithOperationIDAndHookKeepBlobs(operatio
 	if len(items) == 0 {
 		return operationID, fmt.Errorf("%w: 资产操作不能为空", ErrValidation)
 	}
+	if e := c.supply.verifyIncoming(items); e != nil {
+		return operationID, e
+	}
 	c.gate.Lock()
 	defer c.gate.Unlock()
 	return c.applyLockedWithEnvelopeAndHookKeepBlobs(items, nil, operationID, hook)
@@ -178,6 +188,9 @@ func (c *AssetMutationCoordinator) ApplyWithOutboxAndHook(items []repository.Ass
 	}
 	if envelope.ItemCount == 0 {
 		envelope.ItemCount = len(envelope.Items)
+	}
+	if e := c.supply.verifyIncoming(items); e != nil {
+		return e
 	}
 	c.gate.Lock()
 	defer c.gate.Unlock()
@@ -233,6 +246,10 @@ func (c *AssetMutationCoordinator) applyLockedInternal(items []repository.AssetM
 		items[i].OperationID = id
 		items[i].Ordinal = i
 	}
+	gate, decisionErr := c.supply.prepare(items)
+	if decisionErr != nil {
+		return id, decisionErr
+	}
 	beginErr := c.mutations.Begin(id, items)
 	if beginErr != nil {
 		return id, beginErr
@@ -266,6 +283,9 @@ func (c *AssetMutationCoordinator) applyLockedInternal(items []repository.AssetM
 	// 完成事务的钩子顺序：先做仓库存储配额权威复检，再执行调用方的附加
 	// 元数据 / 审计钩子。越限时复检返回错误使整个事务回滚，附加状态一律不落库。
 	hooks := make([]repository.MutationCompletionHook, 0, 2)
+	if gate != nil {
+		hooks = append(hooks, gate)
+	}
 	if c.quotaCheck != nil {
 		hooks = append(hooks, func(tx *sqlx.Tx) error { return c.quotaCheck(tx, items) })
 	}
@@ -355,6 +375,9 @@ func (c *AssetMutationCoordinator) Put(asset *repository.Asset) error {
 	if asset == nil {
 		return fmt.Errorf("%w: 资产不能为空", ErrValidation)
 	}
+	if e := c.supply.verifyIncoming([]repository.AssetMutationItem{{After: asset}}); e != nil {
+		return e
+	}
 	c.gate.Lock()
 	defer c.gate.Unlock()
 	before, err := c.current(asset.RepositoryID, asset.Path)
@@ -368,6 +391,9 @@ func (c *AssetMutationCoordinator) Put(asset *repository.Asset) error {
 func (c *AssetMutationCoordinator) PutWithCommitHook(asset *repository.Asset, hook repository.MutationCompletionHook) error {
 	if asset == nil || hook == nil {
 		return fmt.Errorf("%w: 资产或提交回调不能为空", ErrValidation)
+	}
+	if e := c.supply.verifyIncoming([]repository.AssetMutationItem{{After: asset}}); e != nil {
+		return e
 	}
 	c.gate.Lock()
 	defer c.gate.Unlock()

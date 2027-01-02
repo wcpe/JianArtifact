@@ -14,6 +14,20 @@
 | 架构决策 | [`../adr/README.md`](../adr/README.md)             | 为什么采用或否决某种长期方案         |
 | 功能规格 | 本目录                                             | 某个 FR 的开发目标、设计、任务和验收 |
 
+## M4 安全与供应链（2027-01-02 已审核）
+
+依次实施以下条目，共用 [ADR-0037](../adr/0037-security-and-supply-chain-policy.md)。
+
+| 需求  | 规格                                                               | 主题                          | 状态                 |
+| ----- | ------------------------------------------------------------------ | ----------------------------- | -------------------- |
+| FR-49 | [request-budgets.md](request-budgets.md)                           | 多维限流、连接与慢请求防护    | 开发完成，待用户验收 |
+| FR-50 | [application-protection.md](application-protection.md)             | IP 名单、异常检测与应用层防护 | 开发完成，待用户验收 |
+| FR-51 | [vulnerability-mirror.md](vulnerability-mirror.md)                 | 本地漏洞库镜像与五种坐标匹配  | 开发完成，待用户验收 |
+| FR-52 | [container-layer-inspection.md](container-layer-inspection.md)     | Docker 与 OCI 镜像层静态扫描  | 开发完成，待用户验收 |
+| FR-75 | [artifact-curation.md](artifact-curation.md)                       | 制品内容治理策略链            | 开发完成，待用户验收 |
+| FR-76 | [hash-pinning.md](hash-pinning.md)                                 | 制品摘要固定与代理首次隔离    | 开发完成，待用户验收 |
+| FR-77 | [upstream-cosign-verification.md](upstream-cosign-verification.md) | 上游镜像与制品的 cosign 验签  | 开发完成，待用户验收 |
+
 ## 2. 0.13.0 规格（已发布）
 
 `0.13.0` 已发布。该窗口交付代理回源正确性、上游韧性、维护控制台、运行期策略配置、Maven 清理诊断、SPA 回退收窄、agent 查询、升级向导与 MFA 自助能力。
@@ -47,7 +61,7 @@
 | FR-184        | [`public-portal.md`](public-portal.md)                                                   | 公开制品门户与管理入口分离       | 开发完成，待用户验收       |
 | FR-185        | [`package-catalog.md`](package-catalog.md)                                               | 结构化索引与包分页               | 开发完成，待用户验收       |
 
-### 后台可靠性修复（独立分支，待用户验收）
+### 后台可靠性修复（已合入主线，待用户验收）
 
 - FR-186 [管理网页文件传输](web-artifact-transfer.md)、[删除复核](admin-reliability.md) 与 [统一制品操作](asset-operations-api.md)。
 - FR-187 [任务与可靠性](admin-reliability.md)、[仓库浏览与使用说明](browse-usage.md) 和 [风险调查](security-investigation.md)。

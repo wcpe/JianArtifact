@@ -72,7 +72,7 @@ func configureJob(job windows.Handle) error {
 	return err
 }
 
-func createWorker(job windows.Handle, sid *windows.SID, in, out *os.File, size int64) (windows.ProcessInformation, error) {
+func createWorker(job windows.Handle, sid *windows.SID, in, out *os.File, size int64, mode string) (windows.ProcessInformation, error) {
 	var pi windows.ProcessInformation
 	exe, err := os.Executable()
 	if err != nil {
@@ -82,7 +82,7 @@ func createWorker(job windows.Handle, sid *windows.SID, in, out *os.File, size i
 	if err != nil {
 		return pi, err
 	}
-	line, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{exe, "scan-worker", strconv.FormatInt(size, 10)}))
+	line, err := windows.UTF16PtrFromString(windows.ComposeCommandLine([]string{exe, mode, strconv.FormatInt(size, 10)}))
 	if err != nil {
 		return pi, err
 	}
@@ -162,7 +162,7 @@ func startRestrictedWorker(pi windows.ProcessInformation) error {
 }
 
 // RunIsolated 把候选流送入无网络能力的 AppContainer，关闭作业即终止全部成员。
-func RunIsolated(ctx context.Context, r io.Reader, size int64) (outcome []byte, resultErr error) {
+func runWorker(ctx context.Context, r io.Reader, size int64, mode string) (outcome []byte, resultErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -190,7 +190,7 @@ func RunIsolated(ctx context.Context, r io.Reader, size int64) (outcome []byte, 
 		return nil, err
 	}
 	defer rr.Close()
-	pi, err := createWorker(job, sid, in, out, size)
+	pi, err := createWorker(job, sid, in, out, size, mode)
 	_ = in.Close()
 	_ = out.Close()
 	if err != nil {

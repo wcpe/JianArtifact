@@ -15,6 +15,7 @@ import (
 	"github.com/wcpe/jianartifact/apps/server/internal/blobstore"
 	"github.com/wcpe/jianartifact/apps/server/internal/config"
 	"github.com/wcpe/jianartifact/apps/server/internal/domain"
+	"github.com/wcpe/jianartifact/apps/server/internal/guard"
 	"github.com/wcpe/jianartifact/apps/server/internal/httpserver"
 	"github.com/wcpe/jianartifact/apps/server/internal/metrics"
 	"github.com/wcpe/jianartifact/apps/server/internal/migration/credential"
@@ -31,6 +32,7 @@ import (
 
 // appServices 汇集装配后的持久化连接、领域服务与鉴权依赖，供 run 及 CLI 子命令复用。
 type appServices struct {
+	guard                *guard.Guard
 	blobs                *blobstore.Store
 	db                   *persistence.DB
 	mihomoBinAPIEnabled  bool // 部署期授权（JIAN_MIHOMO_BIN_API）：是否开放经设置 API 写入 mihomo 路径
@@ -201,6 +203,10 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	// 未注入时 domain 侧以 searchTimeoutDefault 常量兜底（两者必须同值）。
 	repoSvc.SetSearchTimeout(cfg.SearchTimeout)
 	assetSvc := domain.NewAssetService(repoRepo, assetRepo, blobs, upstreamClient)
+	if err := assetSvc.SetSupplyPolicy(cfg.SecurityPolicy, cfg.DataDir); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("绑定供应链仓库：%w", err)
+	}
 	assetSvc.SetCredentialRevalidator(userRepo)
 	assetSvc.SetRepositoryService(repoSvc)
 	// 资产回收站（Maven 版本级软删除）。与存储清理回收站是**同名的两件事**：
@@ -742,7 +748,22 @@ func openServices(cfg *config.Config, opts ...serviceOption) (*appServices, erro
 	// 无上传时仍按分钟回收，与上传入口共用节流窗口。
 	registerAdmissionReapJob(schedulerSvc, time.Minute, admissionSvc.ReapStale)
 
-	return &appServices{
+	edge := guard.New(cfg.SecurityPolicy)
+	edge.Alert = func(ctx context.Context, status int) {
+		code := map[int]string{400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found", 413: "size_limit_exceeded", 414: "size_limit_exceeded", 429: "rate_limited"}[status]
+		securityAudit.RecordDenied(ctx, domain.SecurityAuditDenied{EventType: "request.anomaly", HTTPStatus: status, ErrorCode: code})
+	}
+	if cfg.SecurityPolicy.Requests != (guard.Limits{}) {
+		metricsExp.SetRequestDenials(edge.Denied)
+	}
+	edge.Repository = func(name string) string {
+		r, e := repoSvc.Get(name)
+		if e != nil {
+			return "?"
+		}
+		return r.Name
+	}
+	return &appServices{guard: edge,
 		blobs:                blobs,
 		db:                   db,
 		mihomoBinAPIEnabled:  cfg.MihomoBinAPIEnabled,

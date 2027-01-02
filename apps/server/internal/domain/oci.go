@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wcpe/jianartifact/apps/server/internal/contentscan"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
@@ -158,6 +159,12 @@ func (s *OCIService) putManifest(repoName, image, reference string, body []byte,
 			}
 		} else {
 			_ = rc.Close()
+		}
+	}
+	if s.assets.needsScan(repo) {
+		_, scanErr := contentscan.ScanImage(context.Background(), body, s.assets.blobs.Open, contentscan.RunLayerIsolated)
+		if scanErr != nil {
+			return nil, fmt.Errorf("%w: 镜像层检查未通过", ErrValidation)
 		}
 	}
 	manifestPath := ociManifestPath(image, digest)

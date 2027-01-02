@@ -49,6 +49,8 @@ func (s *SecurityAuditService) RecordDenied(ctx context.Context, fact SecurityAu
 	e.HTTPStatus, e.RepositoryID = auditOptionalStatus(fact.HTTPStatus), auditOptionalID(fact.RepositoryID)
 	observation := repository.SecurityAuditObservation{}
 	switch fact.EventType {
+	case "request.anomaly":
+		e.Committed = "not_applicable"
 	case "auth.attempt":
 		e.ActorKind, e.ActorUserID = "unknown", nil
 		e.CredentialID, e.SessionID, e.AuthStrength = "", "", ""

@@ -18,6 +18,7 @@ import (
 
 	"github.com/wcpe/jianartifact/apps/server/internal/auditctx"
 	"github.com/wcpe/jianartifact/apps/server/internal/formats"
+	"github.com/wcpe/jianartifact/apps/server/internal/guard"
 )
 
 // 默认值与环境变量名。
@@ -253,6 +254,7 @@ const (
 
 // Config 是解析后的运行配置。路径均为绝对化后的结果，便于日志与探错一致。
 type Config struct {
+	SecurityPolicy         guard.Policy
 	BlobBackend            string
 	S3                     S3Config
 	DataDir                string          // 数据根目录（SQLite 与 blob 存放）
@@ -434,6 +436,10 @@ func Load() (*Config, error) {
 	if resolved.EnvFileContent != "" {
 		applyEnvFileDefaults(resolved.EnvFileContent)
 	}
+	policy, err := guard.Load(os.Getenv("JIAN_SECURITY_POLICY_FILE"))
+	if err != nil {
+		return nil, err
+	}
 	backend, err := storageBackend()
 	if err != nil {
 		return nil, err
@@ -492,6 +498,7 @@ func Load() (*Config, error) {
 		DataDir:                          absData,
 		HTTPAddr:                         envOr(EnvHTTPAddr, defaultHTTPAddr),
 		SourcePolicy:                     sourcePolicy,
+		SecurityPolicy:                   policy,
 		DBPath:                           filepath.Join(absData, dbFileName),
 		BlobDir:                          blobDir,
 		BlobBackend:                      backend,

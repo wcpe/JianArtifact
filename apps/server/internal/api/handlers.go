@@ -501,6 +501,8 @@ func writeDomainErrWithOperationID(c *gin.Context, err error, operationID string
 		})
 	}
 	switch {
+	case errors.Is(err, domain.ErrSupplyDenied):
+		write(http.StatusForbidden, "supply_denied", "制品未通过供应链策略")
 	case errors.Is(err, domain.ErrSecurityAuditUnavailable):
 		write(http.StatusServiceUnavailable, "security_audit_unavailable", "安全审计暂不可用")
 	case errors.Is(err, domain.ErrInvalidAuthChallenge):

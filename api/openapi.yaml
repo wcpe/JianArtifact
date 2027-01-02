@@ -5939,6 +5939,7 @@ components:
           auth.account_access_changed,
           admission.candidate_staged,
           protocol.write_denied,
+          request.anomaly,
           asset.change_committed,
           asset.response_observed,
         ]

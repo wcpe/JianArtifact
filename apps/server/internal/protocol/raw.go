@@ -881,6 +881,8 @@ func writeAssetErr(c *gin.Context, err error) {
 		auth.WriteError(c, http.StatusForbidden, "credential_scope_denied", "凭据在提交前已失效")
 	case errors.Is(err, domain.ErrSecurityAuditUnavailable):
 		auth.WriteError(c, http.StatusServiceUnavailable, "security_audit_unavailable", "安全审计暂不可用")
+	case errors.Is(err, domain.ErrSupplyDenied):
+		auth.WriteError(c, http.StatusForbidden, "supply_denied", "制品未通过供应链策略")
 	case errors.Is(err, domain.ErrNotFound):
 		auth.WriteError(c, http.StatusNotFound, "not_found", "资源不存在")
 	case errors.Is(err, domain.ErrConflict):
