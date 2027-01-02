@@ -4511,7 +4511,7 @@ type MigrationDiscoverResponse struct {
 
 // MigrationOfflineSourceConfig defines model for MigrationOfflineSourceConfig.
 type MigrationOfflineSourceConfig struct {
-	// Path 离线目录或离线导出包路径。
+	// Path 离线来源相对于部署目录 JIAN_MIGRATION_OFFLINE_ROOT 的路径，或该目录以内的绝对路径。未配置部署目录时拒绝离线发现。
 	Path string `json:"path"`
 }
 

@@ -2673,7 +2673,8 @@ export const en = {
       "Credentials are used only for this migration connection and never shown in task details.",
     discoverFailed: "Discovery failed. Check the Nexus URL, auth method and network",
     path: "Server Path",
-    pathHint: "Must be a path visible to the server (not a local file picker)",
+    pathHint:
+      "Enter a relative or absolute path under the server’s configured JIAN_MIGRATION_OFFLINE_ROOT.",
     pathRequired: "Enter a path",
     credentialRef: "Credential Ref Name",
     credentialRefHint:
@@ -2687,7 +2688,7 @@ export const en = {
       "Repository list loaded from local index. Check the repos to discover, or select all; empty means all in the index.",
     includeReposPlaceholder: "Type a repo name and press Enter, e.g. r3d / xskj",
     pathHintOfflineDir:
-      "Server path, Nexus blob example: …/blobs/default. Recommended to build a local index first, then pick repositories to discover.",
+      "Set JIAN_MIGRATION_OFFLINE_ROOT on the server first. Enter a path within it, such as blobs/default. Build the index before selecting repositories.",
     remoteIndexTitle: "Alternative: pull repo names from online Nexus",
     remoteIndexHint:
       "Only when no local index exists: pulls repo name list only, not blob scanning. With a local index, use the list above directly.",

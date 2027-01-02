@@ -2,18 +2,17 @@
 package offindex
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/wcpe/jianartifact/apps/server/internal/migration/discover"
+	"github.com/wcpe/jianartifact/apps/server/internal/migration/offline"
 	"github.com/wcpe/jianartifact/apps/server/internal/repository"
 )
 
@@ -44,32 +43,28 @@ const (
 
 // StartScan 异步启动扫描；mode 为 full|update|rebuild；同一 path 已在扫则返回错误。
 func (s *Scanner) StartScan(root string, mode string) error {
-	abs, err := filepath.Abs(root)
+	src, err := offline.Open(root)
 	if err != nil {
-		return fmt.Errorf("路径无效: %w", err)
+		return err
 	}
-	st, err := os.Stat(abs)
-	if err != nil || !st.IsDir() {
-		return fmt.Errorf("离线目录不存在或不是目录")
-	}
-	if !isBlobStore(abs) {
-		return fmt.Errorf("路径不是 Nexus blob store（未发现 content/vol-*）")
+	content, ok, err := src.BlobDir()
+	if err != nil || !ok {
+		src.Close()
+		return fmt.Errorf("未找到可读的 Nexus 内容目录")
 	}
 	m := ScanMode(strings.TrimSpace(mode))
 	if m == "" || m == ModeRebuild {
 		m = ModeFull
 	}
 	if m != ModeFull && m != ModeUpdate {
+		src.Close()
 		return fmt.Errorf("mode 须为 full / update / rebuild")
 	}
-	return s.startScan(abs, m)
-}
-
-func (s *Scanner) startScan(abs string, mode ScanMode) error {
-
+	abs := src.Key
 	s.mu.Lock()
 	if _, ok := s.running[abs]; ok {
 		s.mu.Unlock()
+		src.Close()
 		return fmt.Errorf("该目录索引正在扫描中")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -79,13 +74,13 @@ func (s *Scanner) startScan(abs string, mode ScanMode) error {
 	meta := repository.OfflineDirIndex{
 		RootPath:  abs,
 		Status:    repository.OfflineIndexScanning,
-		Mode:      string(mode),
+		Mode:      string(m),
 		Message:   "扫描启动…",
 		StartedAt: sql.NullString{String: time.Now().UTC().Format("2006-01-02 15:04:05"), Valid: true},
 	}
 	_ = s.repo.UpsertMeta(meta)
 
-	go s.run(ctx, abs, mode)
+	go s.run(ctx, src, content, m)
 	return nil
 }
 
@@ -98,7 +93,11 @@ var _ interface {
 
 // Cancel 取消扫描。
 func (s *Scanner) Cancel(root string) {
-	abs, _ := filepath.Abs(root)
+	base, rel, err := offline.Resolve(root)
+	if err != nil {
+		return
+	}
+	abs := filepath.Join(base, rel)
 	s.mu.Lock()
 	cancel, ok := s.running[abs]
 	s.mu.Unlock()
@@ -109,10 +108,11 @@ func (s *Scanner) Cancel(root string) {
 
 // Status 返回索引元数据；无记录时构造 idle。
 func (s *Scanner) Status(root string) (*repository.OfflineDirIndex, error) {
-	abs, err := filepath.Abs(root)
+	base, rel, err := offline.Resolve(root)
 	if err != nil {
-		return nil, err
+		return nil, &discover.ErrInvalidConfig{Msg: err.Error()}
 	}
+	abs := filepath.Join(base, rel)
 	row, err := s.repo.Get(abs)
 	if err == nil {
 		return row, nil
@@ -127,14 +127,15 @@ func (s *Scanner) Status(root string) (*repository.OfflineDirIndex, error) {
 	return nil, err
 }
 
-func (s *Scanner) run(ctx context.Context, abs string, mode ScanMode) {
+func (s *Scanner) run(ctx context.Context, src *offline.Source, contentRoot string, mode ScanMode) {
+	defer src.Close()
+	abs := src.Key
 	defer func() {
 		s.mu.Lock()
 		delete(s.running, abs)
 		s.mu.Unlock()
 	}()
 
-	contentRoot := contentRootOf(abs)
 	clearFirst := mode == ModeFull || mode == ModeRebuild
 	if clearFirst {
 		if err := s.repo.ClearEntries(abs); err != nil {
@@ -181,46 +182,14 @@ func (s *Scanner) run(ctx context.Context, abs string, mode ScanMode) {
 		return nil
 	}
 
-	// 流式：Walk 全部 .properties（全量索引不按仓过滤）
-	err := filepath.WalkDir(contentRoot, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".properties") {
-			return nil
-		}
+	err := src.WalkBlobs(ctx, contentRoot, func(blob offline.Blob, ok bool) error {
 		scanned++
-		meta, err := readProps(path)
-		if err != nil {
+		if !ok {
 			return nil
 		}
-		if meta["deleted"] == "true" {
-			return nil
-		}
-		repo := meta["@Bucket.repo-name"]
-		blobName := meta["@BlobStore.blob-name"]
-		if repo == "" || blobName == "" {
-			return nil
-		}
-		bytesPath := strings.TrimSuffix(path, ".properties") + ".bytes"
-		if _, err := os.Stat(bytesPath); err != nil {
-			return nil
-		}
-		var mtime int64
-		if fi, err := os.Stat(path); err == nil {
-			mtime = fi.ModTime().Unix()
-		}
-		assetPath := strings.TrimPrefix(blobName, "/")
+		path := filepath.Join(abs, filepath.FromSlash(blob.Property))
 		batch = append(batch, repository.OfflineDirIndexEntry{
-			RootPath:  abs,
-			Repo:      repo,
-			AssetPath: assetPath,
-			BytesPath: bytesPath,
-			PropPath:  path,
-			PropMtime: mtime,
+			RootPath: abs, Repo: blob.Repo, AssetPath: blob.Asset, BytesPath: filepath.Join(abs, filepath.FromSlash(blob.Bytes)), PropPath: path, PropMtime: blob.Modified,
 		})
 		if mode == ModeUpdate {
 			keep = append(keep, path)
@@ -268,7 +237,7 @@ func (s *Scanner) run(ctx context.Context, abs string, mode ScanMode) {
 		StartedAt:    sql.NullString{String: now, Valid: true},
 		FinishedAt:   sql.NullString{String: now, Valid: true},
 	})
-	log.Printf("离线索引完成 path=%s entries=%d repos=%d", abs, total, len(counts))
+	log.Printf("离线索引完成 entries=%d repos=%d", total, len(counts))
 }
 
 func (s *Scanner) fail(abs string, mode ScanMode, msg string) {
@@ -280,69 +249,17 @@ func (s *Scanner) fail(abs string, mode ScanMode, msg string) {
 		ErrorMessage: sql.NullString{String: msg, Valid: true},
 		FinishedAt:   sql.NullString{String: time.Now().UTC().Format("2006-01-02 15:04:05"), Valid: true},
 	})
-	log.Printf("离线索引失败 path=%s: %s", abs, msg)
-}
-
-func isBlobStore(root string) bool {
-	content := filepath.Join(root, "content")
-	if st, err := os.Stat(content); err == nil && st.IsDir() {
-		entries, _ := os.ReadDir(content)
-		for _, e := range entries {
-			if e.IsDir() && strings.HasPrefix(e.Name(), "vol-") {
-				return true
-			}
-		}
-	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if e.IsDir() && strings.HasPrefix(e.Name(), "vol-") {
-			return true
-		}
-	}
-	return false
-}
-
-func contentRootOf(root string) string {
-	content := filepath.Join(root, "content")
-	if st, err := os.Stat(content); err == nil && st.IsDir() {
-		return content
-	}
-	return root
-}
-
-func readProps(path string) (map[string]string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-	out := map[string]string{}
-	sc := bufio.NewScanner(f)
-	buf := make([]byte, 0, 64*1024)
-	sc.Buffer(buf, 1024*1024)
-	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		i := strings.IndexByte(line, '=')
-		if i <= 0 {
-			continue
-		}
-		out[strings.TrimSpace(line[:i])] = strings.TrimSpace(line[i+1:])
-	}
-	return out, sc.Err()
+	log.Printf("离线索引失败：%s", msg)
 }
 
 // PlanFromIndex 用索引生成 discover Plan（ready 时）。
 func PlanFromIndex(repo *repository.OfflineIndexRepo, root string, include []string, formats, types map[string]string) (discover.Plan, bool, error) {
-	abs, err := filepath.Abs(root)
+	src, err := offline.Open(root)
 	if err != nil {
-		return discover.Plan{}, false, err
+		return discover.Plan{}, false, &discover.ErrInvalidConfig{Msg: err.Error()}
 	}
+	defer src.Close()
+	abs := src.Key
 	meta, err := repo.Get(abs)
 	if err != nil {
 		if err == repository.ErrNotFound {
@@ -408,6 +325,6 @@ func PlanFromIndex(repo *repository.OfflineIndexRepo, root string, include []str
 	}
 	plan.Stats["repositoryCount"] = len(plan.Repositories)
 	plan.Stats["estimatedAssets"] = total
-	plan.Stats["indexRoot"] = abs
+	plan.Stats["indexRoot"] = root
 	return plan, true, nil
 }

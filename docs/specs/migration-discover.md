@@ -13,6 +13,7 @@
   - 行为：**同步发现**；成功后 **落库一条 `planned` 任务**（plan_json / source / credentialRef / conflictPolicy）。
   - 出参：`{ taskId, plan }`——`MigrationPlan` 含 `repositories[]`（建议名、format、type、资产数估算）、`warnings[]`、`stats`。
   - 发现失败：**不落库**，返回错误（无半截 planned 行）。
+- 离线来源的范围由部署环境 `JIAN_MIGRATION_OFFLINE_ROOT` 指定。发现和索引都须验证路径，任务执行、续传与最终增量按当前配置重新检查。参见 [ADR-0039](../adr/0039-offline-migration-root.md)。
 - **三来源**：
   1. **online_rest**：访问 Nexus REST（基线 3.70.x）；列出 raw/maven/npm 相关仓库与资产分页游标探测。
   2. **offline_dir**：扫描 Nexus 原生存储目录（路径由配置给出；只读）。

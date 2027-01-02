@@ -2522,7 +2522,7 @@ export const zh = {
     authHint: "凭据仅用于本次迁移连接，不会显示在任务详情中。",
     discoverFailed: "发现失败，请检查 Nexus 地址、认证方式和网络连接",
     path: "服务器路径",
-    pathHint: "须为服务端可见路径（非本机文件选择器）",
+    pathHint: "填写服务器授权目录下的相对路径或绝对路径，需先配置 JIAN_MIGRATION_OFFLINE_ROOT。",
     pathRequired: "请填写路径",
     credentialRef: "凭据引用名",
     credentialRefHint:
@@ -2536,7 +2536,7 @@ export const zh = {
       "已从本地索引加载仓库列表。勾选要发现的仓，或点「全选」后发现；留空表示索引内全部仓库。",
     includeReposPlaceholder: "输入仓库名后回车，如 r3d / xskj",
     pathHintOfflineDir:
-      "服务端路径，Nexus blob 示例：…/blobs/default。建议先建立本地索引，再勾选仓库发现。",
+      "在服务器配置 JIAN_MIGRATION_OFFLINE_ROOT 后，填写目录内的路径，如 blobs/default。建议先建索引再选择仓库。",
     remoteIndexTitle: "备选：从在线 Nexus 拉仓名",
     remoteIndexHint:
       "仅在尚未建立本地索引时使用：只拉仓库名列表，不扫 blob。有本地索引后请直接用上方列表勾选。",

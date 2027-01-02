@@ -11,6 +11,7 @@ import (
 
 func TestOfflineBundleWithManifest(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	// manifest
 	manifest := `{"repositories":[
 		{"name":"maven-releases","format":"maven2","type":"hosted"},
@@ -52,6 +53,7 @@ func TestOfflineBundleWithManifest(t *testing.T) {
 
 func TestOfflineBundleWithoutManifest(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	mustWrite(t, filepath.Join(root, "content", "raw-data", "f.bin"), []byte("x"))
 	plan, err := discover.OfflineBundle{}.Discover(context.Background(), discover.Config{Path: root})
 	if err != nil {
@@ -74,6 +76,7 @@ func TestOfflineBundleMissingPath(t *testing.T) {
 
 func TestOfflineBundleGroupAndGoMapping(t *testing.T) {
 	root := t.TempDir()
+	t.Setenv("JIAN_MIGRATION_OFFLINE_ROOT", root)
 	manifest := `{"repositories":[
 		{"name":"go-hosted","format":"gomod","type":"hosted"},
 		{"name":"go-proxy","format":"go","type":"proxy","remoteUrl":"https://proxy.example"},

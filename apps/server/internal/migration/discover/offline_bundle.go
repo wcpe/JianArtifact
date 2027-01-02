@@ -3,9 +3,12 @@ package discover
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
+	"errors"
+	"io/fs"
+	"path"
 	"strings"
+
+	"github.com/wcpe/jianartifact/apps/server/internal/migration/offline"
 )
 
 // OfflineBundle 扫描自有离线包：
@@ -30,35 +33,27 @@ type bundleManifest struct {
 
 // Discover 实现 Source。
 func (OfflineBundle) Discover(ctx context.Context, cfg Config) (Plan, error) {
-	_ = ctx
-	if err := requirePath(cfg.Path); err != nil {
-		return Plan{}, err
-	}
-	root := cfg.Path
-	st, err := os.Stat(root)
+	src, err := offline.Open(cfg.Path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return Plan{}, &ErrInvalidConfig{Msg: "离线包路径不存在"}
-		}
-		return Plan{}, &ErrInvalidConfig{Msg: "无法访问离线包路径"}
+		return Plan{}, &ErrInvalidConfig{Msg: err.Error()}
 	}
-	if !st.IsDir() {
-		return Plan{}, &ErrInvalidConfig{Msg: "离线包路径须为目录"}
-	}
-
+	defer src.Close()
 	plan := emptyPlan()
-	contentDir := filepath.Join(root, "content")
-	manifestPath := filepath.Join(root, "manifest.json")
+	const contentDir = "content"
 	allow := includeSet(cfg.IncludeRepositories)
 
 	// 优先 manifest
-	if raw, err := os.ReadFile(manifestPath); err == nil {
+	raw, err := src.Metadata("manifest.json")
+	if err == nil {
 		var m bundleManifest
 		if err := json.Unmarshal(raw, &m); err != nil {
 			return Plan{}, &ErrInvalidConfig{Msg: "manifest.json 解析失败"}
 		}
 		byName := make(map[string]bundleRepository, len(m.Repositories))
 		for _, item := range m.Repositories {
+			if !offline.Segment(item.Name) {
+				return Plan{}, &ErrInvalidConfig{Msg: "离线包仓库名无效"}
+			}
 			byName[item.Name] = item
 		}
 		for _, r := range m.Repositories {
@@ -78,7 +73,15 @@ func (OfflineBundle) Discover(ctx context.Context, cfg Config) (Plan, error) {
 			}
 			count := int64(0)
 			if mode == "assets" {
-				count = countFilesUnder(filepath.Join(contentDir, r.Name))
+				dir := path.Join(contentDir, r.Name)
+				if exists, e := src.Dir(dir); e != nil {
+					return Plan{}, &ErrInvalidConfig{Msg: "离线包内容目录不可用"}
+				} else if exists {
+					count, err = countFilesUnder(ctx, src, dir, false)
+					if err != nil {
+						return Plan{}, err
+					}
+				}
 			}
 			config := map[string]any{}
 			if typ == "group" {
@@ -115,10 +118,10 @@ func (OfflineBundle) Discover(ctx context.Context, cfg Config) (Plan, error) {
 	}
 
 	// 无 manifest：扫描 content/* 一级目录为仓库，format 默认 raw
-	if _, err := os.Stat(contentDir); err != nil {
-		return Plan{}, &ErrInvalidConfig{Msg: "缺少 manifest.json 且 content/ 不存在"}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return Plan{}, &ErrInvalidConfig{Msg: "无法读取离线包清单"}
 	}
-	entries, err := os.ReadDir(contentDir)
+	entries, err := src.Entries(contentDir)
 	if err != nil {
 		return Plan{}, &ErrInvalidConfig{Msg: "无法读取 content/"}
 	}
@@ -131,7 +134,13 @@ func (OfflineBundle) Discover(ctx context.Context, cfg Config) (Plan, error) {
 		if len(allow) > 0 && !allow[name] {
 			continue
 		}
-		count := countFilesUnder(filepath.Join(contentDir, name))
+		if !offline.Segment(name) {
+			return Plan{}, &ErrInvalidConfig{Msg: "离线包仓库名无效"}
+		}
+		count, err := countFilesUnder(ctx, src, path.Join(contentDir, name), false)
+		if err != nil {
+			return Plan{}, err
+		}
 		plan.Repositories = append(plan.Repositories, PlanRepository{
 			Name:            name,
 			Format:          FormatRaw,
@@ -143,18 +152,21 @@ func (OfflineBundle) Discover(ctx context.Context, cfg Config) (Plan, error) {
 	return finalizePlan(plan), nil
 }
 
-func countFilesUnder(dir string) int64 {
+func countFilesUnder(ctx context.Context, src *offline.Source, dir string, fixture bool) (int64, error) {
 	var n int64
-	_ = filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return nil
-		}
-		if !d.IsDir() {
+	err := src.Walk(ctx, dir, func(name string) error {
+		if !fixture || (name != path.Join(dir, ".format") && name != path.Join(dir, ".type")) {
 			n++
 		}
 		return nil
 	})
-	return n
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, &ErrInvalidConfig{Msg: "离线内容目录不可读"}
+	}
+	return n, nil
 }
 
 func validateGroup(group bundleRepository, byName map[string]bundleRepository) string {

@@ -930,9 +930,7 @@ export function MigrationWizardPage() {
                       : t("migrations.pathHint")
                   }
                   placeholder={
-                    form.values.sourceType === "offline_dir"
-                      ? "/opt/nexus/blobs/default"
-                      : "/data/nexus-bundle"
+                    form.values.sourceType === "offline_dir" ? "blobs/default" : "bundle"
                   }
                   disabled={busy}
                   {...form.getInputProps("path")}
